@@ -1,5 +1,7 @@
 # 协议转换：三种重写策略
 
+> **已被取代。** 本文的方向由 [`conversion-engine-redesign.md`](conversion-engine-redesign.md)（2026-11-25）取代。保留本文用于其测量数据与“不要尝试”的结论。
+
 状态：提议，可直接实施。编写于 2026-11-17。测量基线：`fabb0bf8`（即本分支加上 golden 语料提交，该提交不包含在本 PR 中）。
 
 本文取代 `phase-1-and-4-runbook.md` 与 `phase-3-generated-executor.md` 中的渐进式计划，作为

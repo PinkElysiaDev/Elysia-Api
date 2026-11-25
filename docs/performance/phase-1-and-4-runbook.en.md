@@ -1,5 +1,7 @@
 # Implementation runbook: phases 1 and 4
 
+> **Superseded.** The direction in this document is replaced by [`conversion-engine-redesign.en.md`](conversion-engine-redesign.en.md) (2026-11-25). Kept for its measurements and "do not retry" findings.
+
 Status: not started. Written 2026-11-16.
 
 Scope: replace the semantic document layer (phase 1) and cut the redundant passes it

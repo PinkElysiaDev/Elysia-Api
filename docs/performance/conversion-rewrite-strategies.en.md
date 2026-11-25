@@ -1,5 +1,7 @@
 # Protocol conversion: three rewrite strategies
 
+> **Superseded.** The direction in this document is replaced by [`conversion-engine-redesign.en.md`](conversion-engine-redesign.en.md) (2026-11-25). Kept for its measurements and "do not retry" findings.
+
 Status: proposed, ready to implement. Written 2026-11-17. Measured baseline: `fabb0bf8` (this branch plus a golden-corpus test commit, which is kept
 out of this PR).
 
