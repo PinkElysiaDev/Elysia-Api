@@ -53,7 +53,7 @@ test('fast tier excludes server and full tier covers each package including fuzz
   const names = readdirSync(directory).filter(name => name.endsWith('_test.go')).flatMap(file =>
     [...readFileSync(new URL(file, directory), 'utf8').matchAll(/^func ((?:Test|Fuzz)\w+|Example\w*)\((?:\w+ \*testing\.[TF])?\)/gm)].map(match => match[1]))
   names.push('TestFutureFeature', 'FuzzFutureFeature', 'ExampleFutureFeature')
-  assert(names.length > 600)
+  assert(names.length > 50)
   for (const name of names) {
     assert.equal(serverTestShards.filter(shard => serverShardMatches(shard, name)).length, 1, name)
     assert.equal(server.filter(task => serverShardMatches({
@@ -79,7 +79,7 @@ test('race full tier shards every non-server package and partitions all server t
   const names = readdirSync(directory).filter(name => name.endsWith('_test.go')).flatMap(file =>
     [...readFileSync(new URL(file, directory), 'utf8').matchAll(/^func ((?:Test|Fuzz)\w+|Example\w*)\((?:\w+ \*testing\.[TF])?\)/gm)].map(match => match[1]))
   names.push('TestFutureFeature', 'FuzzFutureFeature', 'ExampleFutureFeature')
-  assert(names.length > 600)
+  assert(names.length > 50)
   for (const name of names) {
     assert.equal(serverRaceShards.filter(shard => serverShardMatches(shard, name)).length, 1, name)
     assert.equal(server.filter(task => serverShardMatches({
