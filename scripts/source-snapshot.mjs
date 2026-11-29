@@ -14,6 +14,7 @@ function isSnapshotSource(path) {
     || /^backend\/storage\/sql\/.*\.sql$/.test(path)
     || /^backend\/(?:.*\/(?:testdata|definitions|presets)\/.*|server\/model_catalog_snapshot)\.json$/.test(path)
     || /^backend\/.*\/testdata\/.*\.sse$/.test(path)
+    || /^backend\/protocol\/builtin\/testdata\/(?:conversion-corpus(?:-supplement)?-v1\.json\.gz|conversion-corpus(?:\.en)?\.md|conversion-supplement-overlay\/protocol\.txt)$/.test(path)
     || /^backend\/protocol\/builtin\/packages\/.*\.json$/.test(path)
     || /^packages\/webui\/src\/.*\.(?:ts|tsx|css|json)$/.test(path)
     || documentation.test(path)

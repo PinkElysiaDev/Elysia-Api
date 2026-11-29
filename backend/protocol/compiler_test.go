@@ -179,7 +179,7 @@ func TestCompilerRejectsUnknownAndInvalidDefinitions(t *testing.T) {
 		"trailing JSON":        append(append([]byte{}, raw...), []byte(` {}`)...),
 		"unknown nested":       []byte(strings.Replace(string(raw), `"op":"read"`, `"op":"read","typo":false`, 1)),
 		"irrelevant empty key": []byte(strings.Replace(string(raw), `"op":"literal"`, `"op":"literal","from":""`, 1)),
-		"unsupported schema":   []byte(strings.Replace(string(raw), `"schemaVersion":4`, `"schemaVersion":7`, 1)),
+		"unsupported schema":   []byte(strings.Replace(string(raw), `"schemaVersion":5`, `"schemaVersion":7`, 1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if compiled, issues := compiler.Compile(body); compiled != nil || IssuesError(issues) == nil {

@@ -113,11 +113,11 @@ func addEventVerification(t *testing.T, definition *ProtocolPackage) {
 	}
 	decode := objectExpression(map[string]Expression{
 		"schemaVersion": literalExpression(ProtocolCoreVersion),
-		"type":   readExpression("input", "/event"),
-		"itemId": readExpression("input", "/item"),
-		"item":   readExpression("input", "/node"),
-		"delta":  readExpression("input", "/delta"),
-		"usage":  readExpression("input", "/usage"),
+		"type":          readExpression("input", "/event"),
+		"itemId":        readExpression("input", "/item"),
+		"item":          readExpression("input", "/node"),
+		"delta":         readExpression("input", "/delta"),
+		"usage":         readExpression("input", "/usage"),
 	})
 	encode := objectExpression(map[string]Expression{
 		"event": readExpression("input", "/type"),
@@ -208,14 +208,29 @@ func TestVerifyCombinationOfIndependentDefinitions(t *testing.T) {
 	}
 	first, second := compileTestDefinition(t, firstDefinition), compileTestDefinition(t, secondDefinition)
 	for _, compiled := range []*Compiled{first, second} {
-		if report := Verify(t.Context(), compiled); !report.Passed {
+		ctx, trace := ObserveMaterialization(t.Context())
+		if report := Verify(ctx, compiled); !report.Passed {
 			t.Fatalf("individual definition failed: %+v", report.Issues)
 		}
+		assertVerificationDocumentExecution(t, trace)
 	}
 	for _, pair := range [][2]*Compiled{{first, second}, {second, first}} {
-		report := VerifyCombination(t.Context(), pair[0], pair[1])
+		ctx, trace := ObserveMaterialization(t.Context())
+		report := VerifyCombination(ctx, pair[0], pair[1])
 		if !report.Passed || len(report.Checks) < 3 || report.SourceHash != pair[0].Hash() || report.TargetHash != pair[1].Hash() {
 			t.Fatalf("independent composition: %+v", report)
+		}
+		assertVerificationDocumentExecution(t, trace)
+	}
+}
+
+func assertVerificationDocumentExecution(t *testing.T, trace *MaterializationTrace) {
+	t.Helper()
+	calls, expressions := trace.Counts(), trace.DocumentExpressions()
+	for _, direction := range []Direction{DecodeRequest, EncodeRequest, DecodeResponse, EncodeResponse} {
+		count := expressions[direction]
+		if calls[direction] == 0 || count.Instructions == 0 || count.LegacyNodes != 0 {
+			t.Fatalf("verification bypassed the typed VM in %s: calls=%d instructions=%+v", direction, calls[direction], count)
 		}
 	}
 }

@@ -80,7 +80,7 @@ Elysia API is a self-hosted AI gateway with a Go/Hertz backend and a React 18/Ty
 
 ### Protocol execution model
 
-The production format is package schema 4 / DSL 2 / Core 2. The conversion path is **external A → A Mapping → Core2 → B Mapping → external B**, not a matrix of provider-specific converters.
+The production format is package schema 5 / DSL 3 / Core 2. The conversion path is **external A → A Mapping → Core2 → B Mapping → external B**, not a matrix of provider-specific converters. See `docs/protocol-dsl3.en.md` for regional proofs and schema 4 / DSL 2 import and startup migration.
 
 - **Spec** describes external documents, endpoints, transports, and lifecycle; **Mapping** defines the protocol's relationship to Core2 and conversion choices; the **DSL** provides generic execution primitives. Four shipped protocols live as `spec.json`/`mapping.json` pairs under `backend/protocol/builtin/packages/`.
 - Parsing/compiling is not authorization to activate. Runtime revisions and verification evidence are pinned; ingress selects its immutable registry snapshot before authentication/body access. Preserve that snapshot across concurrent activation. Shipped presets are read-only; custom variants need distinct IDs.

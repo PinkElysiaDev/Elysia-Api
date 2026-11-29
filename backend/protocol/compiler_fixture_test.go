@@ -6,7 +6,7 @@ import "context"
 // instead of a core request. End-to-end fixtures use the public package runtime.
 func evaluateFixturePlan(ctx context.Context, compiled *Compiled, direction Direction, input Value) (Value, error) {
 	state := evaluation{ctx: ctx, input: input, root: input, budget: &evaluationBudget{limits: compiled.limits, stepLimit: compiled.limits.Nodes}}
-	return compiled.mappings[direction].outputPlan.evaluate(state)
+	return bindRuntimeExpression(compiled.mappings[direction].executable, 0).evaluate(state)
 }
 
 func testDocument(direction Direction) string {

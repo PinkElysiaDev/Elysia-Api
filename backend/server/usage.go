@@ -1,27 +1,45 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unsafe"
 
+	"github.com/bytedance/sonic"
+	"github.com/bytedance/sonic/decoder"
+	"github.com/bytedance/sonic/encoder"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/utils"
-
 	"github.com/elysia-api/backend/config"
+	"github.com/elysia-api/backend/internal/atomicfile"
 	"github.com/elysia-api/backend/internal/jsonutil"
+	"github.com/elysia-api/backend/logging"
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/protocol/builtin"
 	"github.com/elysia-api/backend/storage"
+	"github.com/maypok86/otter/v2"
+	"golang.org/x/sync/singleflight"
 )
+
+// --- usage.go ---
 
 type usageBody struct {
 	Content   string `json:"content"`
@@ -72,6 +90,8 @@ type retryEvent struct {
 }
 
 type usageRecord struct {
+	RequestExecution     string                     `json:"requestExecution,omitempty"`
+	ResponseExecution    string                     `json:"responseExecution,omitempty"`
 	IngressRevision      string                     `json:"ingressRevision,omitempty"`
 	UpstreamRevision     string                     `json:"upstreamRevision,omitempty"`
 	ConversionPolicyHash string                     `json:"conversionPolicyHash,omitempty"`
@@ -148,12 +168,25 @@ type usageBodyOptions struct {
 	externalize bool
 }
 
+var shortTokenHashCache sync.Map
+
 func shortTokenHash(token string) string {
+	if cached, ok := shortTokenHashCache.Load(token); ok {
+		return cached.(string)
+	}
 	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])[:8]
+	h := hex.EncodeToString(sum[:])[:8]
+	shortTokenHashCache.Store(token, h)
+	return h
 }
 
 func (s *Server) initUsageRecord(ctx context.Context, c *app.RequestContext, start time.Time, body []byte, inputFormat builtin.FormatType) *usageRecord {
+	record := s.newUsageRecord(c, start, inputFormat)
+	record.IncomingBody = record.sanitizeBody(body)
+	return record
+}
+
+func (s *Server) newUsageRecord(c *app.RequestContext, start time.Time, inputFormat builtin.FormatType) *usageRecord {
 	cfg := s.usageLogConfig()
 	requestID := c.GetString("requestID")
 	if requestID == "" {
@@ -172,7 +205,6 @@ func (s *Server) initUsageRecord(ctx context.Context, c *app.RequestContext, sta
 		bodyOpts:    usageBodyOptions{maxBytes: cfg.BodyMaxBytes, externalize: cfg.ExternalizeMedia},
 		assets:      newAssetSink(requestID),
 	}
-	record.IncomingBody = record.sanitizeBody(body)
 	return record
 }
 
@@ -482,4 +514,1075 @@ func setRecordModel(record *usageRecord, model config.ModelRef, platform builtin
 	record.SourceID = model.SourceID
 	record.Platform = model.Platform
 	record.TargetPlatform = string(platform)
+}
+
+// --- usage_assets.go ---
+
+const AssetPlaceholderPrefix = "__ELYSIA_ASSET__:"
+
+// mediaAssetMinBase64Len 是外置的最小 base64 长度（约 384B 解码后）。
+// 低于该长度的 base64 串（小图标、短哈希等）视为普通字段原样保留，
+// 避免误伤普通业务数据。
+const mediaAssetMinBase64Len = 512
+
+// mediaAsset 是一条待外置媒体。
+type mediaAsset struct {
+	Hash    string // sha256(解码字节) 十六进制前 16 位，兼作文件名主干
+	Ext     string // 由 mime/format 映射；未知 bin
+	Mime    string
+	payload *mediaPayload
+}
+
+// mediaPayload takes ownership of freshly decoded bytes. It offers no mutable
+// byte accessor; queue snapshots may share it until persistence has finished.
+type mediaPayload struct{ content []byte }
+
+func (payload *mediaPayload) size() int { return len(payload.content) }
+func (payload *mediaPayload) writeFile(path string) error {
+	return atomicfile.WriteFile(path, payload.content, 0600)
+}
+
+// assetSink 挂在 usageRecord 上收集外置媒体；按 Hash 去重，同一图片出现在
+// incoming/outgoing/downstream 多段时只落一份文件、共用同一占位符。
+type assetSink struct {
+	requestID string
+	items     []mediaAsset
+	byHash    map[string]int
+	// memo 缓存「原始字符串指纹 → 占位符」，流式场景同一媒体会随 events
+	// 数组反复重清洗，避免每次重新解码+哈希。
+	memo map[string]string
+}
+
+func newAssetSink(requestID string) assetSink {
+	return assetSink{
+		requestID: requestID,
+		byHash:    make(map[string]int),
+		memo:      make(map[string]string),
+	}
+}
+
+// Persistence owns asset metadata and shares immutable payloads. Capture-only
+// indexes and the placeholder context have no consumer after enqueue.
+func (a *assetSink) snapshotForPersistence() assetSink {
+	return assetSink{items: cloneSlice(a.items)}
+}
+
+// count 返回已登记（去重后）的媒体数。
+func (a *assetSink) count() int {
+	return len(a.items)
+}
+
+// extractFromValue 递归遍历已解析的 JSON 值，把命中的 base64 媒体字符串原地
+// 替换为占位符并登记资产。识别规则见 shouldExtractKey/dataURI 帮助函数。
+func (a *assetSink) extractFromValue(value interface{}) {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		for key, child := range v {
+			if childStr, ok := child.(string); ok {
+				if replaced, hit := a.extractString(key, v, childStr); hit {
+					v[key] = replaced
+					continue
+				}
+			}
+			a.extractFromValue(child)
+		}
+	case []interface{}:
+		for _, child := range v {
+			a.extractFromValue(child)
+		}
+	}
+}
+
+// extractFromSSE 对 SSE 流做逐行 best-effort 外置：仅处理 data: 前缀且含媒体
+// 标记的行，单行 JSON 解析失败则原样保留。返回处理后的完整文本。
+func (a *assetSink) extractFromSSE(content string) string {
+	if !strings.Contains(content, ";base64,") && !strings.Contains(content, "b64_json") {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		payload, ok := sseDataPayload(line)
+		if !ok {
+			continue
+		}
+		if !strings.Contains(payload, ";base64,") && !strings.Contains(payload, "b64_json") {
+			continue
+		}
+		var value interface{}
+		if err := sonic.ConfigStd.Unmarshal([]byte(payload), &value); err != nil {
+			continue
+		}
+		a.extractFromValue(value)
+		if replaced, err := encodeUsageJSON(value); err == nil {
+			// 用定位而非 TrimSuffix 重建：payload 已经 TrimSpace，CRLF/尾空白行
+			// 不以 payload 结尾，TrimSuffix 不匹配会把原文与替换体拼在同一行
+			// （原文 base64 未外置 + 追加了第二份 JSON）。行尾的 \r 随替换丢弃，
+			// 对存储的日志内容无害。
+			index := strings.LastIndex(line, payload)
+			lines[i] = line[:index] + replaced
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// A successful payload is a nonempty substring of the original line.
+func sseDataPayload(line string) (string, bool) {
+	trimmed := strings.TrimLeft(line, " ")
+	if !strings.HasPrefix(trimmed, "data:") {
+		return "", false
+	}
+	payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+	if payload == "" || payload == "[DONE]" {
+		return "", false
+	}
+	return payload, true
+}
+
+// extractString 判断 map 中 key 处的字符串值是否为可外置媒体；命中则返回占位符。
+func (a *assetSink) extractString(key string, parent map[string]interface{}, raw string) (string, bool) {
+	if len(raw) < mediaAssetMinBase64Len {
+		return raw, false
+	}
+	// 情形一：data URI（data:<mime>;base64,<payload>）——任意键下的字符串
+	// 都可能是媒体（OpenAI image_url.url、Responses input_image 等）。
+	if mime, payload, ok := parseMediaDataURL(raw); ok {
+		return a.registerMemo(raw, mime, "", payload), true
+	}
+	// 情形二：裸 base64 + 兄弟字段携带类型信息。
+	switch normalizedKey(key) {
+	case "data":
+		// Claude source:{type:"base64",media_type}、OpenAI input_audio:{format}、
+		// Gemini inlineData/inline_data:{mimeType|mime_type}——data 键配合
+		// 兄弟类型字段（键名归一匹配，兼容驼峰/下划线两种线格式）。
+		if mime, ok := siblingMediaHint(parent); ok {
+			return a.registerMemo(raw, mime, "", raw), true
+		}
+	case "b64json":
+		// OpenAI 图像响应无 mime 兄弟字段，按 png 处理（官方默认格式）。
+		return a.registerMemo(raw, "image/png", "", raw), true
+	}
+	return raw, false
+}
+
+// registerMemo 带指纹缓存的登记：解码失败时返回原文（不外置）。
+func (a *assetSink) registerMemo(raw, mime, ext, base64Payload string) string {
+	fp := fingerprint(raw)
+	if placeholder, ok := a.memo[fp]; ok {
+		return placeholder
+	}
+	placeholder, ok := a.register(mime, ext, base64Payload)
+	if !ok {
+		return raw
+	}
+	a.memo[fp] = placeholder
+	return placeholder
+}
+
+// register 解码、登记（按哈希去重）并返回占位符。解码失败返回 ok=false。
+func (a *assetSink) register(mime, ext, base64Payload string) (string, bool) {
+	data, err := base64.StdEncoding.DecodeString(base64Payload)
+	if err != nil || len(data) == 0 {
+		return "", false
+	}
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])[:16]
+	if ext == "" {
+		ext = mediaExtFromMime(mime)
+	}
+	if idx, ok := a.byHash[hash]; ok {
+		item := a.items[idx]
+		return assetPlaceholder(a.requestID, item.Hash, item.Ext), true
+	}
+	a.byHash[hash] = len(a.items)
+	// MIME/extension can be short slices of a complete data URL. Retained
+	// metadata must not keep that base64 string alive beside decoded media.
+	a.items = append(a.items, mediaAsset{Hash: hash, Ext: strings.Clone(ext), Mime: strings.Clone(mime), payload: &mediaPayload{content: data}})
+	return assetPlaceholder(a.requestID, hash, ext), true
+}
+
+func assetPlaceholder(requestID, hash, ext string) string {
+	return AssetPlaceholderPrefix + requestID + "/" + hash + "." + ext
+}
+
+// parseMediaDataURL 解析 data:<mime>;base64,<payload>，mime 限定为媒体大类
+// （image/audio/video/application）。
+func parseMediaDataURL(raw string) (mime, payload string, ok bool) {
+	if !strings.HasPrefix(raw, "data:") {
+		return "", "", false
+	}
+	rest := raw[len("data:"):]
+	semi := strings.Index(rest, ",")
+	if semi < 0 {
+		return "", "", false
+	}
+	meta := rest[:semi]
+	if !strings.HasSuffix(meta, ";base64") {
+		return "", "", false
+	}
+	mime = strings.TrimSuffix(meta, ";base64")
+	if !isMediaMime(mime) {
+		return "", "", false
+	}
+	payload = rest[semi+1:]
+	if len(payload) < mediaAssetMinBase64Len {
+		return "", "", false
+	}
+	return mime, payload, true
+}
+
+func isMediaMime(mime string) bool {
+	return strings.HasPrefix(mime, "image/") ||
+		strings.HasPrefix(mime, "audio/") ||
+		strings.HasPrefix(mime, "video/") ||
+		strings.HasPrefix(mime, "application/")
+}
+
+// mediaExtFromMime 由 mime 推断扩展名；未知类型一律 bin。
+func mediaExtFromMime(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/png":
+		return "png"
+	case "image/jpeg", "image/jpg":
+		return "jpg"
+	case "image/gif":
+		return "gif"
+	case "image/webp":
+		return "webp"
+	case "audio/mpeg", "audio/mp3":
+		return "mp3"
+	case "audio/wav", "audio/x-wav":
+		return "wav"
+	case "audio/ogg":
+		return "ogg"
+	case "video/mp4":
+		return "mp4"
+	case "video/webm":
+		return "webm"
+	case "application/pdf":
+		return "pdf"
+	default:
+		return "bin"
+	}
+}
+
+func normalizedKey(key string) string {
+	return strings.ToLower(strings.ReplaceAll(key, "_", ""))
+}
+
+// siblingMediaHint 在同级字段中寻找媒体类型提示：media_type/mime_type/
+// mimeType → mime；format（OpenAI input_audio 的 wav/mp3）→ 映射为
+// audio/<format>。键名归一（小写、去下划线）后匹配，兼容两种线格式。
+func siblingMediaHint(parent map[string]interface{}) (string, bool) {
+	for k, v := range parent {
+		s, ok := v.(string)
+		if !ok || s == "" {
+			continue
+		}
+		switch normalizedKey(k) {
+		case "mediatype", "mimetype":
+			return s, true
+		case "format":
+			return "audio/" + s, true
+		}
+	}
+	return "", false
+}
+
+// fingerprint 生成原始字符串的轻量指纹（长度 + 首尾片段），供 memo 命中。
+// 长度必须参与：只比首尾两段时，同生成器的两张图（头部/尾部结构相同、
+// 中段不同）会撞指纹，后者的占位符会指向前者——是内容替换而非良性复用。
+// 加入长度后碰撞概率可忽略；仍限定同一请求内使用。
+func fingerprint(s string) string {
+	const seg = 48
+	if len(s) <= seg*2 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(seg*2 + 12)
+	b.WriteString(strconv.Itoa(len(s)))
+	b.WriteByte('|')
+	b.WriteString(s[:seg])
+	b.WriteByte('|')
+	b.WriteString(s[len(s)-seg:])
+	return b.String()
+}
+
+// parseAssetFileName 校验资产文件名并拆分 (hash, ext)；管理端资产路由用。
+func parseAssetFileName(name string) (hash, ext string, ok bool) {
+	dot := strings.LastIndex(name, ".")
+	if dot <= 0 || dot == len(name)-1 {
+		return "", "", false
+	}
+	hash, ext = name[:dot], name[dot+1:]
+	if len(hash) != 16 {
+		return "", "", false
+	}
+	for _, c := range hash {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", "", false
+		}
+	}
+	for _, c := range ext {
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return "", "", false
+		}
+	}
+	return hash, ext, true
+}
+
+// writeUsageAssets 把登记的媒体写入 <logDatabasePath>-assets/（扁平内容寻址：
+// 文件名即内容哈希）。同名文件已存在则跳过——同一图片无论出现在多少个
+// 请求里（多轮对话每轮重发全部历史是常态）都只占一份磁盘；能否删除由
+// usage_asset_refs 引用计数决定（由外键级联删除引用）。
+func writeUsageAssets(root string, items []mediaAsset) ([]storage.UsageAsset, error) {
+	if root == "" || len(items) == 0 {
+		return nil, nil
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	var saved []storage.UsageAsset
+	for _, item := range items {
+		name := item.Hash + "." + item.Ext
+		if _, _, ok := parseAssetFileName(name); !ok {
+			return saved, fmt.Errorf("invalid asset name %q", name)
+		}
+		path := filepath.Join(root, name)
+		info, err := os.Lstat(path)
+		if err == nil && !info.Mode().IsRegular() {
+			return saved, fmt.Errorf("asset is not a regular file: %s", name)
+		}
+		if err != nil && !os.IsNotExist(err) {
+			return saved, err
+		}
+		if os.IsNotExist(err) || info.Size() != int64(item.payload.size()) {
+			if err := item.payload.writeFile(path); err != nil {
+				return saved, err
+			}
+		}
+		saved = append(saved, storage.UsageAsset{File: name, SizeBytes: int64(item.payload.size())})
+	}
+	return saved, nil
+}
+
+// --- usage_cache.go ---
+
+const (
+	usageCacheTTL = 15 * time.Second
+	// Otter maintains this target asynchronously; it is not a hard memory bound.
+	usageCacheMaxEntries = 256
+)
+
+type usageCacheEntry struct {
+	body        []byte
+	contentType string
+	statusCode  int
+}
+
+// usageResponseCache 缓存 usage 只读端点的响应字节，并把并发同 key 请求
+// 合并为一次回源。失效代际同时隔离缓存写回与 singleflight 调用。
+type usageResponseCache struct {
+	mu      sync.Mutex // Serializes publication with invalidation and initialization.
+	gen     atomic.Uint64
+	entries atomic.Pointer[otter.Cache[string, *usageCacheEntry]]
+	closed  bool
+	flights singleflight.Group
+}
+
+// Keep the zero value usable by lightweight servers and initialize only when a
+// read endpoint is used. Cache hits do not acquire the publication mutex.
+func (c *usageResponseCache) cache() *otter.Cache[string, *usageCacheEntry] {
+	if entries := c.entries.Load(); entries != nil {
+		return entries
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	if c.entries.Load() == nil {
+		c.entries.Store(otter.Must(&otter.Options[string, *usageCacheEntry]{
+			MaximumSize:      usageCacheMaxEntries,
+			ExpiryCalculator: otter.ExpiryWriting[string, *usageCacheEntry](usageCacheTTL),
+		}))
+	}
+	return c.entries.Load()
+}
+
+func (c *usageResponseCache) middleware() app.HandlerFunc {
+	return c.handle
+}
+
+func (c *usageResponseCache) handle(ctx context.Context, gc *app.RequestContext) {
+	if string(gc.Method()) != http.MethodGet {
+		gc.Next(ctx)
+		return
+	}
+	u, _ := url.Parse(string(gc.Request.URI().RequestURI()))
+	key := usageCacheKey(u)
+	entries := c.cache()
+	if entries == nil {
+		gc.Next(ctx)
+		return
+	}
+	gen := c.gen.Load()
+	if e, ok := entries.GetIfPresent(key); ok {
+		serveUsageCacheEntry(gc, e)
+		gc.Abort()
+		return
+	}
+
+	// Run the leader inline; the request context stays on its owning goroutine.
+	handled := false
+	value, _, _ := c.flights.Do(strconv.FormatUint(gen, 10)+":"+key, func() (any, error) {
+		if c.gen.Load() != gen {
+			return nil, nil
+		}
+		// Another flight may have populated the cache since our initial lookup.
+		if e, ok := entries.GetIfPresent(key); ok {
+			return e, nil
+		}
+
+		handled = true
+		gc.Next(ctx)
+
+		entry := &usageCacheEntry{
+			body:        bytes.Clone(gc.Response.Body()),
+			contentType: string(gc.Response.Header.ContentType()),
+			statusCode:  gc.Response.StatusCode(),
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if entry.statusCode == http.StatusOK && len(entry.body) > 0 && c.gen.Load() == gen && !c.closed {
+			entries.Set(key, entry)
+			return entry, nil
+		}
+		return nil, nil
+	})
+	if handled {
+		return // The leader has already written its own response.
+	}
+	if entry, ok := value.(*usageCacheEntry); ok && c.gen.Load() == gen {
+		serveUsageCacheEntry(gc, entry)
+		gc.Abort()
+		return
+	}
+	// Failed or invalidated flights are not replayed to other requests.
+	gc.Next(ctx)
+}
+
+func serveUsageCacheEntry(gc *app.RequestContext, e *usageCacheEntry) {
+	gc.Data(e.statusCode, e.contentType, e.body)
+}
+
+// flush 清空全部缓存条目并递增 generation，使进行中的回源无法把旧响应写回。
+func (c *usageResponseCache) flush() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if entries := c.entries.Load(); entries != nil {
+		entries.InvalidateAll()
+	}
+	// Publish the new generation only after old entries have been removed.
+	c.gen.Add(1)
+}
+
+func (c *usageResponseCache) close() {
+	c.mu.Lock()
+	c.closed = true
+	entries := c.entries.Load()
+	c.mu.Unlock()
+	if entries != nil {
+		entries.StopAllGoroutines()
+	}
+}
+
+// usageCacheKey 以 path + 排序后的 query 生成缓存键：参数顺序不同
+// 但语义相同的请求共享同一条缓存。值经转义，防止 "b&keyName=a" 这类含分隔
+// 符的筛选拼接出与多参数组合相同的键。
+func usageCacheKey(u *url.URL) string {
+	values := u.Query()
+	for _, items := range values {
+		slices.Sort(items)
+	}
+	return u.Path + "?" + values.Encode()
+}
+
+// --- usage_json.go ---
+
+var usageJSONEncoder = sonic.Config{
+	SortMapKeys:      true,
+	CompactMarshaler: true,
+	CopyString:       true,
+	ValidateString:   true,
+}.Froze()
+
+// Preserve ConfigStd's bytes without its second full-size buffer when no HTML
+// escaping is needed. UTF-8 repair inserts only ASCII \ufffd, so it commutes
+// with escaping the five HTML-sensitive characters in Sonic's native encoder.
+func marshalUsageJSON(value any) ([]byte, error) {
+	if sonic.APIKind == sonic.UseStdJSON {
+		return sonic.ConfigStd.Marshal(value)
+	}
+	encoded, err := usageJSONEncoder.Marshal(value)
+	if err != nil {
+		return encoded, err
+	}
+	if bytes.IndexByte(encoded, '<') >= 0 || bytes.IndexByte(encoded, '>') >= 0 || bytes.IndexByte(encoded, '&') >= 0 ||
+		bytes.Contains(encoded, []byte("\u2028")) || bytes.Contains(encoded, []byte("\u2029")) {
+		encoded = encoder.HTMLEscape(nil, encoded)
+	}
+	return encoded, nil
+}
+
+// Retained log text needs exact-sized storage: Sonic's zero-copy string result
+// can otherwise keep the larger HTML-escaping buffer alive in the log queue.
+func encodeUsageJSON(value any) (string, error) {
+	encoded, err := marshalUsageJSON(value)
+	return string(encoded), err
+}
+
+// Sonic's sorted-map iterator pool retains key strings and map element slots.
+// Detach its keys and empty the private cleaning tree before returning, so that
+// pooled iterators cannot extend the lifetime of a borrowed request body.
+func encodeBorrowedUsageJSON(value any) (string, error) {
+	detachUsageJSONKeys(value)
+	defer clearUsageJSON(value)
+	return encodeUsageJSON(value)
+}
+
+func detachUsageJSONKeys(value any) {
+	switch node := value.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(node))
+		for key := range node {
+			keys = append(keys, key)
+		}
+		for _, key := range keys {
+			child := node[key]
+			delete(node, key)
+			node[strings.Clone(key)] = child
+			detachUsageJSONKeys(child)
+		}
+	case []any:
+		for _, child := range node {
+			detachUsageJSONKeys(child)
+		}
+	}
+}
+
+func clearUsageJSON(value any) {
+	switch node := value.(type) {
+	case map[string]any:
+		for key, child := range node {
+			clearUsageJSON(child)
+			// Clear the slots that pooled iterators can still address before the
+			// map itself is reset; do not depend on a runtime's map-clear strategy.
+			node[key] = nil
+		}
+		clear(node)
+	case []any:
+		for _, child := range node {
+			clearUsageJSON(child)
+		}
+		clear(node)
+	}
+}
+
+// decodeUsageJSON constructs the sole mutable log tree without copying through
+// protocol.Value. Require EOF so a valid prefix never hides a trailing secret.
+func decodeUsageJSON(input string) (any, bool) {
+	return decodeUsageJSONStrings(input, true)
+}
+
+// Borrowed fields are confined to synchronous cleaning. Only re-encoded text
+// and independently owned asset metadata may escape to the usage record.
+func decodeUsageJSONBorrowed(input string) (any, bool) {
+	return decodeUsageJSONStrings(input, false)
+}
+
+func decodeUsageJSONStrings(input string, shouldCopyStrings bool) (any, bool) {
+	trimmed := strings.TrimSpace(input)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		reader := decoder.NewDecoder(input)
+		reader.UseNumber()
+		if shouldCopyStrings {
+			reader.CopyString()
+		}
+		reader.ValidateString()
+		var value any
+		if reader.Decode(&value) == nil && reader.CheckTrailings() == nil {
+			return value, true
+		}
+	}
+	// Preserve the reader's existing handling of scalars and nonstandard
+	// fragments (such as 0000 or a trailing NUL) outside the direct path.
+	return decodeUsageJSONStream(input)
+}
+
+func decodeUsageJSONStream(input string) (any, bool) {
+	reader := sonic.ConfigStd.NewDecoder(strings.NewReader(input))
+	reader.UseNumber()
+	var value any
+	if reader.Decode(&value) != nil {
+		return nil, false
+	}
+	var trailing any
+	if reader.Decode(&trailing) != io.EOF {
+		return nil, false
+	}
+	return value, true
+}
+
+// --- usage_retry.go ---
+
+func (s *Server) appendRetryEvent(record *usageRecord, attempt int, model, errMsg string) {
+	if record == nil {
+		return
+	}
+	record.RetryCount = max(record.RetryCount, attempt)
+	if len(record.RetryEvents) >= RetryEventsCacheMax {
+		record.RetryEvents = append(record.RetryEvents[:0], record.RetryEvents[1:]...)
+	}
+	record.RetryEvents = append(record.RetryEvents, retryEvent{
+		Attempt: attempt, Model: model, Error: truncateRetryError(errMsg),
+	})
+}
+
+func truncateRetryError(msg string) string {
+	if len(msg) > RetryErrorMaxLen {
+		return msg[:RetryErrorMaxLen] + "...(truncated)"
+	}
+	return msg
+}
+
+// --- usage_sqlite.go ---
+
+func (s *Server) saveUsageRecordToStore(record *usageRecord) error {
+	s.usagePersistMu.Lock()
+	defer s.usagePersistMu.Unlock()
+	// A synchronous settlement belongs to the current generation. Pin it under
+	// the reset lock so a skipped stale record cannot acknowledge the job outbox.
+	record.writeGen = s.usageWriteGen.Load()
+	return s.saveUsageBatchToStore([]*usageRecord{record})
+}
+
+func (s *Server) prepareUsageRecord(record *usageRecord) (storage.UsageRecordInput, error) {
+	cfg := s.usageLogConfig()
+	var assets []storage.UsageAsset
+	// bodyOnErrorOnly：成功请求的请求体没有排查价值，四段 body 与外置媒体
+	// 全部不落。错误在请求结束才确定，因此判定只能在持久化末端做——
+	// 捕获期仍照常提取占位符；成功请求只写元数据，不保存正文或媒体资产。
+	if cfg.BodyOnErrorOnly && record.Error == "" {
+		record.IncomingBody = usageBody{}
+		record.OutgoingBody = usageBody{}
+		record.ProviderResponse = usageBody{}
+		record.DownstreamResponse = usageBody{}
+	} else if record.assets.count() > 0 {
+		var err error
+		assets, err = writeUsageAssets(s.usageAssetsRoot(), record.assets.items)
+		if err != nil {
+			record.RequestWarnings = append(record.RequestWarnings, "media attachment missing: "+err.Error())
+			s.logEvent("error").Str("request_id", record.RequestID).Err(err).Msg("failed to write usage assets")
+		}
+		if len(assets) > 0 {
+			record.RequestWarnings = append(record.RequestWarnings, fmt.Sprintf("%d media assets externalized", len(assets)))
+		}
+	}
+	payload, err := marshalUsageJSON(record)
+	if err != nil {
+		return storage.UsageRecordInput{}, err
+	}
+	summary := storage.UsageLogItem{
+		RequestID:           record.RequestID,
+		StartedAt:           record.StartedAt,
+		KeyName:             record.KeyName,
+		KeyHash:             record.KeyHash,
+		RequestedModelGroup: record.RequestedModelGroup,
+		GroupName:           record.GroupName,
+		ModelName:           record.ModelName,
+		SourceID:            record.SourceID,
+		Platform:            record.Platform,
+		SourceFormat:        record.SourceFormat,
+		TargetFormat:        record.TargetFormat,
+		RelayMode:           record.RelayMode,
+		ResponsesMode:       record.ResponsesMode,
+		UsageSource:         record.UsageSource,
+		Stream:              record.Stream,
+		StatusCode:          record.StatusCode,
+		Error:               record.Error,
+		FirstByteMs:         record.FirstByteMs,
+		DurationMs:          record.DurationMs,
+		InputTokens:         derefInt(record.Usage.InputTokens),
+		OutputTokens:        derefInt(record.Usage.OutputTokens),
+		TotalTokens:         derefInt(record.Usage.TotalTokens),
+		CacheHitTokens:      derefInt(record.Usage.CacheHitTokens),
+		CacheCreationTokens: derefInt(record.Usage.CacheCreationTokens),
+		// 只有指针非 nil（上游确实上报了该计数，含显式零）才置位；nil 表示
+		// 上游未报告，聚合不得把它当作零参与命中率。
+		UsageReportMask:   reportMask(record.Usage),
+		RequestTruncated:  record.IncomingBody.Truncated,
+		ResponseTruncated: record.ProviderResponse.Truncated,
+	}
+	return storage.UsageRecordInput{Payload: payload, Summary: summary, EndedAt: record.EndedAt, Assets: assets}, nil
+}
+
+// usageLogConfig 返回本服务生效的日志策略；无 config 的裸 Server（测试）
+// 走全默认，仅保存元数据。
+func (s *Server) usageLogConfig() config.UsageLogResolved {
+	if s.config == nil {
+		return config.DefaultUsageLogResolved()
+	}
+	return s.config.GetUsageLogConfig()
+}
+
+// usageAssetsRoot follows the log database, including separately mounted paths.
+func (s *Server) usageAssetsRoot() string {
+	if s.store != nil {
+		return s.store.UsageAssetsRoot()
+	}
+	if s.config == nil {
+		return ""
+	}
+	dbPath := s.config.GetLogDatabasePath()
+	if dbPath == "" {
+		return ""
+	}
+	return dbPath + "-assets"
+}
+
+// --- usage_writer.go ---
+
+const usageQueueCapacity = 1024
+
+// Payloads count while queued and while the writer persists them. This bounds
+// asynchronous retention, not active request memory or generation concurrency.
+const usageQueuePayloadBytes int64 = 128 << 20
+
+const (
+	protocolUsageBytes   = int(unsafe.Sizeof(protocol.Usage{}))
+	protocolCounterBytes = int(unsafe.Sizeof(protocol.Counter{}))
+	// Reserve spare map slots as well as the retained key and counter headers.
+	protocolDetailEntryBytes = 2 * int(unsafe.Sizeof(struct {
+		name    string
+		counter protocol.Counter
+	}{}))
+)
+
+const (
+	usageBatchCapacity = 256
+	usageFlushInterval = 50 * time.Millisecond
+	usageWriteTimeout  = 5 * time.Second
+	usageWriteAttempts = 3
+	usageRetryInterval = 50 * time.Millisecond
+)
+
+// Admission and close share a lock. Shutdown first stops producers, then drains
+// the queue with a separate persistence budget before closing the database.
+type usageWriterState struct {
+	mu            sync.Mutex
+	queue         chan *usageRecord
+	closed        bool
+	wg            sync.WaitGroup
+	retainedBytes int64
+}
+
+// startUsageWriter 在 store 模式下启动单个后台 writer goroutine，
+// 从队列取记录落库。生产环境在 Hertz OnRun 启动阶段调用。
+func (s *Server) startUsageWriter() {
+	if s.store == nil {
+		return
+	}
+	s.usageWriterMu.Lock()
+	defer s.usageWriterMu.Unlock()
+	if s.usageWriter != nil {
+		return
+	}
+	writer := &usageWriterState{queue: make(chan *usageRecord, usageQueueCapacity)}
+	s.usageWriter = writer
+	s.usageWriterPtr.Store(writer)
+	s.usageStatsMu.Lock()
+	s.usageStats.Closed = false
+	s.usageStatsMu.Unlock()
+	writer.wg.Add(1)
+	go writer.run(s.persistUsageBatch)
+}
+
+// The queue owns batching and payload lifetime; persistence is an application
+// callback shared with synchronous writes and job settlement.
+func (writer *usageWriterState) run(persist func([]*usageRecord)) {
+	defer writer.wg.Done()
+	var batchStorage [usageBatchCapacity]*usageRecord
+	timer := time.NewTimer(0)
+	timer.Stop()
+	defer timer.Stop()
+	for record := range writer.queue {
+		batch := append(batchStorage[:0], record)
+		timer.Reset(usageFlushInterval)
+	collect:
+		for len(batch) < len(batchStorage) {
+			select {
+			case next, ok := <-writer.queue:
+				if !ok {
+					break collect
+				}
+				batch = append(batch, next)
+			case <-timer.C:
+				break collect
+			}
+		}
+		timer.Stop()
+		persist(batch)
+		writer.mu.Lock()
+		for _, item := range batch {
+			writer.retainedBytes -= item.queuedPayloadBytes
+		}
+		writer.mu.Unlock()
+		// Release references before waiting, including after persistence failures.
+		clear(batch)
+	}
+}
+
+func (s *Server) usageWriterSnapshot() *usageWriterState {
+	return s.usageWriterPtr.Load()
+}
+
+// stopUsageWriter 关闭队列并等待 writer 把剩余记录冲刷落库。幂等；
+// 关停后的入队请求由 enqueueUsageRecord 降级为同步写盘。
+func (s *Server) stopUsageWriter() {
+	w := s.usageWriterSnapshot()
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if !w.closed {
+		w.closed = true
+		close(w.queue)
+	}
+	w.mu.Unlock()
+	w.wg.Wait()
+	s.usageStatsMu.Lock()
+	s.usageStats.Closed = true
+	s.usageStatsMu.Unlock()
+	s.usageWriterMu.Lock()
+	if s.usageWriter == w {
+		s.usageWriter = nil
+		s.usageWriterPtr.Store(nil)
+	}
+	s.usageWriterMu.Unlock()
+}
+
+// drainUsageQueueFrom 丢弃队列里尚未落库的记录。
+// reset 调用方应已持有 w.mu（若 w 非 nil）和 usagePersistMu，这样 enqueue
+// 无法在 drain 与 generation 递增之间把新记录塞进队列。
+func (s *Server) drainUsageQueueFrom(w *usageWriterState) {
+	if w == nil {
+		return
+	}
+	for {
+		select {
+		case record, ok := <-w.queue:
+			if !ok {
+				return
+			}
+			w.retainedBytes -= record.queuedPayloadBytes
+		default:
+			return
+		}
+	}
+}
+
+// persistUsageRecord 在 persist 锁下核对 generation 后落库。reset 持同一把锁，
+// 避免清库后旧写入写回。
+func (s *Server) persistUsageRecord(record *usageRecord) {
+	s.persistUsageBatch([]*usageRecord{record})
+}
+
+func (s *Server) persistUsageBatch(records []*usageRecord) {
+	if s.store == nil {
+		return
+	}
+	s.usagePersistMu.Lock()
+	defer s.usagePersistMu.Unlock()
+	// The shared commit path reports failures even when no caller can retry.
+	_ = s.saveUsageBatchToStore(records)
+}
+
+// saveUsageBatchToStore shares preparation, retries and accounting between the
+// queue and synchronous job settlements. The caller holds usagePersistMu so
+// generation checks, asset writes and commits stay atomic with reset and GC.
+func (s *Server) saveUsageBatchToStore(records []*usageRecord) (result error) {
+	s.initLifecycle()
+	started := time.Now()
+	ctx, cancel := context.WithTimeout(s.usageWriteCtx, usageWriteTimeout)
+	defer cancel()
+	batch := make([]storage.UsageRecordInput, 0, len(records))
+	var canceled int
+	for _, record := range records {
+		if record == nil || record.writeGen != s.usageWriteGen.Load() {
+			continue
+		}
+		if ctx.Err() != nil {
+			canceled++
+			continue
+		}
+		input, err := s.prepareUsageRecord(record)
+		if err != nil {
+			s.recordUsageFailure(err, 1)
+			result = errors.Join(result, err)
+			continue
+		}
+		batch = append(batch, input)
+	}
+	if canceled > 0 {
+		s.recordUsageFailure(ctx.Err(), canceled)
+		result = errors.Join(result, ctx.Err())
+	}
+	if len(batch) == 0 {
+		return result
+	}
+	// Request IDs make retry idempotent, including rollup and asset references.
+	var err error
+	for remaining := usageWriteAttempts; remaining > 0; remaining-- {
+		err = s.store.LogStore.SaveUsageBatch(ctx, batch)
+		if err == nil || ctx.Err() != nil || remaining == 1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(usageRetryInterval):
+		}
+	}
+	s.usageStatsMu.Lock()
+	s.usageStats.LastBatchDurationMS = time.Since(started).Milliseconds()
+	if err == nil {
+		s.usageStats.Written += uint64(len(batch))
+		s.usageStats.LastWriteAt = time.Now().UTC()
+	}
+	s.usageStatsMu.Unlock()
+	if err != nil {
+		s.recordUsageFailure(err, len(batch))
+		return errors.Join(result, err)
+	}
+	// 只读缓存按 TTL 活着，不随写入失效的话，KPI/日志会再吃一整轮旧响应。
+	s.usageCache.flush()
+	s.usageSeq.Add(uint64(len(batch)))
+	return result
+}
+
+func (s *Server) recordUsageFailure(err error, count int) {
+	s.usageStatsMu.Lock()
+	s.usageStats.Failures += uint64(count)
+	s.usageStats.LastError = err.Error()
+	s.usageWriteErr = err
+	s.usageStatsMu.Unlock()
+	logging.Emergency("usage records could not be committed", err)
+}
+
+func (s *Server) usagePersistenceError() error {
+	s.usageStatsMu.Lock()
+	defer s.usageStatsMu.Unlock()
+	return s.usageWriteErr
+}
+
+func (s *Server) usageWriterStats() logging.Stats {
+	s.usageStatsMu.Lock()
+	st := s.usageStats
+	s.usageStatsMu.Unlock()
+	if w := s.usageWriterSnapshot(); w != nil {
+		w.mu.Lock()
+		st.Queued, st.RetainedBytes, st.Closed = len(w.queue), w.retainedBytes, w.closed
+		w.mu.Unlock()
+	}
+	return st
+}
+
+// enqueueUsageRecord 尝试把记录投递到异步队列。队列已满或已关停时返回
+// false，调用方据此降级为同步写入；落盘错误计数并影响退出状态。
+func (s *Server) enqueueUsageRecord(record *usageRecord) bool {
+	w := s.usageWriterSnapshot()
+	if w == nil {
+		return false
+	}
+	payloadBytes := usageRetainedPayloadBytes(record)
+	// Deep-copy outside w.mu so concurrent workers never stall on allocation while holding the queue lock.
+	copied := *record
+	copied.ProtocolUsage = protocol.CloneUsage(record.ProtocolUsage)
+	if record.Delivery != nil {
+		delivery := *record.Delivery
+		copied.Delivery = &delivery
+	}
+	copied.queuedPayloadBytes = payloadBytes
+	copied.RetryEvents = cloneSlice(record.RetryEvents)
+	copied.ConversionChain = cloneSlice(record.ConversionChain)
+	copied.RequestWarnings = cloneSlice(record.RequestWarnings)
+	copied.pendingStreamEvents = cloneSlice(record.pendingStreamEvents)
+	copied.assets = record.assets.snapshotForPersistence()
+	copied.downstream = nil
+
+	w.mu.Lock()
+	if w.closed || len(w.queue) == cap(w.queue) || payloadBytes > usageQueuePayloadBytes-w.retainedBytes {
+		w.mu.Unlock()
+		s.usageStatsMu.Lock()
+		s.usageStats.Synchronous++
+		s.usageStatsMu.Unlock()
+		return false
+	}
+	w.retainedBytes += payloadBytes
+	// All senders and close hold w.mu; the checked slot cannot disappear.
+	w.queue <- &copied
+	w.mu.Unlock()
+	return true
+}
+
+// cloneSlice 返回切片的浅副本（元素为值类型，足以断开底层数组别名）。nil 仍返回 nil。
+func cloneSlice[T any](src []T) []T {
+	if src == nil {
+		return nil
+	}
+	dst := make([]T, len(src))
+	copy(dst, src)
+	return dst
+}
+
+// Account payloads without materializing JSON. Counts saturate just above the
+// queue budget so exceptionally large records cannot overflow the reservation.
+func usageRetainedPayloadBytes(record *usageRecord) int64 {
+	var total int64
+	add := func(size int) {
+		if total <= usageQueuePayloadBytes {
+			total += min(int64(size), usageQueuePayloadBytes+1-total)
+		}
+	}
+	for _, body := range []usageBody{record.IncomingBody, record.OutgoingBody, record.ProviderResponse, record.DownstreamResponse} {
+		add(len(body.Content))
+	}
+	if usage := record.ProtocolUsage; usage != nil {
+		add(protocolUsageBytes)
+		for _, value := range []protocol.Value{usage.ExecutionSpeed, usage.Executions, usage.Attribution, usage.CacheBilling} {
+			add(value.Len())
+		}
+		for _, counter := range []*protocol.Counter{usage.Input, usage.Output, usage.Total, usage.CacheRead, usage.CacheCreation} {
+			if counter != nil {
+				add(protocolCounterBytes)
+				add(len(counter.Origin))
+			}
+		}
+		for name, counter := range usage.Details {
+			add(protocolDetailEntryBytes)
+			add(len(name))
+			add(len(counter.Origin))
+		}
+	}
+	for _, event := range record.pendingStreamEvents {
+		add(len(event))
+	}
+	seen := make(map[*mediaPayload]struct{}, len(record.assets.items))
+	for _, item := range record.assets.items {
+		if _, exists := seen[item.payload]; exists {
+			continue
+		}
+		seen[item.payload] = struct{}{}
+		add(item.payload.size())
+	}
+	return total
 }

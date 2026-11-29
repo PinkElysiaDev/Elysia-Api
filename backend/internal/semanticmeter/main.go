@@ -46,6 +46,26 @@ func main() {
 	for index := 0; index < len(g.types); index++ {
 		g.emit(index, g.types[index])
 	}
+	g.line("func (meter *typedMeter) visitRegionalTyped(value any) bool {switch value:=value.(type){")
+	for index, t := range g.types {
+		if t != reflect.TypeFor[p.Value]() && (t.Kind() == reflect.Struct || t.Kind() == reflect.Slice || t.Kind() == reflect.Map) {
+			g.line("case %s:return meter.measure%d(value)", local(t), index)
+		}
+	}
+	g.line("};return false}")
+	for _, entry := range []struct {
+		name string
+		kind reflect.Type
+	}{
+		{"Node", reflect.TypeFor[p.Node]()}, {"Nodes", reflect.TypeFor[[]p.Node]()},
+		{"Tool", reflect.TypeFor[p.Tool]()}, {"Tools", reflect.TypeFor[[]p.Tool]()},
+	} {
+		id, exists := g.ids[entry.kind]
+		if !exists {
+			panic("core slot meter type missing from semantic roots: " + entry.kind.String())
+		}
+		g.line("func (meter *typedMeter) measureCore%s(value %s) bool { return meter.measure%d(value) }", entry.name, local(entry.kind), id)
+	}
 	source, err := format.Source(g.output.Bytes())
 	if err != nil {
 		panic(err)
@@ -76,7 +96,7 @@ func (g *generator) emit(id int, t reflect.Type) {
 	case reflect.Pointer:
 		g.line("if value == nil {return meter.scalar(4)}\nreturn meter.measure%d(*value)", g.id(t.Elem()))
 	case reflect.String:
-		g.line("return meter.scalar(jsonStringBytes(string(value)))")
+		g.line("return meter.scalar(meter.stringBytes(string(value)))")
 	case reflect.Bool:
 		g.line("if value {return meter.scalar(4)}\nreturn meter.scalar(5)")
 	case reflect.Int, reflect.Int64:
@@ -143,7 +163,17 @@ func (g *generator) emit(id int, t reflect.Type) {
 			if index+1 < len(fields) {
 				advance = "count++;"
 			}
-			g.line("if %s {if count>0 {meter.bytes++};%smeter.bytes++;if !meter.scalar(%d) || !meter.measure%d(value.%s){return false}}", condition, advance, len(key), g.id(f.Type), f.Name)
+			method := fmt.Sprintf("measure%d", g.id(f.Type))
+			argument := "value." + f.Name
+			if f.Name == "Content" && (t == reflect.TypeFor[p.Request]() || t == reflect.TypeFor[p.Response]()) {
+				method = "visitDocumentContent"
+			}
+			if t == reflect.TypeFor[p.Node]() && (f.Name == "Children" || f.Name == "ReasoningContent") {
+				method = "visitNodeRegion"
+				argument += ", " + strconv.FormatBool(f.Name == "ReasoningContent")
+				condition = "meter.hasNodeRegion(" + argument + ")"
+			}
+			g.line("if %s {if count>0 {meter.bytes++};%smeter.bytes++;if !meter.scalar(%d) || !meter.%s(%s){return false}}", condition, advance, len(key), method, argument)
 		}
 		g.line("return meter.close()")
 	default:

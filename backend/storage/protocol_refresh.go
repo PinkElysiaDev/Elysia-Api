@@ -21,7 +21,7 @@ func (store *Store) RefreshProtocolRuntime(ctx context.Context, plan ProtocolUpg
 	if err != nil {
 		return err
 	}
-	changed := len(prepared.plan.Bindings) > 0 || len(prepared.plan.Rejections) > 0
+	changed := len(prepared.plan.Bindings) > 0 || len(prepared.plan.Rejections) > 0 || len(prepared.plan.DraftMigrations) > 0
 	for _, entry := range prepared.plan.Revisions {
 		changed = changed || entry.Refresh.Changed()
 	}
@@ -35,6 +35,11 @@ func (store *Store) RefreshProtocolRuntime(ctx context.Context, plan ProtocolUpg
 	defer tx.Rollback()
 	if err := writeProtocolCommit(ctx, tx, prepared); err != nil {
 		return err
+	}
+	for _, entry := range plan.DraftMigrations {
+		if err := updateMigratedDraft(ctx, tx, entry); err != nil {
+			return err
+		}
 	}
 	for _, rejection := range plan.Rejections {
 		report := rejection.Report
@@ -56,7 +61,16 @@ func (store *Store) RefreshProtocolRuntime(ctx context.Context, plan ProtocolUpg
 	if snapshot != nil {
 		mode, path = "current_snapshot", snapshot.Path
 	}
-	receipt, err := sonic.ConfigStd.Marshal(map[string]any{"baseline": plan.Baseline, "backup": path, "backupMode": mode, "snapshot": snapshot, "compilerVersion": protocol.CompilerVersion})
+	migrations := make(map[string]protocol.PackageMigration)
+	for _, entry := range plan.Revisions {
+		if entry.Migration != nil {
+			migrations[entry.Revision.ProtocolID+"/active"] = entry.Migration.Receipt
+		}
+	}
+	for _, entry := range plan.DraftMigrations {
+		migrations[entry.Draft.ProtocolID+"/draft"] = *entry.Draft.Migration
+	}
+	receipt, err := sonic.ConfigStd.Marshal(map[string]any{"baseline": plan.Baseline, "backup": path, "backupMode": mode, "snapshot": snapshot, "compilerVersion": protocol.CompilerVersion, "migrations": migrations})
 	if err != nil {
 		return err
 	}

@@ -173,6 +173,7 @@ Authorization: Bearer <PANEL_TOKEN>
 | GET | `/api/admin/protocols/schema` | 当前定义、语义、能力、映射和诊断目录 |
 | GET / PUT | `/api/admin/protocols/:id/draft` | 读取 / 保存完整草稿；PUT 使用 `If-Match` 检查旧草稿哈希 |
 | POST | `/api/admin/protocols/validate`、`/api/admin/protocols/preview` | 编译与请求/响应/事件/工作流预览 |
+| POST | `/api/admin/protocols/migrate` | 只读预检：提交完整协议包，返回 `valid`、`issues`，成功时另有 `definition` 和 `migration` |
 | POST | `/api/admin/protocols/:id/verify` | 验证确切草稿，保存不可变修订与离线报告 |
 | GET | `/api/admin/protocols/:id/revisions`、`/api/admin/protocols/:id/diff` | 修订列表及比较 |
 | POST | `/api/admin/protocols/:id/activate`、`/api/admin/protocols/:id/rollback` | 在当前引擎验证门槛下切换活动版本 |
@@ -180,6 +181,8 @@ Authorization: Bearer <PANEL_TOKEN>
 | POST | `/api/admin/protocols/combinations` | 验证入口/上游的能力组合 |
 | GET / PUT | `/api/admin/protocols/bindings` | 读取 / 保存模型源及模型组协议约束 |
 | POST | `/api/admin/protocols/reload` | 编译成功后原子替换注册表 |
+
+保存 schema 4／DSL 2 草稿会先执行[迁移](protocol-dsl3.md)，成功时原子保存新草稿和原文归档，并在 `draft.migration` 返回 SHA-256 回执。无法迁移时返回带路径的错误，不写草稿或归档。`rollback` 可重新迁移并验证保留的旧修订，`activate` 只接受当前版本。
 
 旧 `/custom-protocols` 执行端点已移除。保存不启用；离线报告必须匹配内容哈希和当前编译器。真实验证与离线报告独立。完整路径、请求结构和并发要求见[协议定义](protocol-definition-reference.md)、[处理器](../backend/server/protocol_revision_admin.go)及[前端 v2 契约](../packages/webui/src/lib/protocol-v2.ts)。
 

@@ -114,8 +114,8 @@ func NewSecureTransport(proxyOverride ...string) http.RoundTripper {
 const (
 	secureDialTimeout     = 30 * time.Second
 	secureDialKeepAlive   = 30 * time.Second
-	secureMaxIdleConns    = 100
-	secureIdlePerHost     = 10
+	secureMaxIdleConns    = 128
+	secureIdlePerHost     = 64
 	secureIdleConnTimeout = 90 * time.Second
 )
 
@@ -130,6 +130,8 @@ func newDirectTransport() *http.Transport {
 		MaxIdleConns:        secureMaxIdleConns,
 		MaxIdleConnsPerHost: secureIdlePerHost,
 		IdleConnTimeout:     secureIdleConnTimeout,
+		WriteBufferSize:     16 << 10,
+		ReadBufferSize:      16 << 10,
 	}
 }
 

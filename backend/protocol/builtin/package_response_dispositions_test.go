@@ -7,6 +7,22 @@ import (
 	p "github.com/elysia-api/backend/protocol"
 )
 
+func declaredRulePolicy(t *testing.T, source, target *p.Compiled, id, mode string) p.ConversionPolicy {
+	t.Helper()
+	policy := p.DefaultConversionPolicy(source, target)
+	for _, rule := range policy.Rules {
+		if rule.ID == id {
+			if rule.Action != "core_controls" {
+				t.Fatal("default retained a provider-specific action", rule)
+			}
+			policy.Rules, policy.Mode = []p.ConversionRule{rule}, mode
+			return policy
+		}
+	}
+	t.Fatal("missing declared default", id)
+	return p.ConversionPolicy{}
+}
+
 func responseWithMessageEnvelope(t *testing.T) *p.Response {
 	t.Helper()
 	return &p.Response{

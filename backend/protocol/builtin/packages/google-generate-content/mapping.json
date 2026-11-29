@@ -511,6 +511,9 @@
               {
                 "id": "reasoning-shape-target",
                 "kind": "reject",
+                "regions": [
+                  "/content"
+                ],
                 "scope": "node",
                 "path": "/reasoningForm",
                 "when": {
@@ -526,6 +529,9 @@
               {
                 "id": "image-detail-target",
                 "kind": "reject",
+                "regions": [
+                  "/content"
+                ],
                 "scope": "node",
                 "path": "/payload/detail",
                 "when": {
@@ -671,6 +677,9 @@
               {
                 "id": "system-container-required",
                 "kind": "reject",
+                "regions": [
+                  "/content"
+                ],
                 "scope": "node",
                 "path": "",
                 "when": {
@@ -2119,7 +2128,7 @@
     }
   },
   "coreVersion": 2,
-  "dslVersion": 2,
+  "dslVersion": 3,
   "native": {
     "preserve": true
   },
@@ -3672,6 +3681,7 @@
           "op": "object",
           "fields": {
             "native": {
+              "region": "wire",
               "op": "capture_native",
               "source": {
                 "op": "read",
@@ -5225,6 +5235,7 @@
               }
             },
             "native": {
+              "region": "wire",
               "op": "capture_native",
               "source": {
                 "op": "read",
@@ -5610,6 +5621,7 @@
                         "value": "server"
                       },
                       "native": {
+                        "region": "wire",
                         "op": "capture_native",
                         "source": {
                           "op": "read",
@@ -8138,6 +8150,7 @@
               }
             },
             "native": {
+              "region": "wire",
               "op": "capture_native",
               "source": {
                 "op": "read",
@@ -12010,6 +12023,7 @@
                                 }
                               },
                               "source": {
+                                "region": "wire",
                                 "op": "capture_source",
                                 "source": {
                                   "op": "read",
@@ -12101,6 +12115,7 @@
                           }
                         },
                         "source": {
+                          "region": "wire",
                           "op": "capture_source",
                           "source": {
                             "op": "read",
@@ -12614,6 +12629,7 @@
                           "name": "previous"
                         },
                         "otherwise": {
+                          "region": "wire",
                           "op": "capture_source",
                           "source": {
                             "op": "read",
@@ -18542,6 +18558,7 @@
                     }
                   },
                   "then": {
+                    "region": "wire",
                     "op": "capture_native",
                     "source": {
                       "op": "read",
@@ -18975,6 +18992,7 @@
                   "op": "let",
                   "name": "unmapped",
                   "source": {
+                    "region": "wire",
                     "op": "capture_native",
                     "source": {
                       "op": "read",
@@ -25072,6 +25090,7 @@
       "op": "let",
       "name": "output-issues",
       "source": {
+        "region": "schema",
         "op": "walk",
         "source": {
           "op": "array",
@@ -25143,6 +25162,7 @@
                         "op": "let",
                         "name": "output-issues",
                         "source": {
+                          "region": "schema",
                           "op": "recur",
                           "source": {
                             "op": "map",
@@ -25193,6 +25213,7 @@
                         "op": "let",
                         "name": "output-issues",
                         "source": {
+                          "region": "schema",
                           "op": "recur",
                           "source": {
                             "op": "array",
@@ -25372,6 +25393,9 @@
         {
           "id": "reasoning-shape-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/reasoningForm",
           "when": {
@@ -25387,6 +25411,9 @@
         {
           "id": "image-detail-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/payload/detail",
           "when": {
@@ -25532,6 +25559,9 @@
         {
           "id": "system-container-required",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "",
           "when": {
@@ -25706,6 +25736,9 @@
         {
           "id": "metadata-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "metadata",
           "path": "",
           "when": {
@@ -25721,6 +25754,9 @@
         {
           "id": "node-extension-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/attributes",
           "when": {
@@ -25736,6 +25772,9 @@
         {
           "id": "media-kind-requires-mime",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/payload/mime",
           "when": {
@@ -25912,6 +25951,9 @@
         {
           "id": "request-node-identity",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "",
           "when": {
@@ -26234,6 +26276,9 @@
         {
           "id": "reasoning-shape-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/reasoningForm",
           "when": {
@@ -26323,6 +26368,10 @@
         {
           "id": "metadata-target",
           "kind": "reject",
+          "regions": [
+            "/metadata",
+            "/content"
+          ],
           "scope": "metadata",
           "path": "",
           "when": {
@@ -26338,6 +26387,9 @@
         {
           "id": "node-extension-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/attributes",
           "when": {
@@ -26353,6 +26405,9 @@
         {
           "id": "media-kind-requires-mime",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/payload/mime",
           "when": {
@@ -26479,6 +26534,9 @@
         {
           "id": "tool-call-envelope",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "",
           "when": {
@@ -26910,6 +26968,7 @@
                                     "value": "assistant"
                                   },
                                   "source": {
+                                    "region": "wire",
                                     "op": "capture_source",
                                     "source": {
                                       "op": "read",
@@ -28701,6 +28760,13 @@
         {
           "id": "metadata-target",
           "kind": "reject",
+          "regions": [
+            "/metadata",
+            "/item",
+            "/response/metadata",
+            "/response/content",
+            "/request/content"
+          ],
           "scope": "metadata",
           "path": "",
           "when": {
@@ -28716,6 +28782,11 @@
         {
           "id": "node-extension-target",
           "kind": "reject",
+          "regions": [
+            "/item",
+            "/response/content",
+            "/request/content"
+          ],
           "scope": "node",
           "path": "/attributes",
           "when": {
@@ -28731,6 +28802,11 @@
         {
           "id": "media-kind-requires-mime",
           "kind": "reject",
+          "regions": [
+            "/item",
+            "/response/content",
+            "/request/content"
+          ],
           "scope": "node",
           "path": "/payload/mime",
           "when": {

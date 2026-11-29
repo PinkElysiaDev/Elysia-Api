@@ -29,7 +29,10 @@ OnUnknown|*ObjectFieldDiagnostic|onUnknown,omitempty
 Diagnostic|*RejectDiagnostic|diagnostic,omitempty
 Reason|string|reason,omitempty
 Ref|string|ref,omitempty
-Required|bool|required,omitempty`
+Required|bool|required,omitempty
+Region|string|region,omitempty
+Scope|string|scope,omitempty
+Domain|string|domain,omitempty`
 
 func (writer *expressionJSONWriter) appendObject(expression Expression) {
 	writer.bytes = append(writer.bytes, '{')
@@ -142,6 +145,18 @@ func (writer *expressionJSONWriter) appendObject(expression Expression) {
 	if expression.Required {
 		writer.bytes = append(writer.bytes, `,"required":`...)
 		writer.bytes = append(writer.bytes, "true"...)
+	}
+	if expression.Region != "" {
+		writer.bytes = append(writer.bytes, `,"region":`...)
+		writer.appendString(expression.Region)
+	}
+	if expression.Scope != "" {
+		writer.bytes = append(writer.bytes, `,"scope":`...)
+		writer.appendString(expression.Scope)
+	}
+	if expression.Domain != "" {
+		writer.bytes = append(writer.bytes, `,"domain":`...)
+		writer.appendString(expression.Domain)
 	}
 	writer.bytes = append(writer.bytes, '}')
 }

@@ -221,6 +221,9 @@
               {
                 "id": "reasoning-shape-target",
                 "kind": "reject",
+                "regions": [
+                  "/content"
+                ],
                 "scope": "node",
                 "path": "/reasoningForm",
                 "when": {
@@ -236,6 +239,9 @@
               {
                 "id": "image-detail-target",
                 "kind": "reject",
+                "regions": [
+                  "/content"
+                ],
                 "scope": "node",
                 "path": "/payload/detail",
                 "when": {
@@ -1743,7 +1749,7 @@
     }
   },
   "coreVersion": 2,
-  "dslVersion": 2,
+  "dslVersion": 3,
   "native": {
     "preserve": true
   },
@@ -2687,6 +2693,7 @@
           "op": "object",
           "fields": {
             "native": {
+              "region": "wire",
               "op": "capture_native",
               "source": {
                 "op": "read",
@@ -3242,6 +3249,7 @@
                       "op": "let",
                       "name": "selected",
                       "source": {
+                        "region": "wire",
                         "op": "recur",
                         "source": {
                           "op": "read",
@@ -3828,6 +3836,7 @@
           "op": "let",
           "name": "selected",
           "source": {
+            "region": "wire",
             "op": "walk",
             "source": {
               "op": "read",
@@ -4790,6 +4799,7 @@
                   }
                 },
                 "native": {
+                  "region": "wire",
                   "op": "capture_native",
                   "source": {
                     "op": "read",
@@ -5319,6 +5329,7 @@
           "op": "let",
           "name": "selected",
           "source": {
+            "region": "wire",
             "op": "walk",
             "source": {
               "op": "read",
@@ -5512,6 +5523,7 @@
               "op": "object",
               "fields": {
                 "native": {
+                  "region": "wire",
                   "op": "capture_native",
                   "source": {
                     "op": "read",
@@ -6111,6 +6123,7 @@
                       }
                     },
                     "then": {
+                      "region": "core",
                       "op": "recur",
                       "source": {
                         "op": "read",
@@ -6521,6 +6534,8 @@
                     }
                   },
                   "body": {
+                    "region": "core",
+                    "domain": "item",
                     "op": "visit",
                     "source": {
                       "op": "read",
@@ -6593,6 +6608,8 @@
               "op": "array",
               "items": [
                 {
+                  "region": "core",
+                  "domain": "item",
                   "op": "visit",
                   "source": {
                     "op": "read",
@@ -6878,6 +6895,8 @@
                 }
               },
               "body": {
+                "region": "core",
+                "domain": "item",
                 "op": "visit",
                 "source": {
                   "op": "read",
@@ -6894,6 +6913,8 @@
               "op": "array",
               "items": [
                 {
+                  "region": "core",
+                  "domain": "item",
                   "op": "visit",
                   "source": {
                     "op": "read",
@@ -6951,6 +6972,8 @@
             }
           },
           "body": {
+            "region": "core",
+            "domain": "item",
             "op": "visit",
             "source": {
               "op": "read",
@@ -14765,6 +14788,8 @@
           "source": {
             "op": "project",
             "source": {
+              "region": "wire",
+              "domain": "item",
               "op": "visit",
               "source": {
                 "op": "read",
@@ -14956,6 +14981,7 @@
                           "op": "object",
                           "fields": {
                             "source": {
+                              "region": "wire",
                               "op": "capture_source",
                               "source": {
                                 "op": "read",
@@ -16266,6 +16292,7 @@
                 "op": "let",
                 "name": "unmapped",
                 "source": {
+                  "region": "wire",
                   "op": "capture_native",
                   "source": {
                     "op": "read",
@@ -21174,6 +21201,7 @@
       "op": "let",
       "name": "metadata-origin",
       "source": {
+        "region": "wire",
         "op": "capture_source",
         "source": {
           "op": "read",
@@ -22836,6 +22864,7 @@
           {
             "op": "flatmap",
             "source": {
+              "region": "core",
               "op": "walk",
               "source": {
                 "op": "if",
@@ -22869,6 +22898,7 @@
                     {
                       "op": "flatmap",
                       "source": {
+                        "region": "core",
                         "op": "recur",
                         "source": {
                           "op": "if",
@@ -24843,6 +24873,7 @@
       "op": "let",
       "name": "output-issues",
       "source": {
+        "region": "schema",
         "op": "walk",
         "source": {
           "op": "array",
@@ -25541,6 +25572,7 @@
                 "op": "let",
                 "name": "output-issues",
                 "source": {
+                  "region": "schema",
                   "op": "recur",
                   "source": {
                     "op": "choose",
@@ -25760,6 +25792,9 @@
         {
           "id": "reasoning-shape-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/reasoningForm",
           "when": {
@@ -25775,6 +25810,9 @@
         {
           "id": "image-detail-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/payload/detail",
           "when": {
@@ -25990,6 +26028,9 @@
         {
           "id": "metadata-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "metadata",
           "path": "",
           "when": {
@@ -26005,6 +26046,9 @@
         {
           "id": "node-extension-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/attributes",
           "when": {
@@ -26254,6 +26298,9 @@
         {
           "id": "request-node-identity",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "",
           "when": {
@@ -26521,6 +26568,9 @@
         {
           "id": "reasoning-shape-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/reasoningForm",
           "when": {
@@ -26610,6 +26660,10 @@
         {
           "id": "metadata-target",
           "kind": "reject",
+          "regions": [
+            "/metadata",
+            "/content"
+          ],
           "scope": "metadata",
           "path": "",
           "when": {
@@ -26625,6 +26679,9 @@
         {
           "id": "node-extension-target",
           "kind": "reject",
+          "regions": [
+            "/content"
+          ],
           "scope": "node",
           "path": "/attributes",
           "when": {
@@ -27127,6 +27184,7 @@
                             "value": "assistant"
                           },
                           "source": {
+                            "region": "wire",
                             "op": "capture_source",
                             "source": {
                               "op": "read",
@@ -29226,6 +29284,13 @@
         {
           "id": "metadata-target",
           "kind": "reject",
+          "regions": [
+            "/metadata",
+            "/item",
+            "/response/metadata",
+            "/response/content",
+            "/request/content"
+          ],
           "scope": "metadata",
           "path": "",
           "when": {
@@ -29241,6 +29306,11 @@
         {
           "id": "node-extension-target",
           "kind": "reject",
+          "regions": [
+            "/item",
+            "/response/content",
+            "/request/content"
+          ],
           "scope": "node",
           "path": "/attributes",
           "when": {
@@ -49261,6 +49331,7 @@
                   "path": "/signature"
                 },
                 "source": {
+                  "region": "wire",
                   "op": "capture_source",
                   "source": {
                     "op": "read",
@@ -49269,6 +49340,7 @@
                   }
                 },
                 "remove": {
+                  "region": "wire",
                   "op": "capture_source",
                   "source": {
                     "op": "read",

@@ -20,13 +20,181 @@ type UsageRecordInput struct {
 	Assets  []UsageAsset
 }
 
+const usageInsertBatchChunk = 30
+
+var insertUsageRecordBatchSQL = buildInsertUsageBatchSQL(usageInsertBatchChunk)
+
+func buildInsertUsageBatchSQL(rows int) string {
+	const tuple = `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	var sb strings.Builder
+	sb.Grow(len(insertUsageRecordPrefix) + rows*(len(tuple)+2) + 40)
+	sb.WriteString(insertUsageRecordPrefix)
+	for i := range rows {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString(tuple)
+	}
+	sb.WriteString(" ON CONFLICT(request_id) DO NOTHING")
+	return sb.String()
+}
+
+func appendUsageRecordArgs(args []any, payload []byte, summary UsageLogItem, endedAt time.Time) []any {
+	return append(args,
+		summary.RequestID,
+		summary.StartedAt.UTC().Format(time.RFC3339Nano),
+		summary.StartedAt.UnixMilli(),
+		endedAt.UTC().Format(time.RFC3339Nano),
+		summary.KeyName,
+		summary.KeyHash,
+		summary.RequestedModelGroup,
+		summary.GroupName,
+		summary.ModelName,
+		summary.SourceID,
+		summary.Platform,
+		summary.SourceFormat,
+		summary.TargetFormat,
+		summary.RelayMode,
+		summary.ResponsesMode,
+		summary.UsageSource,
+		sqlBoolToInt(summary.Stream),
+		summary.StatusCode,
+		summary.Error,
+		summary.FirstByteMs,
+		summary.DurationMs,
+		summary.InputTokens,
+		summary.OutputTokens,
+		summary.TotalTokens,
+		summary.CacheHitTokens,
+		summary.CacheCreationTokens,
+		summary.UsageReportMask,
+		sqlBoolToInt(summary.RequestTruncated),
+		sqlBoolToInt(summary.ResponseTruncated),
+		string(payload),
+		len(payload),
+	)
+}
+
+var errUsageBatchConflict = errors.New("usage batch conflict")
+
 func (s *LogStore) SaveUsageBatch(ctx context.Context, records []UsageRecordInput) error {
 	// Raw records, attachment references and rollup increments commit together.
+	err := withTx(ctx, s.db, func(tx *sql.Tx) error {
+		var insert *sql.Stmt
+		ensureInsert := func() *sql.Stmt {
+			if insert == nil {
+				insert = tx.StmtContext(ctx, s.usageInsert)
+			}
+			return insert
+		}
+		defer func() {
+			if insert != nil {
+				_ = insert.Close()
+			}
+		}()
+		var insertBatch *sql.Stmt
+		defer func() {
+			if insertBatch != nil {
+				_ = insertBatch.Close()
+			}
+		}()
+		rollup := tx.StmtContext(ctx, s.usageRollup)
+		defer rollup.Close()
+		agg := make(map[usageRollupKey]*usageRollupDelta, min(len(records), 8))
+		now := time.Now()
+		var batchArgs []any
+		for i := 0; i < len(records); {
+			if i+usageInsertBatchChunk <= len(records) {
+				chunk := records[i : i+usageInsertBatchChunk]
+				hasAssets := false
+				for j := range chunk {
+					if len(chunk[j].Assets) > 0 {
+						hasAssets = true
+						break
+					}
+				}
+				if !hasAssets {
+					if insertBatch == nil {
+						insertBatch = tx.StmtContext(ctx, s.usageInsertBatch)
+					}
+					if batchArgs == nil {
+						batchArgs = make([]any, 0, usageInsertBatchChunk*31)
+					} else {
+						batchArgs = batchArgs[:0]
+					}
+					for j := range chunk {
+						endedAt := chunk[j].EndedAt
+						if endedAt.IsZero() {
+							endedAt = now
+						}
+						summary := chunk[j].Summary
+						if summary.StartedAt.IsZero() {
+							summary.StartedAt = endedAt
+						}
+						batchArgs = appendUsageRecordArgs(batchArgs, chunk[j].Payload, summary, endedAt)
+					}
+					res, err := insertBatch.ExecContext(ctx, batchArgs...)
+					if err != nil {
+						return err
+					}
+					affected, err := res.RowsAffected()
+					if err != nil {
+						return err
+					}
+					if affected != usageInsertBatchChunk {
+						return errUsageBatchConflict
+					}
+					for j := range chunk {
+						summary := chunk[j].Summary
+						if summary.StartedAt.IsZero() {
+							endedAt := chunk[j].EndedAt
+							if endedAt.IsZero() {
+								endedAt = now
+							}
+							summary.StartedAt = endedAt
+						}
+						accumulateUsageRollup(agg, summary)
+					}
+					i += usageInsertBatchChunk
+					continue
+				}
+			}
+			record := records[i]
+			if record.EndedAt.IsZero() {
+				record.EndedAt = now
+			}
+			if record.Summary.StartedAt.IsZero() {
+				record.Summary.StartedAt = record.EndedAt
+			}
+			inserted, err := saveUsageRecordTx(ctx, tx, ensureInsert(), record.Payload, record.Summary, record.EndedAt, record.Assets)
+			if err != nil {
+				return err
+			}
+			if inserted {
+				accumulateUsageRollup(agg, record.Summary)
+			}
+			i++
+		}
+		for key, delta := range agg {
+			if err := upsertUsageRollupDelta(ctx, rollup, key, delta); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errUsageBatchConflict) {
+		return s.saveUsageBatchPerRow(ctx, records)
+	}
+	return err
+}
+
+func (s *LogStore) saveUsageBatchPerRow(ctx context.Context, records []UsageRecordInput) error {
 	return withTx(ctx, s.db, func(tx *sql.Tx) error {
 		insert := tx.StmtContext(ctx, s.usageInsert)
 		defer insert.Close()
 		rollup := tx.StmtContext(ctx, s.usageRollup)
 		defer rollup.Close()
+		agg := make(map[usageRollupKey]*usageRollupDelta, min(len(records), 8))
 		for _, record := range records {
 			if record.EndedAt.IsZero() {
 				record.EndedAt = time.Now()
@@ -34,7 +202,16 @@ func (s *LogStore) SaveUsageBatch(ctx context.Context, records []UsageRecordInpu
 			if record.Summary.StartedAt.IsZero() {
 				record.Summary.StartedAt = record.EndedAt
 			}
-			if err := saveUsageRecordTx(ctx, tx, insert, rollup, record.Payload, record.Summary, record.EndedAt, record.Assets); err != nil {
+			inserted, err := saveUsageRecordTx(ctx, tx, insert, record.Payload, record.Summary, record.EndedAt, record.Assets)
+			if err != nil {
+				return err
+			}
+			if inserted {
+				accumulateUsageRollup(agg, record.Summary)
+			}
+		}
+		for key, delta := range agg {
+			if err := upsertUsageRollupDelta(ctx, rollup, key, delta); err != nil {
 				return err
 			}
 		}
@@ -42,27 +219,28 @@ func (s *LogStore) SaveUsageBatch(ctx context.Context, records []UsageRecordInpu
 	})
 }
 
-const insertUsageRecordSQL = `INSERT INTO usage_records(request_id, started_at, started_ms, ended_at, key_name, key_hash, requested_model_group, group_name, model_name, source_id, platform, source_format, target_format, relay_mode, responses_mode, usage_source, stream, status_code, error, first_byte_ms, duration_ms, input_tokens, output_tokens, total_tokens, cache_hit_tokens, cache_creation_tokens, usage_report_mask, request_truncated, response_truncated, record_json, content_bytes) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`
+const insertUsageRecordPrefix = `INSERT INTO usage_records(request_id, started_at, started_ms, ended_at, key_name, key_hash, requested_model_group, group_name, model_name, source_id, platform, source_format, target_format, relay_mode, responses_mode, usage_source, stream, status_code, error, first_byte_ms, duration_ms, input_tokens, output_tokens, total_tokens, cache_hit_tokens, cache_creation_tokens, usage_report_mask, request_truncated, response_truncated, record_json, content_bytes) VALUES`
+const insertUsageRecordSQL = insertUsageRecordPrefix + `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING`
 
-func saveUsageRecordTx(ctx context.Context, tx *sql.Tx, insert, rollup *sql.Stmt, payload []byte, summary UsageLogItem, endedAt time.Time, assets []UsageAsset) error {
+func saveUsageRecordTx(ctx context.Context, tx *sql.Tx, insert *sql.Stmt, payload []byte, summary UsageLogItem, endedAt time.Time, assets []UsageAsset) (bool, error) {
 	res, err := insert.ExecContext(ctx, summary.RequestID, summary.StartedAt.UTC().Format(time.RFC3339Nano), summary.StartedAt.UnixMilli(), endedAt.UTC().Format(time.RFC3339Nano), summary.KeyName, summary.KeyHash, summary.RequestedModelGroup, summary.GroupName, summary.ModelName, summary.SourceID, summary.Platform, summary.SourceFormat, summary.TargetFormat, summary.RelayMode, summary.ResponsesMode, summary.UsageSource, sqlBoolToInt(summary.Stream), summary.StatusCode, summary.Error, summary.FirstByteMs, summary.DurationMs, summary.InputTokens, summary.OutputTokens, summary.TotalTokens, summary.CacheHitTokens, summary.CacheCreationTokens, summary.UsageReportMask, sqlBoolToInt(summary.RequestTruncated), sqlBoolToInt(summary.ResponseTruncated), string(payload), len(payload))
 	if err != nil {
-		return err
+		return false, err
 	}
 	inserted, err := res.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if inserted == 0 {
 		// 同 request_id 已落库：禁止覆盖。覆盖会让 rollup 再 +1 而旧桶不回退。
-		return nil
+		return false, nil
 	}
 	for _, asset := range assets {
 		if err := saveUsageAssetTx(ctx, tx, summary.RequestID, asset); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return upsertUsageRollup(ctx, rollup, summary)
+	return true, nil
 }
 
 func (s *LogStore) QueryUsageLogs(ctx context.Context, q UsageQuery) (int, []UsageLogItem, error) {

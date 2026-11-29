@@ -81,14 +81,33 @@ func (s *Store) createProtocolTables(ctx context.Context) error {
 
 // SaveProtocolDraft performs an optimistic edit independently of activation.
 func (s *Store) SaveProtocolDraft(ctx context.Context, draft protocol.Draft, expected string) (protocol.Draft, error) {
+	if draft.Migration != nil {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return protocol.Draft{}, err
+		}
+		defer tx.Rollback()
+		if err := archiveMigratedDraft(ctx, tx, draft, draft.UpdatedAt); err != nil {
+			return protocol.Draft{}, err
+		}
+		if _, err := saveProtocolDraft(ctx, tx, draft, expected); err != nil {
+			return protocol.Draft{}, err
+		}
+		draft.LegacyDefinition = protocol.Value{}
+		return draft, tx.Commit()
+	}
+	return saveProtocolDraft(ctx, s.db, draft, expected)
+}
+
+func saveProtocolDraft(ctx context.Context, executor protocolSQLExecutor, draft protocol.Draft, expected string) (protocol.Draft, error) {
 	var result sql.Result
 	var err error
 	if expected == "" {
-		result, err = s.db.ExecContext(ctx, `INSERT INTO protocol_drafts(protocol_id, content_hash, definition, updated_at)
-			VALUES(?,?,?,?) ON CONFLICT(protocol_id) DO NOTHING`, draft.ProtocolID, draft.Hash, string(draft.Definition.Bytes()), draft.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		result, err = executor.ExecContext(ctx, `INSERT INTO protocol_drafts(protocol_id, content_hash, definition, updated_at)
+			VALUES(?,?,?,?) ON CONFLICT(protocol_id) DO NOTHING`, draft.ProtocolID, draft.Hash, draft.Definition.JSONString(), draft.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	} else {
-		result, err = s.db.ExecContext(ctx, `UPDATE protocol_drafts SET content_hash=?, definition=?, updated_at=?
-			WHERE protocol_id=? AND content_hash=?`, draft.Hash, string(draft.Definition.Bytes()), draft.UpdatedAt.UTC().Format(time.RFC3339Nano), draft.ProtocolID, expected)
+		result, err = executor.ExecContext(ctx, `UPDATE protocol_drafts SET content_hash=?, definition=?, updated_at=?
+			WHERE protocol_id=? AND content_hash=?`, draft.Hash, draft.Definition.JSONString(), draft.UpdatedAt.UTC().Format(time.RFC3339Nano), draft.ProtocolID, expected)
 	}
 	if err != nil {
 		return protocol.Draft{}, err
@@ -109,7 +128,7 @@ func scanProtocolDraft(row interface{ Scan(...any) error }) (protocol.Draft, err
 	if err := row.Scan(&draft.ProtocolID, &draft.Hash, &definition, &updated); err != nil {
 		return draft, protocolRowError(err)
 	}
-	value, err := protocol.ParseValue([]byte(definition))
+	value, err := protocol.ParseValueText(definition)
 	if err != nil {
 		return draft, fmt.Errorf("%w: draft %s: %v", ErrCorruptProtocolRecord, draft.ProtocolID, err)
 	}
@@ -147,7 +166,7 @@ func (s *Store) SaveProtocolRevision(ctx context.Context, revision protocol.Revi
 
 func saveProtocolRevision(ctx context.Context, executor protocolSQLExecutor, revision protocol.Revision) error {
 	_, err := executor.ExecContext(ctx, `INSERT INTO protocol_revisions(protocol_id, content_hash, definition, created_at)
-		VALUES(?,?,?,?) ON CONFLICT(protocol_id, content_hash) DO NOTHING`, revision.ProtocolID, revision.Hash, string(revision.Definition.Bytes()), revision.CreatedAt.UTC().Format(time.RFC3339Nano))
+		VALUES(?,?,?,?) ON CONFLICT(protocol_id, content_hash) DO NOTHING`, revision.ProtocolID, revision.Hash, revision.Definition.JSONString(), revision.CreatedAt.UTC().Format(time.RFC3339Nano))
 	return err
 }
 
@@ -157,7 +176,7 @@ func scanProtocolRevision(row interface{ Scan(...any) error }) (protocol.Revisio
 	if err := row.Scan(&revision.ProtocolID, &revision.Hash, &definition, &created); err != nil {
 		return revision, protocolRowError(err)
 	}
-	value, err := protocol.ParseValue([]byte(definition))
+	value, err := protocol.ParseValueText(definition)
 	if err != nil {
 		return revision, fmt.Errorf("%w: revision %s/%s: %v", ErrCorruptProtocolRecord, revision.ProtocolID, revision.Hash, err)
 	}
@@ -250,9 +269,20 @@ func (s *Store) SetProtocolActivation(ctx context.Context, id, hash, expected st
 		return protocol.Activation{}, err
 	}
 	defer tx.Rollback()
+	activation, err := setProtocolActivation(ctx, tx, id, hash, expected)
+	if err != nil {
+		return protocol.Activation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return protocol.Activation{}, err
+	}
+	return activation, nil
+}
+
+func setProtocolActivation(ctx context.Context, tx *sql.Tx, id, hash, expected string) (protocol.Activation, error) {
 	current := ""
 	generation := int64(0)
-	err = tx.QueryRowContext(ctx, `SELECT revision_hash, generation FROM protocol_activations WHERE protocol_id=?`, id).Scan(&current, &generation)
+	err := tx.QueryRowContext(ctx, `SELECT revision_hash, generation FROM protocol_activations WHERE protocol_id=?`, id).Scan(&current, &generation)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return protocol.Activation{}, err
 	}
@@ -263,9 +293,6 @@ func (s *Store) SetProtocolActivation(ctx context.Context, id, hash, expected st
 	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_activations(protocol_id, revision_hash, generation, activated_at) VALUES(?,?,?,?)
 		ON CONFLICT(protocol_id) DO UPDATE SET revision_hash=excluded.revision_hash, generation=excluded.generation, activated_at=excluded.activated_at`, id, hash, activation.Generation, activation.ActivatedAt.Format(time.RFC3339Nano))
 	if err != nil {
-		return protocol.Activation{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return protocol.Activation{}, err
 	}
 	return activation, nil

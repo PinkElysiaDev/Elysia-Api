@@ -6,8 +6,8 @@ One `backend/protocol` engine serves built-in and custom protocols. Maheshvara
 (大自在天, core2) is the conversion hub: each Mapping only connects its own wire
 protocol to and from that core. Spec declares the external contract; DSL supplies
 provider-independent execution. The editor, Agent, previews, verification and
-live forwarding share its compiler and immutable revisions. Only v4 packages
-are accepted; retired formats are neither imported nor executed. See the
+live forwarding share its compiler and immutable revisions. Only v5 / DSL 3
+packages execute; v4 / DSL 2 packages can be [migrated](protocol-dsl3.en.md). See the prior
 [cutover record](protocol-three-part-cutover-2026-11-14.md) for acceptance status.
 
 ## Fidelity contract
@@ -67,7 +67,7 @@ an incompatible or unverified old revision cannot be activated.
 Standalone source pairs are available in
 [`text-alpha`](../backend/protocol/testdata/packages/text-alpha) and
 [`text-beta`](../backend/server/testdata/protocols/text-beta). Combine their
-Spec/Mapping sources as a schemaVersion 4 package before saving in the editor.
+Spec/Mapping sources as a schemaVersion 5 package before saving in the editor.
 Real providers still require their own external contracts, bidirectional core
 mappings and examples.
 

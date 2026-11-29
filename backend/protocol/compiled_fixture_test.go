@@ -11,7 +11,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"weak"
 )
+
+func newTestCompilationCache() *compilationCache {
+	return &compilationCache{entries: map[compilationKey]weak.Pointer[Compiled]{}, flights: map[compilationKey]*compilationFlight{}, presets: map[string]presetCompilation{}}
+}
 
 // White-box resource tests intentionally change limits and replace map entries;
 // these are not legal production mutations. Detach exactly their mutation
@@ -71,7 +76,12 @@ func compilationCacheIntegrityErrors(cache *compilationCache) []error {
 			// custom graph has no embedded source and rebuilds from its own.
 			source := compiled.definition.Bytes()
 			if embedded, ok := embeddedPresets()[id]; ok && isEmbeddedPreset(id, key, compiled) {
-				source = embedded.value.Bytes()
+				value, readErr := embeddedPresetPackage(embedded.folder)
+				if readErr != nil {
+					failures = append(failures, readErr)
+					continue
+				}
+				source = value.Bytes()
 			}
 			err = decodeContract(source, &document)
 		}
@@ -90,7 +100,7 @@ func compilationCacheIntegrityErrors(cache *compilationCache) []error {
 }
 
 func TestCompilationCacheSentinelRejectsMutatedGraphs(t *testing.T) {
-	for _, mutation := range []string{"limits", "nested-plan"} {
+	for _, mutation := range []string{"limits", "nested-plan", "program"} {
 		t.Run(mutation, func(t *testing.T) {
 			// Use a real admitted custom graph with non-default compiler limits and
 			// no pinned preset. Keep contamination isolated from the process cache.
@@ -116,6 +126,8 @@ func TestCompilationCacheSentinelRejectsMutatedGraphs(t *testing.T) {
 				compiled.limits.StateItems--
 			case "nested-plan":
 				compiled.packagePlan.dslVersion++
+			case "program":
+				compiled.mappings[DecodeRequest].executable.bytecode.Texts[1] = "changed-text"
 			}
 			failures := compilationCacheIntegrityErrors(cache)
 			if len(failures) != 1 || !strings.Contains(failures[0].Error(), "shared graph mutated: sentinel-custom") {
@@ -127,7 +139,7 @@ func TestCompilationCacheSentinelRejectsMutatedGraphs(t *testing.T) {
 
 func compiledGraphFingerprint(compiled *Compiled) [32]byte {
 	digest := sha256.New()
-	fingerprintValue(digest, reflect.ValueOf(compiled), make(map[uintptr]bool))
+	fingerprintValue(digest, reflect.ValueOf(compiled), make(map[uintptr]bool), make(map[uintptr][32]byte))
 	var result [32]byte
 	copy(result[:], digest.Sum(nil))
 	return result
@@ -137,7 +149,7 @@ func TestCompiledFingerprintNonStringMapKeys(t *testing.T) {
 	values := map[Value]int{StringValue("first"): 1, StringValue("second"): 2, StringValue("third"): 3}
 	fingerprint := func() string {
 		digest := sha256.New()
-		fingerprintValue(digest, reflect.ValueOf(values), make(map[uintptr]bool))
+		fingerprintValue(digest, reflect.ValueOf(values), make(map[uintptr]bool), make(map[uintptr][32]byte))
 		return string(digest.Sum(nil))
 	}
 	expected := fingerprint()
@@ -160,7 +172,7 @@ func TestCompiledFingerprintNonStringMapKeys(t *testing.T) {
 // Traverse pointer contents, not addresses, and detect cycles on the current
 // stack only so harmless DAG sharing does not affect the fingerprint. Function
 // code addresses distinguish replacements without inspecting closure internals.
-func fingerprintValue(digest hash.Hash, value reflect.Value, stack map[uintptr]bool) {
+func fingerprintValue(digest hash.Hash, value reflect.Value, stack map[uintptr]bool, programs map[uintptr][32]byte) {
 	if !value.IsValid() {
 		fmt.Fprint(digest, "nil;")
 		return
@@ -178,17 +190,31 @@ func fingerprintValue(digest hash.Hash, value reflect.Value, stack map[uintptr]b
 			return
 		}
 		stack[pointer] = true
-		fingerprintValue(digest, value.Elem(), stack)
+		if value.Type() == reflect.TypeFor[*documentExecutable]() {
+			fingerprint, cached := programs[pointer]
+			if !cached {
+				owned := sha256.New()
+				fingerprintValue(owned, value.Elem(), stack, programs)
+				owned.Sum(fingerprint[:0])
+				programs[pointer] = fingerprint
+			}
+			_, _ = digest.Write(fingerprint[:])
+		} else {
+			fingerprintValue(digest, value.Elem(), stack, programs)
+		}
 		delete(stack, pointer)
 	case reflect.Interface:
-		fingerprintValue(digest, value.Elem(), stack)
+		fingerprintValue(digest, value.Elem(), stack, programs)
 	case reflect.Struct:
 		for index := range value.NumField() {
 			if value.Type() == reflect.TypeFor[Compiled]() && value.Type().Field(index).Name == "verification" {
 				continue // separately synchronized, intentionally mutable evidence
 			}
+			if value.Type() == reflect.TypeFor[wireSchemaDiagnostic]() && value.Type().Field(index).Name == "memo" {
+				continue
+			}
 			fmt.Fprint(digest, value.Type().Field(index).Name)
-			fingerprintValue(digest, value.Field(index), stack)
+			fingerprintValue(digest, value.Field(index), stack, programs)
 		}
 	case reflect.Map:
 		keys := value.MapKeys()
@@ -199,18 +225,18 @@ func fingerprintValue(digest hash.Hash, value reflect.Value, stack map[uintptr]b
 			// Value/other non-string keys all have the same reflect.String
 			// placeholder. Sort their complete contents, not map iteration order.
 			left, right := sha256.New(), sha256.New()
-			fingerprintValue(left, a, maps.Clone(stack))
-			fingerprintValue(right, b, maps.Clone(stack))
+			fingerprintValue(left, a, maps.Clone(stack), programs)
+			fingerprintValue(right, b, maps.Clone(stack), programs)
 			return bytes.Compare(left.Sum(nil), right.Sum(nil))
 		})
 		for _, key := range keys {
-			fingerprintValue(digest, key, stack)
-			fingerprintValue(digest, value.MapIndex(key), stack)
+			fingerprintValue(digest, key, stack, programs)
+			fingerprintValue(digest, value.MapIndex(key), stack, programs)
 		}
 	case reflect.Array, reflect.Slice:
 		fmt.Fprint(digest, value.Len(), ";")
 		for index := range value.Len() {
-			fingerprintValue(digest, value.Index(index), stack)
+			fingerprintValue(digest, value.Index(index), stack, programs)
 		}
 	case reflect.String:
 		fmt.Fprintf(digest, "%q;", value.String())

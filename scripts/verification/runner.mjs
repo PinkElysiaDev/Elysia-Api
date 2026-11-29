@@ -110,7 +110,7 @@ export class VerificationRun {
   }
 
   /** Runs isolated child reports with bounded slots; exclusive tasks form barriers. */
-  async executeTasks(tasks, slots = 4) {
+  async executeTasks(tasks, slots = 4, { stopOnFailure = false } = {}) {
     const names = new Set()
     for (const task of tasks) {
       if (!/^[\w-]+$/.test(task.name) || names.has(task.name) || (task.after || []).some(name => !names.has(name))) throw new Error('Tasks require unique names and preceding dependencies')
@@ -123,6 +123,7 @@ export class VerificationRun {
     const running = new Map()
     let used = 0
     let interrupted = false
+    let failed = false
     const interrupt = () => { interrupted = true }
     process.once('SIGINT', interrupt)
     process.once('SIGTERM', interrupt)
@@ -144,8 +145,8 @@ export class VerificationRun {
         for (let index = 0; index < pending.length;) {
           const task = pending[index]
           const dependencies = task.after || []
-          if (interrupted || dependencies.some(name => results.has(name) && results.get(name).status !== 'passed')) {
-            results.set(task.name, { name: task.name, status: 'not_run', reason: interrupted ? 'interrupted' : 'dependency failed' })
+          if (interrupted || failed || dependencies.some(name => results.has(name) && results.get(name).status !== 'passed')) {
+            results.set(task.name, { name: task.name, status: 'not_run', reason: interrupted ? 'interrupted' : failed ? 'earlier task failed' : 'dependency failed' })
             pending.splice(index, 1)
             continue
           }
@@ -156,6 +157,7 @@ export class VerificationRun {
           used += task.slots
           const promise = start(task).catch(error => ({ name: task.name, status: 'failed', reason: error.message })).then(result => {
             results.set(task.name, result)
+            if (stopOnFailure && result.status !== 'passed') failed = true
             used -= task.slots
             running.delete(task.name)
           })

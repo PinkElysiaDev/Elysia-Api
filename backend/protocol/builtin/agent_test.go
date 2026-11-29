@@ -40,8 +40,25 @@ func TestAgentPolicyRequiresTransportEffortAndIndependentEvidence(t *testing.T) 
 	if err := p.IssuesError(issues); err != nil {
 		t.Fatal(err)
 	}
-	if report := p.Verify(t.Context(), compiled); !report.Passed {
+	ctx, trace := p.ObserveMaterialization(t.Context())
+	report := p.Verify(ctx, compiled)
+	if !report.Passed || report.Kind != p.OfflineVerification || !report.IsCurrent(compiled.Hash(), p.CompilerVersion, compiled.SamplesHash()) || report.Target != nil {
 		t.Fatal(report.Issues)
+	}
+	calls, vm := trace.Counts(), trace.DocumentExpressions()
+	for _, direction := range []p.Direction{p.DecodeRequest, p.EncodeRequest, p.DecodeEvent, p.EncodeEvent} {
+		if calls[direction] == 0 || vm[direction].Instructions == 0 || vm[direction].LegacyNodes != 0 {
+			t.Fatalf("offline Agent evidence did not execute the typed VM in %s: calls=%v VM=%v", direction, calls, vm)
+		}
+	}
+	for _, sample := range document.Mapping.Agent.Samples {
+		found := false
+		for _, check := range report.Checks {
+			found = found || check.SampleID == sample.ID && check.Direction == p.EncodeRequest && check.Passed && !check.Skipped
+		}
+		if !found {
+			t.Fatalf("missing verified Agent sample %q", sample.ID)
+		}
 	}
 	preferences := p.AgentPreferences{MaxOutputTokens: 4096, Stream: true}
 	parameters, err := compiled.BuildAgentParameters(t.Context(), preferences)

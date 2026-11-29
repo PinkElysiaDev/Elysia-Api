@@ -4,7 +4,7 @@ const protocolIds = {
   chat: 'openai-chat-completions', responses: 'openai-responses',
   anthropic: 'anthropic-messages', gemini: 'google-generate-content',
 }
-const packageVersion = 4, dslVersion = 2, coreVersion = 2
+const packageVersion = 5, dslVersion = 3, coreVersion = 2
 const directions = ['decode_request', 'encode_request', 'decode_response', 'encode_response', 'decode_event', 'encode_event']
 
 /** Reads the active executable packages and their current offline evidence. */

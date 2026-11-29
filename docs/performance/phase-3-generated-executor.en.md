@@ -1,5 +1,7 @@
 # Handoff: phase 3, generating the executor
 
+> **Superseded.** The direction in this document is replaced by [`conversion-engine-redesign.en.md`](conversion-engine-redesign.en.md) (2026-11-25). Kept for its measurements and "do not retry" findings.
+
 Status: idea-stage, deliberately not a runbook. Written 2026-11-16.
 
 This document is direction, not instructions. Phase 3 is the largest and least certain

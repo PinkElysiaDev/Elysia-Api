@@ -1,4 +1,4 @@
-# 协议包 v4 与 DSL v2 契约
+# 协议包 v5 与 DSL 3 契约
 
 本规范定义当前唯一支持的协议包与执行模型。正确性依据是外部协议语义和具名客户端兼容声明；旧引擎只作为隔离的性能参考，不进入生产执行或测试运行时。当前切换与验收状态见[三分切换记录](protocol-three-part-cutover-2026-11-14.md)，迁移历史见[实施记录](protocol-three-part-implementation-2026-11-01.md)。
 
@@ -119,7 +119,7 @@ Native 权限。`project` 的字段缺失证明可沿原始来源继续推导，
 
 Spec、Mapping 是两份共同发布的配置；配置说明解释两者及 DSL 的实际行为。不能把“说明”当作不参与执行的 Mapping，也不能将旧 codec 包装为一个 DSL 原语。
 
-两份源以 `{ "schemaVersion": 4, "spec": ..., "mapping": ... }` 形成单一发布包。Mapping 的 `dslVersion` 为 2，`coreVersion` 为 2；转换策略的 `schemaVersion` 为 2。保存、验证、激活以整包为单位，共同确定修订哈希；请求固定编译快照，不解析配置。
+两份源以 `{ "schemaVersion": 5, "spec": ..., "mapping": ... }` 形成单一发布包。Mapping 的 `dslVersion` 为 3，`coreVersion` 为 2；转换策略的 `schemaVersion` 为 2。保存、验证、激活以整包为单位，共同确定修订哈希；请求固定编译快照，不解析配置。区域证明与旧包迁移见 [DSL 3](protocol-dsl3.md)。
 
 Spec 和 Mapping 各有自己的 `expressions` 符号表。命名程序按静态输入、词法槽位和权限编译复用，执行值与可变状态不共享。引用闭包进入实际使用方向的指纹。循环、未定义或不可达引用，以及深度超限，在编译时拒绝。
 
@@ -325,7 +325,7 @@ Responses 的 include 原表示由 `ClientOutput.RawResponsesInclude` 持有；`
 
 ## 新版本边界
 
-新版本使用隔离的新数据库验收，不提供旧格式、旧绑定或旧任务的升级迁移。最终生产链只执行当前包格式；现有数据库、日志和私人正文不删除、不修改。新版本自身的修订、热更新和激活事务继续保留。
+此前切换使用隔离的新数据库验收，不迁移旧 Module／Codec 格式、旧绑定或旧任务。后续 schema 4／DSL 2 包的[迁移](protocol-dsl3.md)不执行旧协议，活动修订更新前保留快照。生产链仍只执行当前包格式。
 
 切换必须等待四协议实际调用、配置化策略和性能门槛通过；不在线双跑，不失败换引擎。跨平台构建与实际平台运行分别记录。
 

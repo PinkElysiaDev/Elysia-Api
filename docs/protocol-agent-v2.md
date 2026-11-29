@@ -10,8 +10,8 @@ tool is an adapter to that CLI; it does not have another protocol interpreter.
 2. Run `elysia protocol schema`. Fetch individual sections with `--section
    package|spec|mapping|semantic|binding|directions|capabilities|operations|events|diagnostics`.
    Use `--type Request` (or another named type) to avoid truncating large schemas.
-3. Write a complete `schemaVersion: 4` package containing `spec` and `mapping`
-   using `protocol draft '<JSON>'`. Mapping uses DSL2/core2 and only converts
+3. Write a complete `schemaVersion: 5` package containing `spec` and `mapping`
+   using `protocol draft '<JSON>'`. Mapping uses [DSL 3](protocol-dsl3.en.md) / Core2 and only converts
    its own wire protocol to and from the central Maheshvara (大自在天) model.
 4. Run `protocol validate`, `protocol preview --direction <direction> --sample
    '<JSON>'`, and `protocol verify`. Session/task previews use `--mode`,

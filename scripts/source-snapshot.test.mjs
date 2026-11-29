@@ -14,6 +14,9 @@ test('checked-in snapshot manifest matches publishable sources', () => {
   for (const part of ['spec', 'mapping']) {
     assert.ok(plan.some(({ path }) => path === `backend/protocol/builtin/packages/anthropic/${part}.json`))
   }
+  for (const oracle of ['conversion-corpus.md', 'conversion-corpus.en.md']) {
+    assert.ok(plan.some(({ path }) => path === `backend/protocol/builtin/testdata/${oracle}`))
+  }
 })
 
 function fixture() {
@@ -39,6 +42,7 @@ test('Git snapshots require explicit new sources and exclude deleted tracked fil
   write('backend/capture.sse', 'synthetic runtime capture')
   write('backend/unselected.go', 'synthetic local source')
   write('backend/config.json', '{"apiKey":"synthetic-secret"}')
+  write('backend/protocol/builtin/testdata/operator-capture.json.gz', 'synthetic runtime capture')
   assert.deepEqual(listSnapshotSources(root), ['backend/main.go'])
   const sources = listSnapshotSources(root, ['backend/new.go', 'backend/protocol/testdata/events.sse'])
   assert.deepEqual(sources, ['backend/main.go', 'backend/new.go', 'backend/protocol/testdata/events.sse'])
@@ -48,6 +52,7 @@ test('Git snapshots require explicit new sources and exclude deleted tracked fil
   assert.throws(() => readSnapshotPlan(root), /manifest is stale/)
   assert.throws(() => listSnapshotSources(root, ['backend/config.json']), /Invalid source snapshot entry/)
   assert.throws(() => listSnapshotSources(root, ['backend/capture.sse']), /Invalid source snapshot entry/)
+  assert.throws(() => listSnapshotSources(root, ['backend/protocol/builtin/testdata/operator-capture.json.gz']), /Invalid source snapshot entry/)
 })
 
 test('source archives without Git include only the explicit manifest', () => {

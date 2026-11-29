@@ -244,7 +244,7 @@
     }
   ],
   "coreVersion": 2,
-  "dslVersion": 2,
+  "dslVersion": 3,
   "directions": {
     "decode_request": {
       "document": "decode_request",

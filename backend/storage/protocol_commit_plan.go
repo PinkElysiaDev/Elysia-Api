@@ -19,7 +19,18 @@ type ProtocolUpgradeRevision struct {
 	Draft    protocol.Draft              `json:"draft"`
 	// Refresh limits writes to defects found by the runtime recovery check.
 	// Refresh selects the exact writes required by runtime recovery.
-	Refresh *ProtocolRefreshWrite `json:"refresh,omitempty"`
+	Refresh   *ProtocolRefreshWrite      `json:"refresh,omitempty"`
+	Migration *ProtocolRevisionMigration `json:"migration,omitempty"`
+}
+
+type ProtocolRevisionMigration struct {
+	PreviousHash string                    `json:"previousHash"`
+	Receipt      protocol.PackageMigration `json:"receipt"`
+}
+
+type ProtocolDraftMigration struct {
+	PreviousHash string         `json:"previousHash"`
+	Draft        protocol.Draft `json:"draft"`
 }
 
 type ProtocolRefreshWrite struct {
@@ -47,7 +58,8 @@ type ProtocolUpgrade struct {
 	EvidenceBaseline string `json:"evidenceBaseline,omitempty"`
 	// Rejections refresh evidence for an unchanged custom revision without
 	// activating it or rewriting its definition/draft.
-	Rejections []ProtocolUpgradeRejection `json:"rejections,omitempty"`
+	Rejections      []ProtocolUpgradeRejection `json:"rejections,omitempty"`
+	DraftMigrations []ProtocolDraftMigration   `json:"draftMigrations,omitempty"`
 }
 
 type ProtocolUpgradeRejection struct {
@@ -137,6 +149,10 @@ func validateProtocolUpgrade(plan ProtocolUpgrade) error {
 		if !report.Passed || report.Kind != protocol.OfflineVerification || report.CompilerVersion != protocol.CompilerVersion || report.DefinitionHash != revision.Hash || report.SamplesHash == "" || len(report.Checks) == 0 || protocol.IssuesError(report.Issues) != nil {
 			return fmt.Errorf("protocol %s lacks current passing offline evidence", revision.ProtocolID)
 		}
+		if migration := entry.Migration; migration != nil && (protocol.IsPresetProtocolID(revision.ProtocolID) ||
+			migration.PreviousHash == "" || migration.PreviousHash == revision.Hash || entry.Refresh == nil || !entry.Refresh.Activation) {
+			return fmt.Errorf("protocol %s has an invalid DSL 2 activation migration", revision.ProtocolID)
+		}
 		revisions[revision.ProtocolID] = revision.Hash
 	}
 	for _, entry := range plan.Bindings {
@@ -164,6 +180,11 @@ func writeProtocolUpgradeRevision(ctx context.Context, tx *sql.Tx, entry Protoco
 			return err
 		}
 	}
+	if entry.Migration != nil && writes.Activation {
+		if err := archiveMigratedRevision(ctx, tx, entry); err != nil {
+			return err
+		}
+	}
 	if writes.RepairPreset {
 		if err := repairPresetRevision(ctx, tx, entry); err != nil {
 			return err
@@ -186,6 +207,11 @@ func writeProtocolUpgradeRevision(ctx context.Context, tx *sql.Tx, entry Protoco
 	}
 	if writes.Revision {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO protocol_revisions(protocol_id,content_hash,definition,created_at) VALUES(?,?,?,?)`, revision.ProtocolID, revision.Hash, string(revision.Definition.Bytes()), revision.CreatedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	if entry.Migration != nil {
+		if err := checkMigratedProtocolTarget(ctx, tx, revision); err != nil {
 			return err
 		}
 	}

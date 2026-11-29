@@ -32,12 +32,14 @@ const REASON_LABELS: Record<string, string> = {
   preset_repaired: '预置损坏原文',
   preset_draft_replaced: '预置原草稿',
   custom_deleted: '已删除自定义协议',
+  dsl3_migrated: 'DSL 3 迁移原文',
 }
 
 const HISTORY_FILTERS = [
   { value: 'all', label: '全部' },
   { value: 'preset_replaced', label: '预置旧版本' },
   { value: 'custom_deleted', label: '已删除' },
+  { value: 'dsl3_migrated', label: '迁移原文' },
 ]
 
 const REFERENCE_KIND_LABELS: Record<string, string> = {

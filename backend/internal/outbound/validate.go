@@ -28,6 +28,12 @@ func ValidateBaseURL(ctx context.Context, raw string) error {
 	if hostname == "" {
 		return fmt.Errorf("missing hostname")
 	}
+	if ip := net.ParseIP(hostname); ip != nil {
+		if IsDeniedIP(ip) {
+			return fmt.Errorf("resolved IP %s is in the outbound deny list", ip.String())
+		}
+		return nil
+	}
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", hostname)
 	if err != nil {
 		return fmt.Errorf("dns resolve failed: %w", err)

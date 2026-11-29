@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/elysia-api/backend/config"
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/storage"
 )
@@ -194,12 +195,49 @@ func TestGatewayStandaloneProtocolsBidirectionalHTTP(t *testing.T) {
 			if reverse {
 				ingressName, upstreamName = upstreamName, ingressName
 			}
-			ingress := activateGatewayFixture(t, server, loadGatewayFixture(t, ingressName))
-			upstream := activateGatewayFixture(t, server, loadGatewayFixture(t, upstreamName))
+			definition := loadGatewayFixture(t, ingressName)
+			decode := definition.Mapping.Directions[protocol.DecodeRequest]
+			original := decode.Program
+			decode.Program = protocol.Expression{Op: "choose", Source: &protocol.Expression{Op: "literal", Value: protocol.StringValue("selected")}, Cases: map[string]protocol.Expression{"selected": original}, Otherwise: &original}
+			if reverse {
+				choice := decode.Program
+				withInput := protocol.Expression{Op: "with_input", Source: &protocol.Expression{Op: "read", From: "input"}, Body: &choice}
+				decode.Program = protocol.Expression{Op: "if", When: &protocol.Expression{Op: "equal", Items: []protocol.Expression{
+					{Op: "read", From: "input", Path: "/engine"}, {Op: "literal", Value: protocol.StringValue("declared-rejection")},
+				}}, Then: &protocol.Expression{Op: "reject", Path: "/engine", Reason: "authored source rejection", Diagnostic: &protocol.RejectDiagnostic{Code: protocol.InvalidInput, Stage: "evaluate"}}, Otherwise: &withInput}
+			}
+			decode.Program = protocol.Expression{Op: "merge", Policy: "last", Items: []protocol.Expression{
+				{Op: "literal", Value: mustProtocolValue(t, `{"schemaVersion":2}`)}, decode.Program,
+			}}
+			definition.Mapping.Directions[protocol.DecodeRequest] = decode
+			ingress := activateGatewayFixture(t, server, definition)
+			providerDefinition := loadGatewayFixture(t, upstreamName)
+			encodeRequest := providerDefinition.Mapping.Directions[protocol.EncodeRequest]
+			for name, field := range encodeRequest.Program.Fields {
+				if field.Op == "map" && field.Source != nil && field.Source.Path == "/content" {
+					field.Source = &protocol.Expression{Op: "concat", Items: []protocol.Expression{
+						{Op: "literal", Value: mustProtocolValue(t, `[]`)}, *field.Source,
+					}}
+					encodeRequest.Program.Fields[name] = field
+				}
+			}
+			providerDefinition.Mapping.Directions[protocol.EncodeRequest] = encodeRequest
+			decodeResponse := providerDefinition.Mapping.Directions[protocol.DecodeResponse]
+			decodeResponse.Program = protocol.Expression{Op: "merge", Policy: "last", Items: []protocol.Expression{
+				{Op: "literal", Value: mustProtocolValue(t, `{"schemaVersion":2}`)}, decodeResponse.Program,
+			}}
+			providerDefinition.Mapping.Directions[protocol.DecodeResponse] = decodeResponse
+			upstream := activateGatewayFixture(t, server, providerDefinition)
 			var calls atomic.Int32
+			outbound := make(chan []byte, 1)
 			provider := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 				calls.Add(1)
 				body, _ := io.ReadAll(request.Body)
+				select {
+				case outbound <- body:
+				default:
+					t.Error("duplicate provider request")
+				}
 				semantic, err := upstream.DecodeRequest(request.Context(), body, protocol.EvaluationContext{})
 				if err != nil {
 					t.Errorf("upstream received invalid request: %v", err)
@@ -224,9 +262,30 @@ func TestGatewayStandaloneProtocolsBidirectionalHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			result := gatewayTestRequest(server, ingressName, string(body), "gateway-test-token")
+			input.Model = protocol.StringValue("upstream-model")
+			wantRequest, err := upstream.EncodeRequest(t.Context(), input, protocol.EvaluationContext{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, trace := protocol.ObserveMaterialization(t.Context())
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/gateway/"+ingressName+"/generate", bytes.NewReader(body))
+			request.Header.Set("Authorization", "Bearer gateway-test-token")
+			result := httptest.NewRecorder()
+			serveTestHTTP(server.engine, result, request)
 			if result.Code != 200 {
 				t.Fatalf("forward: %d %s", result.Code, result.Body)
+			}
+			if counts := trace.Counts(); counts[protocol.DecodeRequest] != 1 || counts[protocol.EncodeRequest] != 1 || counts[protocol.DecodeResponse] != 1 || counts[protocol.EncodeResponse] != 1 {
+				t.Fatalf("unexpected typed VM request boundaries: %v", counts)
+			}
+			for _, direction := range []protocol.Direction{protocol.DecodeRequest, protocol.EncodeRequest, protocol.DecodeResponse, protocol.EncodeResponse} {
+				if count := trace.DocumentExpressions()[direction]; count.Instructions == 0 || count.LegacyNodes != 0 {
+					t.Fatalf("dynamic document producer %s did not execute the VM: %+v", direction, count)
+				}
+			}
+			payload := awaitFusionUsage(t, server, result)
+			if !strings.Contains(payload, `"requestExecution":"vm"`) || !strings.Contains(payload, `"responseExecution":"vm"`) {
+				t.Fatal("missing custom wire-to-wire fusion receipts")
 			}
 			decoded, err := ingress.DecodeResponse(t.Context(), result.Body.Bytes(), protocol.EvaluationContext{})
 			if err != nil || string(decoded.Content[0].Children[0].Payload.Bytes()) != `"world"` {
@@ -234,6 +293,9 @@ func TestGatewayStandaloneProtocolsBidirectionalHTTP(t *testing.T) {
 			}
 			if calls.Load() != 1 {
 				t.Fatalf("calls = %d", calls.Load())
+			}
+			if actual := <-outbound; !bytes.Equal(actual, wantRequest) {
+				t.Fatalf("dynamic producer/concat changed provider bytes: got %s, want %s", actual, wantRequest)
 			}
 			denied := gatewayTestRequest(server, ingressName, string(body), "bad-token")
 			if denied.Code != http.StatusUnauthorized || calls.Load() != 1 {
@@ -245,7 +307,138 @@ func TestGatewayStandaloneProtocolsBidirectionalHTTP(t *testing.T) {
 			if denied.Code != http.StatusForbidden || calls.Load() != 1 {
 				t.Fatalf("group auth: %d %s", denied.Code, denied.Body)
 			}
+			if reverse {
+				body = bytes.Replace(body, []byte(`"forbidden"`), []byte(`"declared-rejection"`), 1)
+				ctx, trace := protocol.ObserveMaterialization(t.Context())
+				request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/gateway/"+ingressName+"/generate", bytes.NewReader(body))
+				request.Header.Set("Authorization", "Bearer gateway-test-token")
+				denied := httptest.NewRecorder()
+				serveTestHTTP(server.engine, denied, request)
+				if denied.Code != http.StatusBadRequest || !strings.Contains(denied.Body.String(), "invalid_input at /engine: authored source rejection") || calls.Load() != 1 || trace.Counts()[protocol.DecodeRequest] != 1 || trace.Counts()[protocol.EncodeRequest] != 0 {
+					t.Fatalf("authored reject was not terminal at VM decode: %d %s, calls=%d codecs=%v", denied.Code, denied.Body.String(), calls.Load(), trace.Counts())
+				}
+			}
 		})
+	}
+}
+
+func TestGatewayCustomSameWireRevisionsReconcileNative(t *testing.T) {
+	server, _ := newProtocolAdminTestServer(t)
+	definition := loadGatewayFixture(t, "text-alpha")
+	ingress := activateGatewayFixture(t, server, definition)
+	definition.Spec.ID, definition.Spec.Name, definition.Spec.Version = "text-alpha-compatible", "text-alpha-compatible", "2"
+	upstream := activateGatewayFixture(t, server, definition)
+	const providerResponse = `{"requestId":"r","answer":[{"actor":"assistant","segments":[{"text":"world"}]}],"vendor_response":{"precise":9007199254740993}}`
+	outbound := make(chan string, 1)
+	provider := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		body, _ := io.ReadAll(request.Body)
+		select {
+		case outbound <- string(body):
+		default:
+			t.Error("duplicate provider request")
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, providerResponse)
+	}))
+	defer provider.Close()
+	setupGatewayModel(t, server, upstream, provider.URL)
+	const input = `{"deployment":"group","turns":[{"actor":"user","segments":[{"text":"hello"}]}],"vendor_request":{"explicit":null,"precise":9007199254740993}}`
+	scope := modelProtocolScope(config.ModelRef{SourceID: "gateway-source", ID: "upstream-model"})
+	inputOptions := protocol.EvaluationContext{Values: protocol.Object{"path": protocol.StringValue("/generate")}}
+	request, err := ingress.DecodeRequest(t.Context(), []byte(input), inputOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := protocol.ResolveConversion(protocol.DefaultConversionPolicy(ingress, upstream))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Parameters = protocol.Object{"stream": mustProtocolValue(t, "false")}
+	route := protocol.ConversionContext{Source: ingress.Identity(), Target: upstream.Identity(), Scope: scope, Model: "upstream-model", Transport: protocol.HTTPJSON, Operation: "generate"}
+	request, err = policy.Request(t.Context(), request, route, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Model = protocol.StringValue("upstream-model")
+	options := protocol.EvaluationContext{Scope: scope, ClientOutput: request.ClientOutput}
+	wantRequest, err := upstream.EncodeRequestValue(t.Context(), request, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := upstream.DecodeResponse(t.Context(), []byte(providerResponse), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route.Source, route.Target, route.ResponseWire = route.Target, route.Source, true
+	response, err = policy.Response(t.Context(), response, route, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantResponse, err := ingress.EncodeResponseValue(t.Context(), response, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, trace := protocol.ObserveMaterialization(t.Context())
+	call := httptest.NewRequestWithContext(ctx, http.MethodPost, "/gateway/text-alpha/generate", strings.NewReader(input))
+	call.Header.Set("Authorization", "Bearer gateway-test-token")
+	result := httptest.NewRecorder()
+	serveTestHTTP(server.engine, result, call)
+	counts := trace.Counts()
+	if result.Code != http.StatusOK || result.Body.String() != wantResponse.JSONString() || counts[protocol.DecodeRequest] != 2 || counts[protocol.EncodeRequest] != 1 || counts[protocol.DecodeResponse] != 1 || counts[protocol.EncodeResponse] != 1 || len(outbound) != 1 {
+		t.Fatalf("compatible revision result: %d %s, want %s; codecs %v, provider calls %d", result.Code, result.Body.String(), wantResponse.JSONString(), trace.Counts(), len(outbound))
+	}
+	if actual := <-outbound; actual != wantRequest.JSONString() || !strings.Contains(actual, `"vendor_request"`) || !strings.Contains(result.Body.String(), `"vendor_response"`) {
+		t.Fatalf("compatible revision request changed native wire: %s, want %s", actual, wantRequest.JSONString())
+	}
+	assertFusionUsage(t, server, result, true)
+}
+
+func TestGatewayCustomSameWireHTTPNativeModelPatch(t *testing.T) {
+	server, _ := newProtocolAdminTestServer(t)
+	definition := loadGatewayFixture(t, "text-alpha")
+	decoder := definition.Mapping.Directions[protocol.DecodeResponse]
+	decoder.Program.Fields["model"] = protocol.Expression{Op: "read", From: "input", Path: "/deployment"}
+	definition.Mapping.Directions[protocol.DecodeResponse] = decoder
+	upstreamDefinition := definition
+	upstreamDefinition.Spec.ID, upstreamDefinition.Spec.Version = "text-alpha-provider", "2"
+	upstream := activateGatewayFixture(t, server, upstreamDefinition)
+	encoder := definition.Mapping.Directions[protocol.EncodeResponse]
+	encoder.Program.Fields["deployment"] = protocol.Expression{Op: "read", From: "input", Path: "/model"}
+	definition.Mapping.Directions[protocol.EncodeResponse] = encoder
+	activateGatewayFixture(t, server, definition)
+	const input = `{"vendor":{"nil":null,"n":9007199254740993},"turns":[{"actor":"user","segments":[{"text":"hello"}]}],"deployment":"group"}`
+	const wantProvider = `{"deployment":"upstream-model","turns":[{"actor":"user","segments":[{"text":"hello"}]}],"vendor":{"nil":null,"n":9007199254740993}}`
+	const providerResponse = `{"deployment":"upstream-model","requestId":"r","answer":[{"actor":"assistant","segments":[{"text":"world","extra":false}]}],"vendor":{"n":9007199254740993,"nil":null}}`
+	const wantClient = `{"answer":[{"actor":"assistant","segments":[{"text":"world","extra":false}]}],"deployment":"group","requestId":"r","vendor":{"n":9007199254740993,"nil":null}}`
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		calls.Add(1)
+		body, err := io.ReadAll(request.Body)
+		if err != nil || request.Method != http.MethodPost || request.URL.Path != "/generate" || string(body) != wantProvider {
+			t.Errorf("upstream received %s %s %q: %v", request.Method, request.URL.Path, body, err)
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(writer, providerResponse)
+	}))
+	defer provider.Close()
+	setupGatewayModel(t, server, upstream, provider.URL)
+	gateway := startTestServer(server.engine)
+	defer gateway.Close()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, gateway.URL+"/gateway/text-alpha/generate", strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer gateway-test-token")
+	request.Header.Set("Content-Type", "application/json")
+	gateway.Client().Timeout = 15 * time.Second
+	response, err := gateway.Client().Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK || string(body) != wantClient || calls.Load() != 1 {
+		t.Fatalf("client received %d %q after %d provider calls: %v", response.StatusCode, body, calls.Load(), err)
 	}
 }
 
@@ -255,27 +448,67 @@ func TestGatewayInFlightRevisionAndStaleBinding(t *testing.T) {
 	definition := loadGatewayFixture(t, "text-alpha")
 	old := activateGatewayFixture(t, server, definition)
 	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		close(entered)
-		<-release
+		if calls.Add(1) == 1 {
+			close(entered)
+		}
+		select {
+		case <-release:
+		case <-request.Context().Done():
+			return
+		}
 		io.WriteString(writer, `{"requestId":"r","answer":[{"actor":"assistant","segments":[{"text":"old-version"}]}]}`)
 	}))
 	defer provider.Close()
 	setupGatewayModel(t, server, old, provider.URL)
+	gateway := startTestServer(server.engine)
+	defer gateway.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	const input = `{"deployment":"group","turns":[{"actor":"user","segments":[{"text":"hello"}]}]}`
-	result := make(chan *httptest.ResponseRecorder, 1)
-	go func() { result <- gatewayTestRequest(server, "text-alpha", input, "gateway-test-token") }()
-	<-entered
+	type reply struct {
+		status int
+		body   []byte
+		err    error
+	}
+	call := func() reply {
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/gateway/text-alpha/generate", strings.NewReader(input))
+		if err != nil {
+			return reply{err: err}
+		}
+		request.Header.Set("Authorization", "Bearer gateway-test-token")
+		request.Header.Set("Content-Type", "application/json")
+		response, err := gateway.Client().Do(request)
+		if err != nil {
+			return reply{err: err}
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		return reply{status: response.StatusCode, body: body, err: err}
+	}
+	gateway.Client().Timeout = 15 * time.Second
+	result := make(chan reply, 1)
+	go func() { result <- call() }()
+	select {
+	case <-entered:
+	case response := <-result:
+		t.Fatalf("request ended before reaching the provider: %d %s %v", response.status, response.body, response.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("gateway did not start the held provider call")
+	}
 	definition.Spec.Version = "2"
-	activateGatewayFixture(t, server, definition)
+	if active := activateGatewayFixture(t, server, definition); active.Hash() == old.Hash() {
+		t.Fatal("fixture did not replace the active revision")
+	}
 	close(release)
 	response := <-result
-	if response.Code != 200 || !bytes.Contains(response.Body.Bytes(), []byte("old-version")) {
-		t.Fatalf("in-flight changed: %d %s", response.Code, response.Body)
+	if response.err != nil || response.status != http.StatusOK || !bytes.Contains(response.body, []byte("old-version")) {
+		t.Fatalf("in-flight changed: %d %s %v", response.status, response.body, response.err)
 	}
-	response = gatewayTestRequest(server, "text-alpha", input, "gateway-test-token")
-	if response.Code != 400 || !strings.Contains(response.Body.String(), string(protocol.VerificationMismatch)) {
-		t.Fatalf("stale binding escaped: %d %s", response.Code, response.Body)
+	response = call()
+	if response.err != nil || response.status != http.StatusBadRequest || !bytes.Contains(response.body, []byte(protocol.VerificationMismatch)) || calls.Load() != 1 {
+		t.Fatalf("stale binding escaped: %d %s calls=%d err=%v", response.status, response.body, calls.Load(), response.err)
 	}
 }
 
@@ -299,5 +532,30 @@ func TestGatewayCanceledRequestDoesNotReachUpstream(t *testing.T) {
 	// before reading or forwarding the request.
 	if result.Code != http.StatusServiceUnavailable || calls.Load() != 0 {
 		t.Fatalf("cancel: %d calls=%d", result.Code, calls.Load())
+	}
+}
+
+func awaitFusionUsage(t *testing.T, server *Server, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	requestID := response.Header().Get("X-Elysia-Request-Id")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		payload, ok, err := server.store.LogStore.GetUsageRecordJSON(t.Context(), requestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok {
+			return string(payload)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("gateway did not persist request execution evidence")
+	return ""
+}
+
+func assertFusionUsage(t *testing.T, server *Server, response *httptest.ResponseRecorder, want bool) {
+	t.Helper()
+	if got := strings.Contains(awaitFusionUsage(t, server, response), `"requestExecution":"vm"`); got != want {
+		t.Fatalf("production execution marker: got %v want %v", got, want)
 	}
 }

@@ -1,5 +1,7 @@
 # 实施手册：第 1 与第 4 阶段
 
+> **已被取代。** 本文的方向由 [`conversion-engine-redesign.md`](conversion-engine-redesign.md)（2026-11-25）取代。保留本文用于其测量数据与“不要尝试”的结论。
+
 Status: not started. Written 2026-11-16.
 
 范围：替换语义文档层（第 1 阶段），并削减它解锁的冗余遍历（第 4 阶段）。背景与实测数据见

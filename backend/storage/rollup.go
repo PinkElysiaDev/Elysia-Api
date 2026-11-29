@@ -232,29 +232,78 @@ FROM usage_records WHERE started_ms > 0 AND started_ms >= ? AND started_ms < ? G
 	return tx.Commit()
 }
 
-// upsertUsageRollup uses a prepared statement bound to the raw record's transaction.
-func upsertUsageRollup(ctx context.Context, statement *sql.Stmt, summary UsageLogItem) error {
+type usageRollupKey struct {
+	hourMs     int64
+	modelName  string
+	groupName  string
+	keyName    string
+	statusCode int
+}
+
+type usageRollupDelta struct {
+	cnt          int64
+	inTok        int64
+	outTok       int64
+	totalTok     int64
+	cacheTok     int64
+	ccTok        int64
+	ccRows       int64
+	durMsSum     int64
+	fbMsSum      int64
+	fbCnt        int64
+	minStartedMs int64
+	maxStartedMs int64
+}
+
+func accumulateUsageRollup(agg map[usageRollupKey]*usageRollupDelta, summary UsageLogItem) {
 	startedMs := summary.StartedAt.UnixMilli()
 	hourMs := startedMs / msPerHour * msPerHour
-	var fbSum, fbCnt int64
-	if summary.FirstByteMs > 0 {
-		fbSum, fbCnt = summary.FirstByteMs, 1
+	key := usageRollupKey{
+		hourMs:     hourMs,
+		modelName:  summary.ModelName,
+		groupName:  summary.GroupName,
+		keyName:    summary.KeyName,
+		statusCode: summary.StatusCode,
 	}
-	ccRows := 0
+	d, ok := agg[key]
+	if !ok {
+		d = &usageRollupDelta{minStartedMs: startedMs, maxStartedMs: startedMs}
+		agg[key] = d
+	}
+	d.cnt++
+	d.inTok += int64(summary.InputTokens)
+	d.outTok += int64(summary.OutputTokens)
+	d.totalTok += int64(summary.TotalTokens)
+	d.cacheTok += int64(summary.CacheHitTokens)
+	d.ccTok += int64(summary.CacheCreationTokens)
 	if summary.UsageReportMask&UsageReportCreation != 0 {
-		ccRows = 1
+		d.ccRows++
 	}
+	d.durMsSum += summary.DurationMs
+	if summary.FirstByteMs > 0 {
+		d.fbMsSum += summary.FirstByteMs
+		d.fbCnt++
+	}
+	if startedMs < d.minStartedMs {
+		d.minStartedMs = startedMs
+	}
+	if startedMs > d.maxStartedMs {
+		d.maxStartedMs = startedMs
+	}
+}
+
+func upsertUsageRollupDelta(ctx context.Context, statement *sql.Stmt, key usageRollupKey, d *usageRollupDelta) error {
 	_, err := statement.ExecContext(ctx,
-		hourMs, summary.ModelName, summary.GroupName, summary.KeyName, summary.StatusCode,
-		summary.InputTokens, summary.OutputTokens, summary.TotalTokens, summary.CacheHitTokens, summary.CacheCreationTokens, ccRows,
-		summary.DurationMs, fbSum, fbCnt, startedMs, startedMs)
+		key.hourMs, key.modelName, key.groupName, key.keyName, key.statusCode,
+		d.cnt, d.inTok, d.outTok, d.totalTok, d.cacheTok, d.ccTok, d.ccRows,
+		d.durMsSum, d.fbMsSum, d.fbCnt, d.minStartedMs, d.maxStartedMs)
 	return err
 }
 
 const upsertUsageRollupSQL = `INSERT INTO usage_rollup_hour(hour_ms, model_name, group_name, key_name, status_code, cnt, in_tok, out_tok, total_tok, cache_tok, cc_tok, cc_rows, dur_ms_sum, fb_ms_sum, fb_cnt, min_started_ms, max_started_ms)
-VALUES(?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(hour_ms, model_name, group_name, key_name, status_code) DO UPDATE SET
-  cnt = cnt + 1,
+  cnt = cnt + excluded.cnt,
   in_tok = in_tok + excluded.in_tok,
   out_tok = out_tok + excluded.out_tok,
   total_tok = total_tok + excluded.total_tok,

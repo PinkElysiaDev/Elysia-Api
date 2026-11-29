@@ -53,6 +53,12 @@ func readProtocolRefreshEvidenceBaseline(ctx context.Context, reader protocolUpg
 // EquivalentProtocolDefinition compares JSON without discarding number
 // precision. It is also suitable for definitions with different indentation.
 func EquivalentProtocolDefinition(a, b protocol.Value) bool {
+	if a.IsZero() || b.IsZero() {
+		return false
+	}
+	if a == b {
+		return true
+	}
 	var aObject, bObject any
 	aErr := a.Decode(&aObject)
 	bErr := b.Decode(&bObject)
@@ -61,7 +67,7 @@ func EquivalentProtocolDefinition(a, b protocol.Value) bool {
 	}
 	aCanonical, aErr := protocol.EncodeValue(aObject)
 	bCanonical, bErr := protocol.EncodeValue(bObject)
-	return aErr == nil && bErr == nil && string(aCanonical.Bytes()) == string(bCanonical.Bytes())
+	return aErr == nil && bErr == nil && aCanonical == bCanonical
 }
 
 // Repair is intentionally separate from ordinary immutable revision writes.
@@ -104,7 +110,7 @@ func repairPresetRevision(ctx context.Context, tx *sql.Tx, entry ProtocolUpgrade
 	if err := archivePresetRaw(ctx, tx, revision.ProtocolID, revision.Hash, raw, created, "preset_repaired", false); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE protocol_revisions SET definition=? WHERE protocol_id=? AND content_hash=?`, string(revision.Definition.Bytes()), revision.ProtocolID, revision.Hash)
+	_, err = tx.ExecContext(ctx, `UPDATE protocol_revisions SET definition=? WHERE protocol_id=? AND content_hash=?`, revision.Definition.JSONString(), revision.ProtocolID, revision.Hash)
 	return err
 }
 
@@ -117,7 +123,7 @@ func archivePresetDraft(ctx context.Context, tx *sql.Tx, draft protocol.Draft) e
 	if err != nil {
 		return err
 	}
-	value, err := protocol.ParseValue([]byte(raw))
+	value, err := protocol.ParseValueText(raw)
 	if err == nil && hash == draft.Hash && EquivalentProtocolDefinition(value, draft.Definition) {
 		return nil
 	}

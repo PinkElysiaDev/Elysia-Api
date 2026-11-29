@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { instrumentLegacyExecution } from './verification/conversion-execution.mjs'
 import { loadConversionProvider, conversionProviderEnvironment } from './verification/conversion-provider.mjs'
+import { attestWorkingTree } from './verification/dsl3-tree.mjs'
 
 const args = process.argv.slice(2)
 const option = (name, fallback) => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback
@@ -20,6 +21,8 @@ const integer = (name, fallback, max) => {
   return value
 }
 const mode = option('mode', 'all')
+const prepareOnly = args.includes('--prepare-only')
+const expectedTree = option('expect-tree', '')
 if (!['all', 'micro', 'measure', 'profile'].includes(mode)) throw new Error('Invalid mode')
 const execution = option('execution', '')
 if (!['legacy', 'production'].includes(execution)) throw new Error('Explicit --execution is required')
@@ -27,6 +30,7 @@ const expectedCommit = option('expect-commit', '')
 if (!/^[a-f0-9]{40}$/.test(expectedCommit)) throw new Error('--expect-commit must contain the full source commit')
 if (execution === 'legacy' && expectedCommit !== 'b2844846ca111492972264c508825e2f56cc4ff1') throw new Error('Legacy comparison must use the archived dev.101 source')
 if (execution !== 'legacy' && (mode === 'micro' || mode === 'all')) throw new Error('Package measurements require measure or profile; legacy microbenchmarks are not package evidence')
+if (prepareOnly && (mode !== 'measure' || execution !== 'production' || !/^[a-f0-9]{40}$/.test(expectedTree))) throw new Error('Preparation requires production measure and an exact --expect-tree')
 const output = resolve(option('output', join(root, '.tmp-dev', `performance-${Date.now()}`)))
 const requests = integer('requests', 32, 10000)
 const repeats = integer('repeats', 3, 100)
@@ -61,7 +65,7 @@ const select = (name, fallback) => option(name, fallback).split(',').map(key => 
 })
 const selected = select('cases', Object.keys(cases).join(','))
 const profiles = select('profiles', 'chat-short,stream256,image2')
-const env = { ...process.env, GOMAXPROCS: process.env.GOMAXPROCS || '4', GOGC: process.env.GOGC || '100', GOMEMLIMIT: process.env.GOMEMLIMIT || '2GiB' }
+const env = { ...process.env, GOGC: process.env.GOGC || '100', GOMEMLIMIT: process.env.GOMEMLIMIT || '2GiB' }
 // Do not accidentally inherit a different fixture, cancellation mode or output path.
 for (const key of Object.keys(env)) if (/^ELYSIA_(FLAME_|CONVERSION_HTTP_|LOG_MEMORY_BASELINE)/.test(key)) delete env[key]
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -85,18 +89,20 @@ const report = {
   commit: text('git', ['rev-parse', 'HEAD']), worktree: text('git', ['status', '--porcelain']),
   go: text('go', ['version']), goEnvironment: JSON.parse(text('go', ['env', '-json', 'GOOS', 'GOARCH', 'GOAMD64', 'CGO_ENABLED', 'GOEXPERIMENT'])),
   cpu: cpus()[0]?.model, logicalCPUs: cpus().length, totalMemoryBytes: totalmem(), platform: platform(), architecture: arch(),
-  runtime: { GOMAXPROCS: env.GOMAXPROCS, GOGC: env.GOGC, GOMEMLIMIT: env.GOMEMLIMIT, pgo: 'off', tags, httpFramework: framework, transport: framework === 'hertz' ? 'standard' : 'net/http' },
+  runtime: { GOMAXPROCS: env.GOMAXPROCS || 'auto', GOGC: env.GOGC, GOMEMLIMIT: env.GOMEMLIMIT, pgo: 'off', tags, httpFramework: framework, transport: framework === 'hertz' ? 'standard' : 'net/http' },
   provider,
   settings: { mode, execution, selected, profiles, requests, repeats, idleMS, seconds, sampleIntervalMS: 20 }, steps: [], results: [],
 }
+if (prepareOnly && (report.worktree || provider)) throw new Error('Use a clean tracked input tree without provider overrides for preparation')
 await writeFile(join(output, 'source.patch'), text('git', ['diff', '--binary', 'HEAD']) + '\n')
 // Record untracked harness sources too; git diff alone does not include new files.
 await writeFile(join(output, 'runner.mjs'), await readFile(fileURLToPath(import.meta.url)))
 // A dirty-tree benchmark must retain actual inputs, including untracked Go
 // sources. The snapshot can be rebuilt independently of the original worktree.
-const sourceFiles = []
+const sourceFiles = prepareOnly ? attestWorkingTree(root, expectedTree) : []
+if (prepareOnly) report.tree = expectedTree
 const paths = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'backend'], { cwd: root, env, encoding: 'utf8' }).split('\0').filter(Boolean)
-for (const path of [...new Set(paths)].sort()) {
+for (const path of (prepareOnly ? [] : [...new Set(paths)].sort())) {
   let bytes
   try { bytes = await readFile(join(root, path)) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
   const destination = join(output, 'source', path)
@@ -143,10 +149,11 @@ try {
   const work = []
   if (mode === 'all' || mode === 'measure') for (const name of selected) work.push([name, 'measure'])
   if (mode === 'all' || mode === 'profile') for (const name of profiles) for (const type of ['memory', 'cpu']) work.push([name, type])
+  if (prepareOnly) report.fixtureSettings = {}
   for (const [name, type] of work) {
     const c = { source: 'chat', target: 'chat', request: 'short', workers: 1, candidates: 1, log: 'off', frames: 16, ...cases[name] }
     const directory = join(output, `${type}-${name}`)
-    await mkdir(directory)
+    if (!prepareOnly) await mkdir(directory)
     const settings = {
       ELYSIA_FLAME_WORKLOAD: c.image ? 'image' : 'small', ELYSIA_FLAME_MODE: type, ELYSIA_FLAME_OUTPUT: directory,
       ELYSIA_FLAME_SOURCE: c.image ? '' : protocols[c.source], ELYSIA_FLAME_TARGET: c.image ? '' : protocols[c.target],
@@ -158,6 +165,11 @@ try {
       ELYSIA_FLAME_RECOVERY_MS: type === 'measure' ? String(idleMS) : '', ELYSIA_FLAME_VERIFY_EXACT: '1',
       ELYSIA_CONVERSION_HTTP_MIB: '2', ELYSIA_CONVERSION_HTTP_WORKERS: String(c.workers),
       ELYSIA_CONVERSION_HTTP_CANDIDATES: String(c.candidates), ELYSIA_CONVERSION_HTTP_LOG: c.log,
+    }
+    if (prepareOnly) {
+      const { ELYSIA_FLAME_OUTPUT, ...reusable } = settings
+      report.fixtureSettings[name] = reusable
+      continue
     }
     await run(`${type}-${name}`, binary, ['-test.run=^TestConversionFlamegraph$', '-test.v', '-test.timeout=20m'], settings)
     const identity = JSON.parse(await readFile(join(directory, 'execution.json')))
@@ -198,7 +210,11 @@ try {
       ELYSIA_CONVERSION_HTTP_CANCEL: '1', ELYSIA_CONVERSION_HTTP_MIB: '2', ELYSIA_CONVERSION_HTTP_WORKERS: '4', ELYSIA_CONVERSION_HTTP_LOG: 'off', ELYSIA_CONVERSION_HTTP_OUTPUT: output,
     })
   }
-  report.status = 'passed'
+  if (prepareOnly) {
+    if (report.sourceSHA256 !== sha(JSON.stringify(attestWorkingTree(root, expectedTree)))) throw new Error('Working bytes drifted while building')
+    report.buildInfo = text('go', ['version', '-m', binary])
+  }
+  report.status = prepareOnly ? 'prepared-not-measured' : 'passed'
 } catch (error) {
   report.status = 'failed'
   report.error = String(error.stack || error)

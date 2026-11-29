@@ -1,5 +1,7 @@
 # 交接文档：第 3 阶段——生成执行器
 
+> **已被取代。** 本文的方向由 [`conversion-engine-redesign.md`](conversion-engine-redesign.md)（2026-11-25）取代。保留本文用于其测量数据与“不要尝试”的结论。
+
 Status: idea-stage, deliberately not a runbook. Written 2026-11-16.
 
 本文档是方向，不是指令。第 3 阶段是项目中最庞大、最不确定的改动；今天把它写成固定序列，

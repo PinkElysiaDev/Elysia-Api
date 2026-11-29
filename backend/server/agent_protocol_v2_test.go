@@ -16,6 +16,15 @@ import (
 	"github.com/elysia-api/backend/storage"
 )
 
+func mustCLIData(t *testing.T, result CLIResult) json.RawMessage {
+	t.Helper()
+	data, err := result.MarshalData()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
 type protocolAuthorContext struct {
 	draft              json.RawMessage
 	edit, baseURL, key string

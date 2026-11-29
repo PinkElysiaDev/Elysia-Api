@@ -7,7 +7,9 @@ run offline verification; then activate the exact verified revision.
 
 Basic forms edit `/spec` identity and `/mapping` capabilities. The two source
 tabs edit and import/export `spec.json` and `mapping.json`; full JSON contains
-the complete schemaVersion 4 package. Spec declares the external contract and
+the complete schemaVersion 5 package. The editor can preflight and save
+[legacy schema 4 / DSL 2 packages](protocol-dsl3.en.md), retaining the original in history.
+Spec declares the external contract and
 operations. Mapping independently maps that protocol to and from the central
 Maheshvara (大自在天) core2 contract. There are no module choices or direct
 provider-pair converters. Unknown configuration keys are rejected by the server.

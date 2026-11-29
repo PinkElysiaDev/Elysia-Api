@@ -267,7 +267,7 @@ The backend provides no backward compatibility or automatic migration. Use a new
 - API keys, models and groups live only in SQLite; `tokens`, `modelGroups` and `customProtocols` are not read or imported.
 - Protocols use current definitions and explicit bindings with `custom:<protocol ID>` platforms. Model references must be `sourceId:modelId`.
 - Legacy protocol migration endpoints, preset rename/path repairs and historical log-layout backfills have been removed.
-- Protocols require `schemaVersion: 4` Spec/Mapping packages, with DSL2/Core2 declared by Mapping. Presets load their two bundled sources. Custom fixtures and conversion rules must be reverified with the current compiler; old evidence cannot authorize execution.
+- Protocols execute `schemaVersion: 5` Spec/Mapping packages with DSL 3 / Core2. Presets load their two bundled sources. Startup [migrates](protocol-dsl3.en.md) eligible schema 4 / DSL 2 custom packages, backs up replaced state, and isolates failures. Old evidence never authorizes current execution.
 - API object-storage intent belongs to `clientOutput.responsesStorage`; source and target Mappings declare decoding and target handling. See the [three-part contract (Chinese)](protocol-three-part-contract.md). The old `requires` field and `responses_storage` action are no longer supported.
 - Usage filters use repeated `keyName`, `groupName`, `modelName` and `sourceId` parameters. The `modelGroup` alias and `keyHash` filter are removed.
 - Global and catalog-specific proxy URLs use the same `http://` contract (HTTPS targets use CONNECT); catalog overrides no longer accept historical HTTPS/SOCKS proxy exceptions.

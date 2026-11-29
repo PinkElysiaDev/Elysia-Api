@@ -1,13 +1,23 @@
 package server
 
 import (
+	"context"
 	"errors"
-	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/cloudwego/hertz/pkg/app"
+
 	"github.com/elysia-api/backend/protocol"
 )
+
+func emitFailureEvent(ctx context.Context, c *app.RequestContext, plan *gatewayResponsePlan, options protocol.EvaluationContext, emit func(protocol.Value) error, cause error) error {
+	return emitEncodedFailure(c, func(errorValue protocol.Value) ([]protocol.Value, error) {
+		failure := protocol.Event{SchemaVersion: plan.ingress.CoreVersion(), Type: protocol.OperationFailed, Error: errorValue}
+		return plan.ingress.EncodeFrames(ctx, failure, options)
+	}, emit, cause)
+}
 
 func TestGatewayStreamExpandedFramePreservesSequenceConflict(t *testing.T) {
 	document := sourceStreamPackage(t)
@@ -27,7 +37,7 @@ func TestGatewayStreamExpandedFramePreservesSequenceConflict(t *testing.T) {
 	// If the reused sequence is silently deduplicated, reaching delivery must
 	// fail this test for the right reason rather than panic on an unused writer.
 	unexpectedDelivery := errors.New("conflicting projected events reached delivery")
-	stream := &gatewayStream{ctx: t.Context(), replay: replay, eventState: state, candidate: gatewayCandidate{conversion: conversion}, plan: &gatewayResponsePlan{ingress: compiled}, deliveryFailure: unexpectedDelivery}
+	stream := &gatewayStream{ctx: t.Context(), replay: replay, candidate: gatewayCandidate{conversion: conversion}, plan: &gatewayResponsePlan{ingress: compiled}, deliveryFailure: unexpectedDelivery, eventState: state}
 	options := protocol.EvaluationContext{State: protocol.NewEvaluationState()}
 	defer options.State.Release()
 	header, err := compiled.DecodeFrame(t.Context(), mustProtocolValue(t, `{"type":"response.started","responseId":"r","sequence":0}`), options)
@@ -55,7 +65,7 @@ func TestGatewayStreamExpandedFramePreservesSequenceConflict(t *testing.T) {
 			// an earlier sequence: target semantic replay must detect the conflict.
 			frame.Events[0].Sequence = mustProtocolValue(t, "7")
 		}
-		err = stream.consumeSourceFrame(frame, nil)
+		err = stream.consumeSourceFrame(frame, []int{0}, nil)
 		if index < 2 {
 			if err != nil || !state.Buffered {
 				t.Fatal("event escaped the buffering conversion", index, err)
@@ -73,32 +83,57 @@ func TestGatewayStreamExpandedFramePreservesSequenceConflict(t *testing.T) {
 }
 
 func TestGatewayStreamWorkspaceReleasesFailedFrame(t *testing.T) {
-	capabilities := protocol.CapabilitySet{}
-	for _, capability := range protocol.CapabilityCatalog() {
-		capabilities[capability] = true
-	}
-	for _, capacity := range []int{2, 64} {
-		replay, err := protocol.NewEventReplay(protocol.Target{Direction: protocol.EncodeEvent, Capabilities: capabilities}, protocol.DefaultLimits())
-		if err != nil {
-			t.Fatal(err)
-		}
-		backing := make([]protocol.Event, capacity)
-		stream := &gatewayStream{replay: replay, eventState: protocol.NewConversionEventState(nil, protocol.ConversionContext{}), acceptedScratch: backing[:0]}
-		first := protocol.Event{SchemaVersion: 1, Type: protocol.ItemStarted, ItemID: protocol.StringValue("i"), Item: &protocol.Node{Kind: protocol.TextNode, Payload: protocol.StringValue("payload must be released")}}
-		frame := &protocol.EventFrame{Events: []protocol.Event{first, first}}
-		if err := stream.consumeSourceFrame(frame, nil); err == nil {
-			t.Fatal("duplicate start accepted")
-		}
-		for _, slot := range backing {
-			if !reflect.DeepEqual(slot, protocol.Event{}) {
-				t.Fatal("failed frame retained in workspace")
+	document := sourceStreamPackage(t)
+	encoder := document.Mapping.Directions[protocol.EncodeEvent]
+	encoder.State = map[string]protocol.ProtocolStateSlot{"prior": {
+		Schema: protocol.ValueSchema{Type: protocol.StringType}, Initial: protocol.StringValue("empty"),
+		Update: protocol.Expression{Op: "read", Path: "/itemId"},
+	}}
+	encoder.Program.Fields["prior"] = protocol.Expression{Op: "read", From: "state", Path: "/prior"}
+	document.Mapping.Directions[protocol.EncodeEvent] = encoder
+	compiled := compileSourceStreamPackage(t, document)
+	for _, size := range []int{2, 64} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			ctx, trace := protocol.ObserveMaterialization(t.Context())
+			limits := compiled.ResourceLimits()
+			replay, err := protocol.NewEventReplay(compiled.Target(protocol.EncodeEvent, protocol.Scope{}), limits)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if capacity > 16 && stream.acceptedScratch != nil {
-			t.Fatal("oversized workspace retained")
-		}
-		if capacity <= 16 && cap(stream.acceptedScratch) != capacity {
-			t.Fatal("small workspace was not reused")
-		}
+			defer replay.Release()
+			state := protocol.NewEvaluationState()
+			defer state.Release()
+			events := protocol.NewConversionEventState(nil, protocol.ConversionContext{})
+			defer events.Release()
+			wire, err := compiled.NewWireStreamValidation(protocol.Scope{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer wire.Release()
+			writes := 0
+			stream := &gatewayStream{ctx: ctx, limits: limits, replay: replay, finalValidation: wire, eventState: events,
+				plan: &gatewayResponsePlan{ingress: compiled}, options: protocol.EvaluationContext{State: state},
+				writeFrame: func(protocol.Value) error { writes++; return errors.New("failed frame reached delivery") }}
+			frame := &protocol.EventFrame{Events: make([]protocol.Event, size)}
+			accepted := make([]int, size)
+			for index := range frame.Events {
+				accepted[index] = index
+				frame.Events[index] = protocol.Event{SchemaVersion: protocol.ProtocolCoreVersion, Source: compiled.Identity(), Type: protocol.ItemStarted,
+					ItemID: protocol.StringValue(strconv.Itoa(index)), Item: &protocol.Node{Kind: protocol.TextNode, Payload: protocol.StringValue("payload must be released")}}
+			}
+			frame.Events[size-1] = frame.Events[0]
+			var rejected *protocol.ConversionError
+			err = stream.consumeSourceFrame(frame, accepted, nil)
+			if !errors.As(err, &rejected) || len(rejected.Issues) != 1 || rejected.Issues[0].Code != protocol.InvalidAssociation || !strings.Contains(err.Error(), "item started more than once") {
+				t.Fatalf("expected duplicate item failure: %v", err)
+			}
+			if writes != 0 || trace.DocumentExpressions()[protocol.EncodeEvent].Instructions == 0 {
+				t.Fatalf("prefix was not checked privately: writes=%d", writes)
+			}
+			frames, err := compiled.EncodeFrames(t.Context(), frame.Events[0], stream.options)
+			if err != nil || len(frames) != 1 || !strings.Contains(frames[0].JSONString(), `"prior":"empty"`) {
+				t.Fatalf("failed prefix retained target state: %v (%v)", frames, err)
+			}
+		})
 	}
 }

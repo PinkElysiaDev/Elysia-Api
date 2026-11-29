@@ -297,7 +297,8 @@ func TestDefaultPackagesGatewayMatrix(t *testing.T) {
 						if ingressName == "anthropic" && upstreamName != "anthropic" {
 							body = strings.TrimSuffix(body, "}") + `,"cache_control":{"type":"ephemeral","ttl":"1h"}}`
 						}
-						request := httptest.NewRequest(http.MethodPost, "/gateway/"+ingress.Identity().DefinitionID+path, strings.NewReader(body))
+						requestContext := t.Context()
+						request := httptest.NewRequestWithContext(requestContext, http.MethodPost, "/gateway/"+ingress.Identity().DefinitionID+path, strings.NewReader(body))
 						request.Header.Set("Authorization", "Bearer gateway-test-token")
 						request.Header.Set("Content-Type", "application/json")
 						before := calls.Load()
