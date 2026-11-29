@@ -17,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/route/param"
 	"github.com/elysia-api/backend/agent"
 	"github.com/elysia-api/backend/config"
+	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/relay"
 	"github.com/elysia-api/backend/storage"
 )
@@ -970,4 +971,39 @@ func TestAgentKeyCreateSecretOnlyInLiveEvent(t *testing.T) {
 			t.Fatalf("persisted message seq=%d leaks the secret: %.200s", message.Seq, string(message.Content))
 		}
 	}
+}
+
+func seedAgentSource(t *testing.T, s *Server, source storage.ModelSource, models []storage.Model) {
+	t.Helper()
+	if err := s.store.UpsertSource(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.ReplaceSourceModels(t.Context(), source, models); err != nil {
+		t.Fatal(err)
+	}
+	seedFixtureBindings(t, s, map[string]storage.ModelSource{source.ID: source})
+	s.invalidateRouteCache()
+}
+
+func seedAgentAliasReasoning(t *testing.T, s *Server, sourceID string) {
+	t.Helper()
+	bindings, err := s.store.ListProtocolBindings(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range bindings {
+		if binding.Kind != "source" || binding.SourceID != sourceID {
+			continue
+		}
+		cap := protocol.ReasoningCapabilities{Kind: "level", Disable: true, Levels: []string{"low", "medium", "high", "xhigh"}, DefaultEffort: "medium"}
+		if binding.Binding.ProtocolID == protocol.PresetAnthropicID {
+			cap = protocol.ReasoningCapabilities{Kind: "budget", Manual: true, Disable: true, MinBudget: 1024}
+		}
+		binding.Binding.Reasoning = &cap
+		if err := s.store.SaveProtocolBinding(t.Context(), binding); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	t.Fatal("missing source binding for Agent fixture")
 }

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { protocolAPI, type ConversionIssue, type ProtocolRevision } from '@/lib/protocol-v2'
+import { LEGACY_PROTOCOL_PACKAGE_VERSION, parseProtocolPackage, protocolAPI, type ConversionIssue, type ProtocolRevision } from '@/lib/protocol-v2'
 import { cn } from '@/lib/utils'
 
 /** 编辑器内原生 select 的统一样式（Input 体系不覆盖 select）。 */
@@ -69,6 +69,13 @@ export function ProtocolRevisions({ id, revisions, activeHash, isActive, isDirty
             disabled={!selectedRevision}
             onClick={() =>
               void run(async () => {
+                const revision = revisions.find((item) => item.hash === selectedRevision)
+                if (revision && parseProtocolPackage(revision.definition).read('/schemaVersion')?.trim() === String(LEGACY_PROTOCOL_PACKAGE_VERSION)) {
+                  setOutput(await protocolAPI.activate(id, selectedRevision, activeHash, true))
+                  onIssues([])
+                  await onSaved(id)
+                  return
+                }
                 const result = await protocolAPI.verifyRevision(id, selectedRevision)
                 onIssues(result.issues)
                 setOutput(result)

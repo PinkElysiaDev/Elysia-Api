@@ -37,6 +37,19 @@ func (transport *ProtocolTransport) SendProtocolRequest(ctx context.Context, bas
 	if err != nil {
 		return nil, err
 	}
+	return transport.sendProtocolRequest(request, operation)
+}
+
+// SendProtocolRequestText forwards an immutable payload through the same transport policy.
+func (transport *ProtocolTransport) SendProtocolRequestText(ctx context.Context, baseURL, credential string, operation protocol.Operation, body string, parameters map[string]string) (*http.Response, error) {
+	request, err := protocol.BuildHTTPRequestText(ctx, baseURL, credential, operation, body, parameters)
+	if err != nil {
+		return nil, err
+	}
+	return transport.sendProtocolRequest(request, operation)
+}
+
+func (transport *ProtocolTransport) sendProtocolRequest(request *http.Request, operation protocol.Operation) (*http.Response, error) {
 	var client interface {
 		Do(*http.Request) (*http.Response, error)
 	} = transport.client

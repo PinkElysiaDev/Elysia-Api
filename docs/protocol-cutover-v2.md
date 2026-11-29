@@ -4,8 +4,8 @@
 
 The gateway, native Agent, health checks, model discovery, CLI, MCP and editor
 consume pinned current definitions. `backend/relay` provides HTTP/WebSocket
-transport only. There is no historical definition importer or old-schema
-migration path. An unverified graph cannot authorize inference; management
+transport only. The [DSL 3 migration](protocol-dsl3.en.md) upgrades only schema 4 / DSL 2 packages;
+there is no importer for the retired module format. An unverified graph cannot authorize inference; management
 remains available for current-format repair.
 
 ## Changes protocol authors must account for
@@ -84,7 +84,7 @@ remain absent. See the definition expression catalog for typed construction.
 
 ## Upgrade and rollback
 
-Compiler changes require current verification evidence. Shipped presets are read-only and refreshed to the definitions bundled with the program; customization belongs under a separate ID. Current-format custom revisions are reverified, not executed under historical module semantics. Explicit unbound states remain intact. Failed custom bindings are isolated with diagnostics, and concurrent configuration changes invalidate a prepared refresh baseline. See [deployment](deployment.en.md) and [preset recovery (Chinese)](protocol-preset-recovery.md).
+Compiler changes require current verification evidence. Shipped presets are read-only and refreshed to the definitions bundled with the program; customization belongs under a separate ID. Custom revisions are migrated when applicable and reverified, never executed under historical semantics. Explicit unbound states remain intact. Failed custom bindings are isolated with diagnostics, and concurrent configuration changes invalidate a prepared refresh baseline. See [deployment](deployment.en.md) and [preset recovery (Chinese)](protocol-preset-recovery.md).
 
 Back up the database, encryption key and configuration and retain the old
 executable. Restore that matching set to roll back a runtime/database upgrade;

@@ -11,12 +11,12 @@ const fixtures = [
 const compiler = 'test-compiler'
 
 function fixture() {
-  const documents = fixtures.map(([id, path, streamPath]) => ({ schemaVersion: 4,
+  const documents = fixtures.map(([id, path, streamPath]) => ({ schemaVersion: 5,
     spec: { id, operations: {
       generate: { kind: 'generate', method: 'POST', transport: 'http_json', path },
       stream: { kind: 'generate', method: 'POST', transport: 'sse', path: streamPath, ...(id === 'google-generate-content' ? { query: { alt: 'sse' } } : {}) },
     } },
-    mapping: { dslVersion: 2, coreVersion: 2, capabilities: { text: true, usage: true, tools: true }, directions: {
+    mapping: { dslVersion: 3, coreVersion: 2, capabilities: { text: true, usage: true, tools: true }, directions: {
       decode_request: {}, encode_request: {}, decode_response: {}, encode_response: {}, decode_event: {}, encode_event: {},
     } },
   }))
@@ -35,7 +35,7 @@ function fixture() {
   const admin = async (path, body, method = body === undefined ? 'GET' : 'POST') => {
     calls.push({ path, body: structuredClone(body), method })
     if (path === 'protocols') return structuredClone(runtime)
-    if (path === 'protocols/schema') return { packageVersion: 4, compilerVersion: compiler }
+    if (path === 'protocols/schema') return { packageVersion: 5, dslVersion: 3, compilerVersion: compiler }
     if (path === 'protocols/enabled') return { items: structuredClone(enabled) }
     if (path.startsWith('protocols/') && path.includes('/revisions/')) return structuredClone(revisions[path.split('/')[1]])
     if (path === 'protocols/bindings' && method === 'PUT') {

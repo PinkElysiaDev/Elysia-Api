@@ -1,10 +1,23 @@
 package builtin
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	p "github.com/elysia-api/backend/protocol"
 )
+
+func requireDraftRejection(t *testing.T, err error, expectedDetail string) {
+	t.Helper()
+	var failure *p.ConversionError
+	if !errors.As(err, &failure) || len(failure.Issues) == 0 || failure.Issues[0].Code == "" || failure.Issues[0].Path == "" {
+		t.Fatal("missing structured rejection", err)
+	}
+	if expectedDetail != "" && !strings.Contains(err.Error(), expectedDetail) {
+		t.Fatal("rejection lost its expected detail", expectedDetail, err)
+	}
+}
 
 // This file is an unexecuted review supplement for protocol/builtin.
 func TestOutputConstraintGeminiSchemaSelectedScope(t *testing.T) {

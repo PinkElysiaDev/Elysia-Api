@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [English](protocol-guide.en.md) · [定义参考](protocol-definition-reference.md) · [验证方法](protocol-release-readiness.md)
 
-网关通过一套 `backend/protocol` 引擎运行内置协议和自定义协议。大自在天 core2 是协议转换网络的中心：每个协议的 Mapping 只负责自己的 wire 与大自在天双向转换。Spec 描述外部协议合同，DSL 提供通用执行机制。编辑器、Agent、预览、离线验证和真实转发共用编译器与不可变修订；relay 负责传输和路由装配。当前只接受 v4 协议包，不提供旧格式的导入迁移或兼容执行。切换验收见[实施记录](protocol-three-part-cutover-2026-11-14.md)。
+网关通过一套 `backend/protocol` 引擎运行内置协议和自定义协议。大自在天 Core2 是协议转换网络的中心：每个协议的 Mapping 只负责自己的 wire 与大自在天双向转换。Spec 描述外部协议合同，DSL 提供通用执行机制。编辑器、Agent、预览、离线验证和真实转发共用编译器与不可变修订；relay 负责传输和路由装配。当前只执行 v5／DSL 3；旧的 v4／DSL 2 可[迁移](protocol-dsl3.md)，不能直接执行。此前切换验收见[实施记录](protocol-three-part-cutover-2026-11-14.md)。
 
 ## “无损”的范围
 
@@ -47,7 +47,7 @@ flowchart LR
 
 保存不等于启用。修订比较和回滚也使用验证服务；不能回滚到当前引擎无法加载或未通过验证的版本。
 
-从零样例见 [text-alpha](../backend/protocol/testdata/packages/text-alpha) 和 [text-beta](../backend/server/testdata/protocols/text-beta) 的 Spec/Mapping 两份源。将它们按 `{ "schemaVersion":4,"spec":...,"mapping":... }` 组合为完整包后录入编辑器；实际供应商仍需补足外部合同、双向映射和样例。
+从零样例见 [text-alpha](../backend/protocol/testdata/packages/text-alpha) 和 [text-beta](../backend/server/testdata/protocols/text-beta) 的 Spec/Mapping 两份源。将它们按 `{ "schemaVersion":5,"spec":...,"mapping":... }` 组合为完整包后录入编辑器；实际供应商仍需补足外部合同、双向映射和样例。
 
 ## Agent 工作流
 

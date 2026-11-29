@@ -84,9 +84,10 @@ export function buildBackendTestPlan(args, environment = process.env, packages =
   if (!Number.isInteger(jobs) || jobs < 1 || jobs > maximumJobs) throw new Error(`Jobs must be between 1 and ${maximumJobs}`)
   const env = { ...environment, ...testEnvironment, ...(isRace ? { GOMEMLIMIT: '2GiB', GOFLAGS: '-p=2' } : {}), CGO_ENABLED: isRace ? '1' : '0' }
   if (isRace) env.GORACE = 'halt_on_error=1'
+  const stopOnFailure = environment.ELYSIA_VERIFICATION_FAIL_FAST === '1'
   const task = (name, pkgs, { run, skip, ...scheduling } = {}) => ({
     name, command: 'go', ...scheduling,
-    args: ['test', ...(isRace ? ['-race'] : []), '-buildvcs=false', '-pgo=off', '-p', isRace ? '2' : '1',
+    args: ['test', ...(isRace ? ['-race'] : []), ...(stopOnFailure ? ['-failfast'] : []), '-buildvcs=false', '-pgo=off', '-p', isRace ? '2' : '1',
       `-parallel=${testParallelism}`, '-count=1', `-timeout=${testTimeout}`, '-json',
       ...(run ? ['-run', run] : []), ...(skip ? ['-skip', skip] : []), ...pkgs],
     options: { env, timeoutMillis: commandTimeoutMillis },
@@ -106,7 +107,7 @@ export function buildBackendTestPlan(args, environment = process.env, packages =
   } else {
     tasks = suites[suite].map(([name, pkg, pattern]) => task(name, [pkg], { run: pattern }))
   }
-  return { suite, jobs, isRace, env, tasks }
+  return { suite, jobs, isRace, env, tasks, stopOnFailure }
 }
 
 async function countTests(path) {
@@ -130,7 +131,7 @@ export async function verifyBackend(run, root, args = process.argv.slice(3)) {
     plan = buildBackendTestPlan(args, toolchain.env, packages)
   }
   run.report.scope = { suite: plan.suite, jobs: plan.jobs, race: plan.isRace }
-  let hasPassed = await run.executeTasks(plan.tasks, plan.jobs)
+  let hasPassed = await run.executeTasks(plan.tasks, plan.jobs, { stopOnFailure: plan.stopOnFailure })
   run.report.testCounts = {}
   for (const task of run.report.tasks) {
     if (!task.report) continue

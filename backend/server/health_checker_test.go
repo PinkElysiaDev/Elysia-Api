@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,7 +48,9 @@ func TestHealthProbeUsesVerifiedWireAndCredentials(t *testing.T) {
 			document := loadGatewayPackage(t, "builtin/packages/"+tc.name)
 			document.Spec.ID = "User-" + tc.name
 			activateGatewayPackage(t, server, document)
+			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
 					t.Error(err)
@@ -63,9 +66,14 @@ func TestHealthProbeUsesVerifiedWireAndCredentials(t *testing.T) {
 			}))
 			defer upstream.Close()
 			model := bindHealthModel(t, server, "custom:"+document.Spec.ID, upstream.URL)
-			if result := newHealthChecker(server).probe(t.Context(), model, 5); result != probeHealthy {
+			ctx, trace := protocol.ObserveMaterialization(t.Context())
+			if result := newHealthChecker(server).probe(ctx, model, 5); result != probeHealthy {
 				t.Fatalf("valid probe result = %v", result)
 			}
+			if calls.Load() != 1 {
+				t.Fatalf("one probe sent %d provider requests", calls.Load())
+			}
+			assertHealthProbeDirections(t, trace)
 		})
 	}
 }
@@ -107,6 +115,7 @@ func TestHealthProbeUsesTargetCoreVersion(t *testing.T) {
 	const modelName = "probe-target"
 	expected := mustEncodedProtocolValue(t, map[string]any{"model": modelName, "prompt": "ping", "limit": HealthProbeMaxTokens, "stream": false})
 	var calls atomic.Int32
+	var probeCase atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		body, err := io.ReadAll(r.Body)
@@ -119,7 +128,15 @@ func TestHealthProbeUsesTargetCoreVersion(t *testing.T) {
 			t.Errorf("unexpected core2 probe: method=%s path=%s headers=%v body=%s", r.Method, r.URL.Path, r.Header, body)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"content":[{"kind":"text","payload":"pong"}],"usage":{"input":{"count":7,"origin":"observed"},"output":{"count":1,"origin":"observed"},"total":{"count":8,"origin":"observed"}}}`)
+		switch probeCase.Load() {
+		case 1:
+			_, _ = io.WriteString(w, `{"content":[{"kind":"text","unknown":true}],"usage":null}`)
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"content":[{"kind":"text","payload":"not a valid failure envelope"}],"usage":null}`)
+		default:
+			_, _ = io.WriteString(w, `{"content":[{"kind":"text","payload":"pong"}],"usage":{"input":{"count":7,"origin":"observed"},"output":{"count":1,"origin":"observed"},"total":{"count":8,"origin":"observed"}}}`)
+		}
 	}))
 	defer upstream.Close()
 	boundOperation, exists := compiled.Operation("generate")
@@ -135,14 +152,18 @@ func TestHealthProbeUsesTargetCoreVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := prepareHealthProbeRequest(t.Context(), candidate, options)
+	request, err := prepareHealthProbeRequest(candidate)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if request.SchemaVersion != protocol.ProtocolCoreVersion || !request.Model.IsString(modelName) || calls.Load() != 0 {
 		t.Fatal("probe preparation changed its target or sent a request", request, calls.Load())
 	}
-	response, err := server.collectProtocolGenerationAttempt(t.Context(), candidate, request, nil, nil, options)
+	if compiled.Supports(protocol.DecodeRequest) || compiled.Supports(protocol.EncodeResponse) {
+		t.Fatal("probe fixture acquired an unrelated reverse direction")
+	}
+	ctx, trace := protocol.ObserveMaterialization(t.Context())
+	response, err := server.collectProtocolGenerationAttempt(ctx, candidate, request, nil, nil, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +173,36 @@ func TestHealthProbeUsesTargetCoreVersion(t *testing.T) {
 	usage := response.Usage
 	if usage == nil || usage.Input == nil || usage.Output == nil || usage.Total == nil || usage.Input.Count != 7 || usage.Output.Count != 1 || usage.Total.Count != 8 || calls.Load() != 1 {
 		t.Fatal("core2 probe lost usage or sent more than one request", usage, calls.Load())
+	}
+	assertHealthProbeDirections(t, trace)
+	for _, negative := range []struct {
+		id     int32
+		reason string
+	}{{1, `json: unknown field "unknown"`}, {2, "non-success HTTP body did not decode to a declared generation failure"}} {
+		probeCase.Store(negative.id)
+		ctx, trace := protocol.ObserveMaterialization(t.Context())
+		response, err := server.collectProtocolGenerationAttempt(ctx, candidate, request, nil, nil, options)
+		if negative.id == 1 && response != nil || err == nil || calls.Load() != negative.id+1 {
+			t.Fatalf("directional probe negative %d changed result: %v %v; calls=%d", negative.id, response, err, calls.Load())
+		}
+		assertHealthProbeDirections(t, trace)
+		var conversion *protocol.ConversionError
+		if !errors.As(err, &conversion) || !strings.Contains(conversion.Error(), negative.reason) {
+			t.Fatalf("directional probe negative %d lost contract failure: %v", negative.id, err)
+		}
+	}
+}
+
+func assertHealthProbeDirections(t *testing.T, trace *protocol.MaterializationTrace) {
+	t.Helper()
+	calls, vm := trace.Counts(), trace.DocumentExpressions()
+	if len(calls) != 2 {
+		t.Fatalf("probe used unrelated directions: %v", calls)
+	}
+	for _, direction := range []protocol.Direction{protocol.EncodeRequest, protocol.DecodeResponse} {
+		if count := vm[direction]; calls[direction] != 1 || count.Instructions == 0 || count.LegacyNodes != 0 {
+			t.Fatalf("probe did not execute the typed VM once in %s: calls=%v instructions=%+v", direction, calls, count)
+		}
 	}
 }
 

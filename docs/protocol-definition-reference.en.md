@@ -1,8 +1,8 @@
-# Custom protocol package reference (v4)
+# Custom protocol package reference (v5)
 
 [简体中文](protocol-definition-reference.md) · [User guide](protocol-guide.en.md) · [Detailed implementation](protocol-definition-v2.md)
 
-The package format is `{ "schemaVersion":4,"spec":...,"mapping":... }`; Mapping uses DSL2 and the central Maheshvara core2 contract. Author version, revision hash and compiler version are independent. Retired formats are neither imported nor executed. Read the live contract with `GET /api/admin/protocols/schema` or `elysia protocol schema`. See [ProtocolPackage](../backend/protocol/protocol_package.go), the [core model](../backend/protocol/model.go) and the [three-part contract](protocol-three-part-contract.md).
+The package format is `{ "schemaVersion":5,"spec":...,"mapping":... }`; Mapping uses DSL 3 and the central Maheshvara Core2 contract. Author version, revision hash and compiler version are independent. Only schema 4 / DSL 2 can be imported through [regional migration](protocol-dsl3.en.md); it is never executed as legacy code. Read the live contract with `GET /api/admin/protocols/schema` or `elysia protocol schema`. See [ProtocolPackage](../backend/protocol/protocol_package.go), the [core model](../backend/protocol/model.go) and the [three-part contract](protocol-three-part-contract.md).
 
 Each Mapping connects only its own external protocol to and from Maheshvara. Provider pairs compose through the core; they do not have dedicated converters.
 
@@ -33,7 +33,7 @@ All existing catalog constraints matched the pre-migration output after normaliz
 
 ## Complete examples
 
-[text-alpha](../backend/protocol/testdata/packages/text-alpha) and [text-beta](../backend/server/testdata/protocols/text-beta) each contain a Spec/Mapping pair. Combine the pair into a complete v4 package before saving. Incomplete fragments cannot be activated.
+[text-alpha](../backend/protocol/testdata/packages/text-alpha) and [text-beta](../backend/server/testdata/protocols/text-beta) each contain a Spec/Mapping pair. Combine the pair into a complete v5 package before saving. Incomplete fragments cannot be activated.
 
 ## Package fields
 
@@ -44,7 +44,7 @@ All existing catalog constraints matched the pre-migration output after normaliz
 | `spec.requires` | Required implemented engine features |
 | `spec.documents/constraints` | External documents, reusable assertions and stream lifecycle |
 | `spec.operations` | Paths, methods, transports, credentials and workflow contracts |
-| `mapping.coreVersion/dslVersion` | Core and DSL versions, both 2 |
+| `mapping.coreVersion/dslVersion` | Core version 2 and DSL version 3 |
 | `mapping.capabilities` | Verifiable capabilities, optionally narrowed by direction |
 | `mapping.directions` | Independently authored wire/core directions |
 | `mapping.operations` | Direction selections and task/model/token-count programs |

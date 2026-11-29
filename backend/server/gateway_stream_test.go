@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -130,9 +132,26 @@ func TestGatewaySSEAndNDJSONBridgeDrainsUsageAndPersists(t *testing.T) {
 			}))
 			defer provider.Close()
 			setupGatewayModel(t, server, upstream, provider.URL)
-			result := gatewayTestRequest(server, "text-alpha", `{"deployment":"group","turns":[{"actor":"user","segments":[{"text":"hello"}]}]}`, "gateway-test-token")
+			ctx := t.Context()
+			request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/gateway/text-alpha/generate", strings.NewReader(`{"deployment":"group","turns":[{"actor":"user","segments":[{"text":"hello"}]}]}`))
+			request.Header.Set("Authorization", "Bearer gateway-test-token")
+			result := httptest.NewRecorder()
+			serveTestHTTP(server.engine, result, request)
 			if result.Code != 200 {
 				t.Fatalf("stream: %d %s", result.Code, result.Body)
+			}
+			var sourceFrames []protocol.Value
+			if err := definition.Mapping.Samples[len(definition.Mapping.Samples)-2].Input.Decode(&sourceFrames); err != nil {
+				t.Fatal(err)
+			}
+			var expected strings.Builder
+			for _, frame := range legacyStreamFusionFixture(t, upstream, ingress, sourceFrames) {
+				if err := protocol.WriteFrame(&expected, ingress.Operations()["generate"], frame); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if result.Body.String() != expected.String() {
+				t.Fatalf("wire merge bytes: %s, want %s", result.Body, expected.String())
 			}
 			var events []protocol.Event
 			err := protocol.ReadFrames(t.Context(), result.Body, ingress.Operations()["generate"], protocol.DefaultLimits().BufferBytes, func(frame protocol.Value, metadata protocol.Object) error {
@@ -177,19 +196,85 @@ func TestGatewayBrokenStreamReportsErrorAndNeverRetries(t *testing.T) {
 	defer provider.Close()
 	setupGatewayModel(t, server, compiled, provider.URL)
 	result := gatewayTestRequest(server, "text-alpha", `{"deployment":"group","turns":[{"actor":"user","segments":[{"text":"hello"}]}]}`, "gateway-test-token")
-	if calls.Load() != 1 || !strings.Contains(result.Body.String(), "operation.failed") || strings.Contains(result.Body.String(), "response.finished") || result.Result().Trailer.Get(gatewayStreamErrorTrailer) == "" {
+	if calls.Load() != 1 || strings.Count(result.Body.String(), `"type":"operation.failed"`) != 1 || strings.Contains(result.Body.String(), "response.finished") || result.Result().Trailer.Get(gatewayStreamErrorTrailer) != "protocol_stream_error" {
 		t.Fatalf("broken stream: calls=%d trailer=%v body=%s", calls.Load(), result.Result().Trailer, result.Body)
+	}
+	t.Log("one provider attempt, one failure terminal, no success terminal, protocol_stream_error trailer")
+}
+
+func TestGatewayStreamFinishFlushBoundaries(t *testing.T) {
+	document := outputAwareStreamPackage(t)
+	document.Mapping.Native.Preserve = false
+	compiled := compileSourceStreamPackage(t, document)
+	const opening = `{"responseId":"r","sequence":0,"type":"response.started"}` + "\n"
+	const terminal = `{"responseId":"r","sequence":1,"type":"response.finished"}` + "\n"
+	const providerFailure = `{"type":"operation.failed","responseId":"r","sequence":1,"error":{"message":"provider stopped"}}` + "\n"
+	const done = "[DONE]\n"
+	sourceOperation := protocol.Operation{Transport: protocol.NDJSON}
+	candidate := gatewayCandidate{compiled: compiled, operation: sourceOperation, binding: protocol.Binding{Capabilities: compiled.DeclaredCapabilities()}}
+	for _, scenario := range []struct {
+		name, tail, wantError string
+		hasDone               bool
+		wantWritesAtFlush     []int
+	}{
+		{"no-done", terminal, "", false, []int{1, 2}},
+		{"with-done", terminal, "", true, []int{1, 2, 3}},
+		{"truncated", "", "terminal", true, []int{1, 2}},
+		{"provider-failure-with-invalid-tail", providerFailure + "not-json\n", "invalid upstream event JSON", true, []int{1, 2}},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			operation := sourceOperation
+			if scenario.hasDone {
+				operation.Framing = &protocol.Framing{Done: []string{"[DONE]", "[END]"}}
+			}
+			recorder := httptest.NewRecorder()
+			request := newTestContext(recorder)
+			setTestRequest(request, httptest.NewRequest(http.MethodPost, "/generate", nil))
+			writer := &deliveryCommitWriter{ExtWriter: startStream(request)}
+			request.Response.HijackWriter(writer)
+			body := io.NopCloser(strings.NewReader(opening + scenario.tail))
+			defer body.Close()
+			err := (&Server{}).forwardGatewayStream(t.Context(), request, &usageRecord{RequestID: "stream-finish", StartedAt: time.Now()},
+				&gatewayResponsePlan{ingress: compiled, operation: operation}, candidate, &http.Response{Body: body})
+			flushTestResponse(request)
+			if !slices.Equal(writer.writesAtFlush, scenario.wantWritesAtFlush) || writer.writes != len(scenario.wantWritesAtFlush) {
+				t.Fatalf("writes=%d, writes at each flush=%v, want %v", writer.writes, writer.writesAtFlush, scenario.wantWritesAtFlush)
+			}
+			wire := recorder.Body.String()
+			trailer := recorder.Result().Trailer.Get(gatewayStreamErrorTrailer)
+			if scenario.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), scenario.wantError) || trailer != "protocol_stream_error" || strings.Count(wire, `"type":"operation.failed"`) != 1 || strings.Contains(wire, "response.finished") || strings.Contains(wire, done) {
+					t.Fatalf("late failure changed: err=%v trailer=%q body=%q", err, trailer, wire)
+				}
+				if !responseCommitted(request) || canRetryGeneration(err) {
+					t.Fatalf("late failure must remain committed and ineligible for generation retry: %v", err)
+				}
+				if strings.HasPrefix(scenario.tail, providerFailure) && (!strings.Contains(wire, "provider stopped") || !strings.Contains(err.Error(), "provider stopped")) {
+					t.Fatalf("invalid tail replaced the provider failure: err=%v body=%q", err, wire)
+				}
+			} else {
+				want := opening + terminal
+				if scenario.hasDone {
+					want += done
+				}
+				if err != nil || trailer != "" || wire != want {
+					t.Fatalf("success framing changed: err=%v trailer=%q body=%q, want %q", err, trailer, wire, want)
+				}
+			}
+			t.Logf("writes at each flush=%v, trailer=%q, body=%q", writer.writesAtFlush, trailer, wire)
+		})
 	}
 }
 
 type deliveryCommitWriter struct {
 	network.ExtWriter
-	writeError error
-	flushError error
-	afterFlush func()
-	flushes    int
-	writes     int
-	failAt     int
+	writeError    error
+	flushError    error
+	afterFlush    func()
+	flushes       int
+	writes        int
+	failAt        int
+	writesAtFlush []int
 }
 
 func (writer *deliveryCommitWriter) Write(body []byte) (int, error) {
@@ -206,6 +291,7 @@ func (writer *deliveryCommitWriter) WriteString(body string) (int, error) {
 
 func (writer *deliveryCommitWriter) Flush() error {
 	writer.flushes++
+	writer.writesAtFlush = append(writer.writesAtFlush, writer.writes)
 	if writer.flushError != nil {
 		return writer.flushError
 	}
@@ -345,6 +431,11 @@ func TestGatewayCarrierBatchDelivery(t *testing.T) {
 	}
 	document.Mapping.Continuation = &declaration
 	compiled := compileSourceStreamPackage(t, document)
+	document.Spec.Documents["client-event"].Stream.Events["carrier.tail"] = protocol.ProtocolStreamEventSpec{{Action: "observe"}}
+	rejectTail := compileSourceStreamPackage(t, document)
+	document.Spec.Documents["client-event"].Stream.Events["carrier.tail"] = protocol.ProtocolStreamEventSpec{{Action: "observe", AfterTerminal: true}}
+	declaration.EncodeEvent.Emitted = protocol.Expression{Op: "literal", Value: mustProtocolValue(t, `[]`)}
+	unconfirmedTail := compileSourceStreamPackage(t, document)
 	codec, err := protocol.NewContinuationCodec([]byte("local carrier batch fixture"))
 	if err != nil {
 		t.Fatal(err)
@@ -354,22 +445,29 @@ func TestGatewayCarrierBatchDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ending := range []string{"complete", "second-frame-write-failure", "flush-failure", "cancel-after-flush"} {
+	for _, ending := range []string{"complete", "first-frame-write-failure", "second-frame-write-failure", "second-frame-validation-failure", "unconfirmed-carriers", "flush-failure", "cancel-after-flush"} {
 		t.Run(ending, func(t *testing.T) {
+			selected := compiled
+			if ending == "second-frame-validation-failure" {
+				selected = rejectTail
+			} else if ending == "unconfirmed-carriers" {
+				selected = unconfirmedTail
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			c := newTestContext(httptest.NewRecorder())
 			setTestRequest(c, httptest.NewRequest(http.MethodPost, "/generate", nil))
 			defer flushTestResponse(c)
 			writer := &deliveryCommitWriter{ExtWriter: startStream(c)}
-			binding, err := compiled.BindContinuation(protocol.EncodeEvent, compiled.Identity(), protocol.Scope{}, true)
+			binding, err := selected.BindContinuation(protocol.EncodeEvent, selected.Identity(), protocol.Scope{}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer binding.Release()
 			if err := binding.Append(sealed); err != nil {
 				t.Fatal(err)
 			}
-			validation, err := compiled.NewWireStreamValidation(protocol.Scope{})
+			validation, err := selected.NewWireStreamValidation(protocol.Scope{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -381,36 +479,100 @@ func TestGatewayCarrierBatchDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			stream := &gatewayStream{ctx: ctx, context: c, writer: writer, record: &usageRecord{FirstByteMs: 1},
-				plan:      &gatewayResponsePlan{ingress: compiled, operation: protocol.Operation{Transport: protocol.NDJSON}},
+				plan:      &gatewayResponsePlan{ingress: selected, operation: protocol.Operation{Transport: protocol.NDJSON}},
 				candidate: gatewayCandidate{conversion: conversion, continuation: &gatewayContinuation{binding: binding}},
-				limits:    compiled.ResourceLimits(), options: options, finalValidation: validation}
+				limits:    selected.ResourceLimits(), options: options, finalValidation: validation}
 			if err := stream.emit(mustProtocolValue(t, `{"type":"response.started","responseId":"r","sequence":0}`)); err != nil {
 				t.Fatal(err)
 			}
 			failure := errors.New("synthetic carrier batch failure")
+			wantWrites := 3
+			wantWritesAtFlush := []int{1, 3}
+			flushCallbacks := 0
 			switch ending {
+			case "first-frame-write-failure":
+				writer.writeError, writer.failAt = failure, writer.writes+1
+				wantWrites, wantWritesAtFlush = 2, []int{1}
 			case "second-frame-write-failure":
 				writer.writeError, writer.failAt = failure, writer.writes+2
+				wantWritesAtFlush = []int{1}
+			case "second-frame-validation-failure", "unconfirmed-carriers":
+				wantWrites, wantWritesAtFlush = 1, []int{1}
 			case "flush-failure":
 				writer.flushError = failure
-			case "cancel-after-flush":
-				writer.afterFlush = cancel
+			}
+			writer.afterFlush = func() {
+				flushCallbacks++
+				if !binding.HasPending() || ctx.Err() != nil {
+					t.Fatalf("flush callback must precede carrier commit and cancellation: pending=%t, context=%v", binding.HasPending(), ctx.Err())
+				}
+				if ending == "cancel-after-flush" {
+					cancel()
+				}
 			}
 			terminal := mustProtocolValue(t, `{"type":"response.finished","responseId":"r","sequence":1,"marker":"before"}`)
 			err = stream.emit(terminal)
+			if writer.writes != wantWrites || !slices.Equal(writer.writesAtFlush, wantWritesAtFlush) {
+				t.Fatalf("carrier batch write/flush ordering changed: writes=%d, writes at each flush=%v; want %d and %v", writer.writes, writer.writesAtFlush, wantWrites, wantWritesAtFlush)
+			}
 			if ending == "complete" || ending == "cancel-after-flush" {
 				if err != nil || binding.HasPending() || binding.Finish() != nil || validation.Finish() != nil || writer.writes != 3 || writer.flushes != 2 {
 					t.Fatal("carrier batch did not commit exactly once", err, writer.writes, writer.flushes)
 				}
+				if flushCallbacks != 1 || (ctx.Err() == context.Canceled) != (ending == "cancel-after-flush") || validation.CommitDelivery() == nil {
+					t.Fatalf("carrier commit left an unexpected callback, cancellation or pending delivery: callbacks=%d context=%v", flushCallbacks, ctx.Err())
+				}
+				t.Logf("writes=%d, writes at each flush=%v, successful batch flush callbacks=%d, canceled=%t, no pending commit", writer.writes, writer.writesAtFlush, flushCallbacks, ctx.Err() == context.Canceled)
 				return
 			}
-			if !errors.Is(err, failure) || !binding.HasPending() || binding.CommitDelivery() == nil || validation.CommitDelivery() == nil {
+			if ending == "second-frame-validation-failure" || ending == "unconfirmed-carriers" {
+				if err == nil || stream.deliveryFailure != err || flushCallbacks != 0 || !binding.HasPending() || binding.CommitDelivery() == nil || validation.CommitDelivery() == nil {
+					t.Fatalf("invalid carrier tail did not revoke the entire unsent batch: %v", err)
+				}
+				if ending == "unconfirmed-carriers" && !strings.Contains(err.Error(), "did not confirm every planned token") {
+					t.Fatalf("unconfirmed carrier lost its delivery diagnostic: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, failure) || flushCallbacks != 0 || !binding.HasPending() || binding.CommitDelivery() == nil || validation.CommitDelivery() == nil {
 				t.Fatal("partial batch acquired successful delivery", err)
 			}
 			writes, flushes := writer.writes, writer.flushes
 			if err := stream.emit(terminal); !errors.Is(err, failure) || writer.writes != writes || writer.flushes != flushes {
 				t.Fatal("failed carrier batch was retried", err)
 			}
+			t.Logf("writes=%d, writes at each flush attempt=%v, both commits rejected, same-frame re-emit performed no I/O", writer.writes, writer.writesAtFlush)
 		})
 	}
+}
+
+func legacyStreamFusionFixture(t *testing.T, source, target *protocol.Compiled, input []protocol.Value) []protocol.Value {
+	t.Helper()
+	conversion, err := protocol.ResolveConversion(protocol.DefaultConversionPolicy(target, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := protocol.EvaluationContext{State: protocol.NewEvaluationState()}
+	defer options.State.Release()
+	route := protocol.ConversionContext{Source: source.Identity(), Target: target.Identity(), Transport: protocol.SSE, ResponseWire: true}
+	var result []protocol.Value
+	for _, wire := range input {
+		frame, err := source.DecodeFrame(t.Context(), wire, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events := make([]protocol.Event, len(frame.Events))
+		for index, event := range frame.Events {
+			events[index], err = conversion.Event(t.Context(), event, route, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		frames, err := target.EncodeConvertedFrame(t.Context(), frame, events, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result = append(result, frames...)
+	}
+	return result
 }

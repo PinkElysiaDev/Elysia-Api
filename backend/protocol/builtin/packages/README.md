@@ -13,7 +13,7 @@ Spec 描述外部文档、端点和生命周期。Mapping 描述与大自在天�
 
 新预置采用供应商 origin 基地址及包含版本的完整路径，例如 `https://api.openai.com` 加 `/v1/responses`。已有包含 `/v1` 的基地址不自动迁移，具体约定见[端点与基地址](../../../../docs/protocol-three-part-contract.md#预置端点与基地址)。
 
-`Compiler.CompileSources` 将两份源编译为 schemaVersion 4 的完整包；DSLVersion 为 2，核心版本为 2。整包编译、修订、验证及激活不可分割，请求复用已编译快照。Spec 和 Mapping 的命名表达式各自独立。
+`Compiler.CompileSources` 将两份源编译为 schemaVersion 5 的完整包；DSLVersion 为 3，核心版本为 2。遍历、捕获和所有者拒绝使用 [DSL 3 区域](../../../../docs/protocol-dsl3.md)。整包编译、修订、验证及激活不可分割，请求复用已编译快照。Spec 和 Mapping 的命名表达式各自独立。
 
 运行时预置已使用本目录的 Spec/Mapping 包，旧 Module/Codec 执行入口已经退役。**第一阶段切换验收尚未通过。** 文件存在或组件测试通过不代表全部调用、中心拓扑、资源及性能门槛已经通过。当前进度见[切换记录](../../../../docs/protocol-three-part-cutover-2026-11-14.md)，验收依据见[三部分契约](../../../../docs/protocol-three-part-contract.md)。
 

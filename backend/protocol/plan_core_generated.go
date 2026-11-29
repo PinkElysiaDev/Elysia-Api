@@ -50,9 +50,10 @@ func writeCoreRequest(output JSONOutput, value *Request, reader *valueReader) er
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreRequestField(field, value, reader); err != nil {
-				return err
+				return &coreFieldWriteError{field: field, cause: err}
 			}
 		}
 		return nil
@@ -70,7 +71,7 @@ func writeCoreRequest(output JSONOutput, value *Request, reader *valueReader) er
 			break
 		}
 		if err := writeCoreRequestField(field, value, reader); err != nil {
-			return err
+			return &coreFieldWriteError{field: field, cause: err}
 		}
 	}
 	return nil
@@ -325,9 +326,10 @@ func writeCoreResponse(output JSONOutput, value *Response, reader *valueReader) 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreResponseField(field, value, reader); err != nil {
-				return err
+				return &coreFieldWriteError{field: field, cause: err}
 			}
 		}
 		return nil
@@ -345,7 +347,7 @@ func writeCoreResponse(output JSONOutput, value *Response, reader *valueReader) 
 			break
 		}
 		if err := writeCoreResponseField(field, value, reader); err != nil {
-			return err
+			return &coreFieldWriteError{field: field, cause: err}
 		}
 	}
 	return nil
@@ -563,9 +565,10 @@ func writeCoreEvent(output JSONOutput, value *Event, reader *valueReader) error 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreEventField(field, value, reader); err != nil {
-				return err
+				return &coreFieldWriteError{field: field, cause: err}
 			}
 		}
 		return nil
@@ -583,7 +586,7 @@ func writeCoreEvent(output JSONOutput, value *Event, reader *valueReader) error 
 			break
 		}
 		if err := writeCoreEventField(field, value, reader); err != nil {
-			return err
+			return &coreFieldWriteError{field: field, cause: err}
 		}
 	}
 	return nil
@@ -996,22 +999,7 @@ func (reader coreReadContext) readEventPointer(value *Event, pointer []string) (
 	return reader.readEvent(*value, pointer)
 }
 func writeCoreEventSlice(output JSONOutput, value *[]Event, reader *valueReader) error {
-	if coreOutputIsNull(output) {
-		*value = nil
-		return nil
-	}
-	reader = coreOutputReader(output, reader)
-	items, err := coreArrayItems(output)
-	if err != nil {
-		return err
-	}
-	*value = make([]Event, len(items))
-	for index, item := range items {
-		if err := writeCoreEvent(item, &(*value)[index], reader); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeCoreArray(output, value, reader, writeCoreEvent)
 }
 func (reader coreReadContext) readEventSlice(value []Event, pointer []string) (JSONOutput, error) {
 	if value == nil {
@@ -1050,7 +1038,8 @@ func writeCoreIdentity(output JSONOutput, value *Identity, reader *valueReader) 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreIdentityField(field, value, reader); err != nil {
 				return err
 			}
@@ -1138,25 +1127,10 @@ func writeCoreValue(output JSONOutput, value *Value, reader *valueReader) error 
 	return assignCoreValue(output, value, reader)
 }
 func (reader coreReadContext) readValue(value Value, pointer []string) (JSONOutput, error) {
-	return readCoreLeaf(value, pointer, reader.cache)
+	return reader.readLeaf(value, pointer)
 }
 func writeCoreNodeSlice(output JSONOutput, value *[]Node, reader *valueReader) error {
-	if coreOutputIsNull(output) {
-		*value = nil
-		return nil
-	}
-	reader = coreOutputReader(output, reader)
-	items, err := coreArrayItems(output)
-	if err != nil {
-		return err
-	}
-	*value = make([]Node, len(items))
-	for index, item := range items {
-		if err := writeCoreNode(item, &(*value)[index], reader); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeCoreArray(output, value, reader, writeCoreNode)
 }
 func (reader coreReadContext) readNodeSlice(value []Node, pointer []string) (JSONOutput, error) {
 	if value == nil {
@@ -1180,22 +1154,7 @@ func (reader coreReadContext) readNodeSlice(value []Node, pointer []string) (JSO
 	return finishCoreOutput(&jsonOutputNode{items: items}), nil
 }
 func writeCoreToolSlice(output JSONOutput, value *[]Tool, reader *valueReader) error {
-	if coreOutputIsNull(output) {
-		*value = nil
-		return nil
-	}
-	reader = coreOutputReader(output, reader)
-	items, err := coreArrayItems(output)
-	if err != nil {
-		return err
-	}
-	*value = make([]Tool, len(items))
-	for index, item := range items {
-		if err := writeCoreTool(item, &(*value)[index], reader); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeCoreArray(output, value, reader, writeCoreTool)
 }
 func (reader coreReadContext) readToolSlice(value []Tool, pointer []string) (JSONOutput, error) {
 	if value == nil {
@@ -1230,9 +1189,10 @@ func writeCoreObject(output JSONOutput, value *Object, reader *valueReader) erro
 			return err
 		}
 		if *value == nil {
-			*value = make(Object, len(output.node.fields))
+			*value = make(Object, output.node.fieldCount())
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			key := ownCoreMapKey(field.key)
 			child := (*value)[key]
 			if err := writeCoreValue(field.value, &child, reader); err != nil {
@@ -1313,22 +1273,7 @@ func (reader coreReadContext) readReasoningIntentPointer(value *ReasoningIntent,
 	return reader.readReasoningIntent(*value, pointer)
 }
 func writeCoreCacheIntentSlice(output JSONOutput, value *[]CacheIntent, reader *valueReader) error {
-	if coreOutputIsNull(output) {
-		*value = nil
-		return nil
-	}
-	reader = coreOutputReader(output, reader)
-	items, err := coreArrayItems(output)
-	if err != nil {
-		return err
-	}
-	*value = make([]CacheIntent, len(items))
-	for index, item := range items {
-		if err := writeCoreCacheIntent(item, &(*value)[index], reader); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeCoreArray(output, value, reader, writeCoreCacheIntent)
 }
 func (reader coreReadContext) readCacheIntentSlice(value []CacheIntent, pointer []string) (JSONOutput, error) {
 	if value == nil {
@@ -1352,22 +1297,7 @@ func (reader coreReadContext) readCacheIntentSlice(value []CacheIntent, pointer 
 	return finishCoreOutput(&jsonOutputNode{items: items}), nil
 }
 func writeCoreResourceSlice(output JSONOutput, value *[]Resource, reader *valueReader) error {
-	if coreOutputIsNull(output) {
-		*value = nil
-		return nil
-	}
-	reader = coreOutputReader(output, reader)
-	items, err := coreArrayItems(output)
-	if err != nil {
-		return err
-	}
-	*value = make([]Resource, len(items))
-	for index, item := range items {
-		if err := writeCoreResource(item, &(*value)[index], reader); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeCoreArray(output, value, reader, writeCoreResource)
 }
 func (reader coreReadContext) readResourceSlice(value []Resource, pointer []string) (JSONOutput, error) {
 	if value == nil {
@@ -1423,22 +1353,7 @@ func (reader coreReadContext) readClientOutputPointer(value *ClientOutput, point
 	return reader.readClientOutput(*value, pointer)
 }
 func writeCoreResponseMetadataSlice(output JSONOutput, value *[]ResponseMetadata, reader *valueReader) error {
-	if coreOutputIsNull(output) {
-		*value = nil
-		return nil
-	}
-	reader = coreOutputReader(output, reader)
-	items, err := coreArrayItems(output)
-	if err != nil {
-		return err
-	}
-	*value = make([]ResponseMetadata, len(items))
-	for index, item := range items {
-		if err := writeCoreResponseMetadata(item, &(*value)[index], reader); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeCoreArray(output, value, reader, writeCoreResponseMetadata)
 }
 func (reader coreReadContext) readResponseMetadataSlice(value []ResponseMetadata, pointer []string) (JSONOutput, error) {
 	if value == nil {
@@ -1554,22 +1469,7 @@ func (reader coreReadContext) readMediaPointer(value *Media, pointer []string) (
 	return reader.readMedia(*value, pointer)
 }
 func writeCoreStringSlice(output JSONOutput, value *[]string, reader *valueReader) error {
-	if coreOutputIsNull(output) {
-		*value = nil
-		return nil
-	}
-	reader = coreOutputReader(output, reader)
-	items, err := coreArrayItems(output)
-	if err != nil {
-		return err
-	}
-	*value = make([]string, len(items))
-	for index, item := range items {
-		if err := writeCoreString(item, &(*value)[index], reader); err != nil {
-			return err
-		}
-	}
-	return nil
+	return writeCoreArray(output, value, reader, writeCoreString)
 }
 func (reader coreReadContext) readStringSlice(value []string, pointer []string) (JSONOutput, error) {
 	if value == nil {
@@ -1602,7 +1502,8 @@ func writeCoreNode(output JSONOutput, value *Node, reader *valueReader) error {
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreNodeField(field, value, reader); err != nil {
 				return err
 			}
@@ -1945,7 +1846,8 @@ func writeCoreTool(output JSONOutput, value *Tool, reader *valueReader) error {
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreToolField(field, value, reader); err != nil {
 				return err
 			}
@@ -2135,7 +2037,8 @@ func writeCoreReasoningIntent(output JSONOutput, value *ReasoningIntent, reader 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreReasoningIntentField(field, value, reader); err != nil {
 				return err
 			}
@@ -2313,7 +2216,8 @@ func writeCoreCacheIntent(output JSONOutput, value *CacheIntent, reader *valueRe
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreCacheIntentField(field, value, reader); err != nil {
 				return err
 			}
@@ -2444,7 +2348,8 @@ func writeCoreResource(output JSONOutput, value *Resource, reader *valueReader) 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreResourceField(field, value, reader); err != nil {
 				return err
 			}
@@ -2534,7 +2439,8 @@ func writeCoreNative(output JSONOutput, value *Native, reader *valueReader) erro
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreNativeField(field, value, reader); err != nil {
 				return err
 			}
@@ -2631,7 +2537,8 @@ func writeCoreClientOutput(output JSONOutput, value *ClientOutput, reader *value
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreClientOutputField(field, value, reader); err != nil {
 				return err
 			}
@@ -2778,7 +2685,8 @@ func writeCoreResponseMetadata(output JSONOutput, value *ResponseMetadata, reade
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreResponseMetadataField(field, value, reader); err != nil {
 				return err
 			}
@@ -2945,7 +2853,8 @@ func writeCoreUsage(output JSONOutput, value *Usage, reader *valueReader) error 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreUsageField(field, value, reader); err != nil {
 				return err
 			}
@@ -2973,13 +2882,13 @@ func writeCoreUsage(output JSONOutput, value *Usage, reader *valueReader) error 
 func writeCoreUsageField(field jsonOutputField, value *Usage, reader *valueReader) error {
 	switch field.key {
 	case "executionSpeed":
-		return writeCoreValue(field.value, &value.ExecutionSpeed, reader)
+		return assignCoreUsageValue(field.value, &value.ExecutionSpeed, reader)
 	case "executions":
-		return writeCoreValue(field.value, &value.Executions, reader)
+		return assignCoreUsageValue(field.value, &value.Executions, reader)
 	case "attribution":
-		return writeCoreValue(field.value, &value.Attribution, reader)
+		return assignCoreUsageValue(field.value, &value.Attribution, reader)
 	case "cacheBilling":
-		return writeCoreValue(field.value, &value.CacheBilling, reader)
+		return assignCoreUsageValue(field.value, &value.CacheBilling, reader)
 	case "input":
 		return writeCoreCounterPointer(field.value, &value.Input, reader)
 	case "output":
@@ -3177,7 +3086,8 @@ func writeCoreControlState(output JSONOutput, value *ControlState, reader *value
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreControlStateField(field, value, reader); err != nil {
 				return err
 			}
@@ -3280,7 +3190,8 @@ func writeCoreMedia(output JSONOutput, value *Media, reader *valueReader) error 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreMediaField(field, value, reader); err != nil {
 				return err
 			}
@@ -3466,7 +3377,8 @@ func writeCoreScope(output JSONOutput, value *Scope, reader *valueReader) error 
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreScopeField(field, value, reader); err != nil {
 				return err
 			}
@@ -3598,7 +3510,8 @@ func writeCoreProvenance(output JSONOutput, value *Provenance, reader *valueRead
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreProvenanceField(field, value, reader); err != nil {
 				return err
 			}
@@ -3779,9 +3692,10 @@ func writeCoreCounterMap(output JSONOutput, value *map[string]Counter, reader *v
 			return err
 		}
 		if *value == nil {
-			*value = make(map[string]Counter, len(output.node.fields))
+			*value = make(map[string]Counter, output.node.fieldCount())
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			key := ownCoreMapKey(field.key)
 			child := (*value)[key]
 			if err := writeCoreCounter(field.value, &child, reader); err != nil {
@@ -3852,7 +3766,8 @@ func writeCoreToolInput(output JSONOutput, value *ToolInput, reader *valueReader
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreToolInputField(field, value, reader); err != nil {
 				return err
 			}
@@ -3943,7 +3858,8 @@ func writeCoreNativeRequestContext(output JSONOutput, value *NativeRequestContex
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreNativeRequestContextField(field, value, reader); err != nil {
 				return err
 			}
@@ -4053,7 +3969,8 @@ func writeCoreResponsesStorageIntent(output JSONOutput, value *ResponsesStorageI
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreResponsesStorageIntentField(field, value, reader); err != nil {
 				return err
 			}
@@ -4198,7 +4115,8 @@ func writeCoreCounter(output JSONOutput, value *Counter, reader *valueReader) er
 			_, err := newCoreObjectIterator(output)
 			return err
 		}
-		for _, field := range output.node.fields {
+		for index := range output.node.fieldCount() {
+			field := output.node.fieldAt(index)
 			if err := writeCoreCounterField(field, value, reader); err != nil {
 				return err
 			}
@@ -4308,7 +4226,9 @@ func coreRequestFieldIndex(key string) uint8 {
 	return 0
 }
 func readCoreRequestField(value *Request, field uint8, pointer []string, cache *semanticCache) (JSONOutput, error) {
-	reader := coreReadContext{cache: cache}
+	return (coreReadContext{cache: cache}).readRequestField(value, field, pointer)
+}
+func (reader coreReadContext) readRequestField(value *Request, field uint8, pointer []string) (JSONOutput, error) {
 	switch field {
 	case 1:
 		return reader.readInt(value.SchemaVersion, pointer)

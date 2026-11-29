@@ -173,6 +173,7 @@ Use RFC3339 timestamps and the range `[from, to)`. Use canonical `keyName`, `gro
 | GET | `/api/admin/protocols/schema` | Current definition, semantic, capability, mapping and diagnostic catalogs |
 | GET / PUT | `/api/admin/protocols/:id/draft` | Read / save a complete draft; PUT checks its previous hash with `If-Match` |
 | POST | `/api/admin/protocols/validate`, `/api/admin/protocols/preview` | Compile and preview requests/responses/events/workflows |
+| POST | `/api/admin/protocols/migrate` | Dry-run a complete package; returns `valid` and `issues`, plus `definition` and `migration` on success |
 | POST | `/api/admin/protocols/:id/verify` | Verify the exact draft; store immutable revision and offline evidence |
 | GET | `/api/admin/protocols/:id/revisions`, `/api/admin/protocols/:id/diff` | List / compare revisions |
 | POST | `/api/admin/protocols/:id/activate`, `/api/admin/protocols/:id/rollback` | Change active revision under current-engine verification gates |
@@ -180,6 +181,8 @@ Use RFC3339 timestamps and the range `[from, to)`. Use canonical `keyName`, `gro
 | POST | `/api/admin/protocols/combinations` | Verify ingress/upstream capability composition |
 | GET / PUT | `/api/admin/protocols/bindings` | Read / save source/group protocol constraints |
 | POST | `/api/admin/protocols/reload` | Atomically replace the registry after compilation succeeds |
+
+Saving a schema 4 / DSL 2 draft runs [migration](protocol-dsl3.en.md) first. Success atomically saves the new draft and archives the original; `draft.migration` carries the SHA-256 receipt. Failure returns a source path and writes neither. `rollback` can migrate and reverify a retained legacy revision; `activate` only accepts a current revision.
 
 The old `/custom-protocols` execution endpoints are removed. Saving does not activate. Offline reports must match the definition hash and current compiler; real-target evidence is separate. See the [definition reference](protocol-definition-reference.en.md), [handlers](../backend/server/protocol_revision_admin.go) and [frontend v2 contract](../packages/webui/src/lib/protocol-v2.ts) for complete paths, payloads and concurrency requirements.
 

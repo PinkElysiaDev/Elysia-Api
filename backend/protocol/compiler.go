@@ -3,15 +3,22 @@ package protocol
 import (
 	"context"
 	"crypto/sha256"
+	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"weak"
 )
+
+// --- compiler.go ---
 
 var definitionIdentifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
@@ -27,23 +34,44 @@ type EvaluationContext struct {
 	State               *EvaluationState
 	// Diagnostics collects non-blocking conversion issues for this request.
 	// It is gateway-owned; mappings can report through it but cannot read it.
-	Diagnostics        *DiagnosticSink
-	identity           Identity
-	compoundFrame      bool
-	transportControl   *bool
-	wireLimits         Limits
-	valueReader        *valueReader
-	inputView          *inputView
-	continuationInput  *continuationInput
-	continuation       *ContinuationBinding
-	requestReplay      *requestReplay
-	outputStream       *WireStreamValidation
-	operation          *operationMetadata
-	emissionOffset     int
-	packageTransaction *packageStreamTransaction
+	Diagnostics          *DiagnosticSink
+	identity             Identity
+	compoundFrame        bool
+	transportControl     *bool
+	wireLimits           Limits
+	valueReader          *valueReader
+	inputView            *inputView
+	streamInput          *inputView
+	continuationInput    *continuationInput
+	continuation         *ContinuationBinding
+	requestReplay        *requestReplay
+	responseReplay       *responseReplayBinding
+	responseCurrent      *Response
+	wireValidation       *wireValidationScope
+	outputStream         *WireStreamValidation
+	operation            *operationMetadata
+	emissionOffset       int
+	packageTransaction   *packageStreamTransaction
+	matchingWireOutput   Value
+	nativeRegions        *nativeRegionReplay
+	disableNativeRegions bool
+	previewStreamState   bool
+	reuseNativeDocument  bool
+	skipNativeFrame      bool
+
+	useDocumentInstructions bool
+	readOnlyScopeResolver   bool
 	// ResolveRequestScope is supplied by the gateway after model/authorization
 	// lookup. Definitions cannot execute it or replace its returned binding.
 	ResolveRequestScope func(*Request) (Scope, error)
+}
+
+// WithReadOnlyScopeResolver informs DecodeRequestValue that ResolveRequestScope
+// only inspects the request and never mutates it, allowing the finished decoded
+// snapshot to serve directly as the request workspace without an upfront clone.
+func (options EvaluationContext) WithReadOnlyScopeResolver() EvaluationContext {
+	options.readOnlyScopeResolver = true
+	return options
 }
 
 // Identity returns the immutable definition identity stamped by execution.
@@ -64,11 +92,6 @@ func (options EvaluationContext) ConsumeTransportControl() {
 	if options.transportControl != nil {
 		*options.transportControl = true
 	}
-}
-
-func (options EvaluationContext) forDefinition(compiled *Compiled) EvaluationContext {
-	options.identity = compiled.identity
-	return options
 }
 
 // Compiler owns the declarative language and feature catalog. Compiled
@@ -93,7 +116,7 @@ var defaultFeatures = map[string]bool{
 	ReasoningControlsFeature:      true,
 	"conversion.policies.v1":      true,
 	"conversion.continuation.v1":  true,
-	"mapping.v2":                  true,
+	"mapping.v3":                  true,
 	"transport.http_json":         true,
 	"transport.sse":               true,
 	"transport.ndjson":            true,
@@ -119,16 +142,28 @@ func NewCompiler(limits Limits, features []string) (*Compiler, error) {
 
 type compiledMapping struct {
 	preservesDynamicNative bool
-	nativeWhen             *compiledOutputPlan
-	finalCheck             *compiledOutputPlan
+	hasNativeTarget        bool
+	hasNativeCapture       bool
+	hasSourceCapture       bool
+	readsOutputStream      bool
+	canReuseRequestOutput  bool
+	canReuseRequestDecode  bool
+	requestRuntimeReads    runtimeReadMask
+	canReuseResponseReplay bool
+	readsResponseIntent    bool
+	nativeWhen             runtimeExpression
+	finalCheck             runtimeExpression
 	deliveryRanges         []compiledDeliveryRange
 	semanticRanges         []compiledDeliveryRange
-	streamObserver         *compiledOutputPlan
-	failureObservation     *compiledOutputPlan
+	streamObserver         runtimeExpression
+	failureObservation     runtimeExpression
 	capabilities           CapabilitySet
 	outputPlan             *compiledOutputPlan
+	executable             *documentExecutable
+	wireEmission           *compiledWireEmission
+	nativeRegions          []nativeRegion
 	streamState            *compiledPackageState
-	streamFinalizer        *compiledOutputPlan
+	streamFinalizer        runtimeExpression
 	hasCoreInputPlan       bool
 	hasCoreOutputPlan      bool
 	input, output          *runtimeValueSchema
@@ -144,9 +179,9 @@ type Compiled struct {
 	// The executable graph is immutable. This separately synchronized memo
 	// stores only reproducible offline evidence, never request/runtime state.
 	verification       *verificationMemo
-	compileExpressions []*compiledExpression
+	nativeCodec        *NativeProtocolCodec
 	identity           Identity
-	definition         Value
+	definition         *packageArchive
 	hash               string
 	executionHash      string
 	samplesHash        string
@@ -157,12 +192,12 @@ type Compiled struct {
 	mappings           map[Direction]compiledMapping
 	wireContracts      map[Direction]compiledWireContract
 	operations         map[string]Operation
-	operationSchemas   map[string]*runtimeValueSchema
+	operationSchemas   map[string]*wireSchemaPlan
 	modelPageValidator *runtimeValueSchema
-	taskMappings       map[string]map[string]compiledMapping
-	modelMappings      map[string]compiledMapping
-	modelEncoders      map[string]compiledMapping
-	agentMapping       *compiledMapping
+	taskMappings       map[string]map[string]compiledOperationProgram
+	modelMappings      map[string]compiledOperationProgram
+	modelEncoders      map[string]compiledOperationProgram
+	agentMapping       *compiledOperationProgram
 	agentClientOutput  []compiledAgentOutputField
 	agentEfforts       []string
 	agentToolResults   InputKind
@@ -408,13 +443,13 @@ func (compiled *Compiled) mappingError(direction Direction, err error) error {
 		issue(Identity, Direction) ConversionIssue
 	}
 	if errors.As(err, &classified) {
-		return &ConversionError{cause: err, Issues: []ConversionIssue{classified.issue(compiled.identity, direction)}}
+		return &ConversionError{Cause: err, Issues: []ConversionIssue{classified.issue(compiled.identity, direction)}}
 	}
 	code := InvalidInput
 	if direction == DecodeResponse || direction == DecodeEvent {
 		code = UpstreamContractViolation
 	}
-	return &ConversionError{cause: err, Issues: []ConversionIssue{{Code: code, Severity: SeverityError, Protocol: compiled.identity, Direction: direction, Stage: "evaluate", Path: mappingErrorPath("/directions/"+string(direction), err), Reason: err.Error(), Suggestion: "Correct the input or declared mapping and verify the revision again."}}}
+	return &ConversionError{Cause: err, Issues: []ConversionIssue{{Code: code, Severity: SeverityError, Protocol: compiled.identity, Direction: direction, Stage: "evaluate", Path: mappingErrorPath("/directions/"+string(direction), err), Reason: err.Error(), Suggestion: "Correct the input or declared mapping and verify the revision again."}}}
 }
 
 // executeMapping retains causes for runtime consumers; Execute exposes diagnostics
@@ -461,28 +496,34 @@ func (compiled *Compiled) executeMapping(ctx context.Context, direction Directio
 	state.capture = compiled.newNativeCapture(direction, options)
 	state.native = compiled.newNativeEvaluation(ctx, direction, options)
 
-	planned, err := mapping.outputPlan.build(state)
+	var pending pendingWireEmission
+	if isPackageDecodeDirection(direction) {
+		pending.output, err = mapping.executable.executeRoot(0, state)
+	} else {
+		meter := valueTokenMeter{limits: outputLimits, domain: "mapping_output"}
+		pending, err = buildCheckedWireEmission(mapping, state, &meter, compiled.wireOutputSchema(direction), Value{})
+	}
 	if err != nil {
 		return fail(err)
 	}
 	if err := options.packageTransaction.resolveDispositions(); err != nil {
 		return fail(err)
 	}
-	output, err := planned.materialize(ctx)
+	output, err := pending.materializeBounded(ctx, Value{}, outputLimits)
 	if err != nil {
 		return fail(err)
 	}
 	if output.IsZero() {
 		return fail(fmt.Errorf("mapping omitted its entire output"))
 	}
-	if err := checkResourceValue(output, outputLimits, "mapping_output"); err != nil {
+	if err := pending.checkMappingOutput(output, outputLimits); err != nil {
 		return fail(err)
 	}
 	if err := mapping.output.validate(output, "/output", outputLimits); err != nil {
 		return fail(err)
 	}
 	if packageState != nil {
-		if err := compiled.finishPackageExecution(ctx, direction, output, outputLimits); err != nil {
+		if err := compiled.finishWrittenPackage(ctx, direction, output, outputLimits, pending.parts.wireProof(outputLimits)); err != nil {
 			return fail(err)
 		}
 	}
@@ -494,4 +535,364 @@ func (compiled *Compiled) executeMapping(ctx context.Context, direction Directio
 
 func definitionIssues(identity Identity, path string, err error) []ConversionIssue {
 	return []ConversionIssue{{Code: InvalidDefinition, Severity: SeverityError, Protocol: identity, Stage: "compile", Path: mappingErrorPath(path, err), Reason: err.Error(), Suggestion: "Correct the definition at this location before verification."}}
+}
+
+// --- compilation_cache.go ---
+
+type compilationKey struct {
+	version  string
+	limits   Limits
+	features [32]byte
+	source   [32]byte
+}
+
+type compilationFlight struct {
+	done     chan struct{}
+	compiled *Compiled
+	issues   []ConversionIssue
+}
+
+type compilationCache struct {
+	mu      sync.Mutex
+	entries map[compilationKey]weak.Pointer[Compiled]
+	flights map[compilationKey]*compilationFlight
+	// Only exact embedded package bytes can pin a graph, at most one per ID.
+	// The complete admission key must still match when reading a pinned graph.
+	presets map[string]presetCompilation
+}
+
+var processCompilations = compilationCache{
+	entries: make(map[compilationKey]weak.Pointer[Compiled]),
+	flights: make(map[compilationKey]*compilationFlight),
+	presets: make(map[string]presetCompilation),
+}
+
+func (compiler *Compiler) compilationKey(raw []byte) compilationKey {
+	return compiler.compilationKeyForDigest(sha256.Sum256(raw))
+}
+
+func (compiler *Compiler) compilationKeyForDigest(digest [32]byte) compilationKey {
+	return compilationKey{version: CompilerVersion, limits: compiler.limits, features: compiler.featureHash, source: digest}
+}
+
+func (cache *compilationCache) compile(key compilationKey, build func() (*Compiled, []ConversionIssue)) (*Compiled, []ConversionIssue) {
+	cache.mu.Lock()
+	for id, preset := range cache.presets {
+		if preset.key == key && isEmbeddedPreset(id, key, preset.compiled) {
+			cache.mu.Unlock()
+			return preset.compiled, nil
+		}
+	}
+	if compiled := cache.entries[key].Value(); compiled != nil {
+		cache.mu.Unlock()
+		return compiled, nil
+	}
+	if flight := cache.flights[key]; flight != nil {
+		cache.mu.Unlock()
+		<-flight.done
+		if flight.compiled == nil && len(flight.issues) == 0 {
+			return cache.compile(key, build)
+		}
+		return flight.compiled, append([]ConversionIssue(nil), flight.issues...)
+	}
+	flight := &compilationFlight{done: make(chan struct{})}
+	cache.flights[key] = flight
+	cache.mu.Unlock()
+	// A panic must not strand waiters or permanently poison the key. The leader
+	// still panics; followers retry instead of receiving a false success.
+	defer func() {
+		cache.mu.Lock()
+		delete(cache.flights, key)
+		close(flight.done)
+		cache.mu.Unlock()
+	}()
+	compiled, issues := build()
+	cache.mu.Lock()
+	flight.compiled, flight.issues = compiled, append([]ConversionIssue(nil), issues...)
+	if compiled != nil && len(issues) == 0 {
+		pointer := weak.Make(compiled)
+		cache.entries[key] = pointer
+		// Neither this argument nor the cleanup closure retains compiled. The
+		// identity check protects a replacement from a late old cleanup.
+		runtime.AddCleanup(compiled, func(entry compilationCleanup) {
+			entry.cache.mu.Lock()
+			defer entry.cache.mu.Unlock()
+			if entry.cache.entries[entry.key] == entry.pointer {
+				delete(entry.cache.entries, entry.key)
+			}
+		}, compilationCleanup{cache, key, pointer})
+	}
+	cache.mu.Unlock()
+	return compiled, issues
+}
+
+type compilationCleanup struct {
+	cache   *compilationCache
+	key     compilationKey
+	pointer weak.Pointer[Compiled]
+}
+
+type presetCompilation struct {
+	key      compilationKey
+	compiled *Compiled
+}
+
+// Embed here as well as in builtin so the cache can authenticate source bytes
+// without importing builtin (which depends on protocol) or trusting a caller.
+//
+//go:embed builtin/packages/*/spec.json builtin/packages/*/mapping.json
+var embeddedPresetSources embed.FS
+
+type embeddedPresetSource struct {
+	folder string
+	hash   [32]byte
+}
+
+var embeddedPresets = sync.OnceValue(func() map[string]embeddedPresetSource {
+	presets := make(map[string]embeddedPresetSource)
+	entries, _ := embeddedPresetSources.ReadDir("builtin/packages")
+	for _, entry := range entries {
+		folder := entry.Name()
+		spec, err := embeddedPresetSources.ReadFile("builtin/packages/" + folder + "/spec.json")
+		if err != nil {
+			continue
+		}
+		definition, err := ParseValue(spec)
+		if err != nil || !definition.IsObject() {
+			continue
+		}
+		identity, err := scanObjectMember(definition, "id")
+		var id string
+		if err != nil || identity.Decode(&id) != nil || !IsPresetProtocolID(id) {
+			continue
+		}
+		digest, err := embeddedPresetHash(folder, spec)
+		if err == nil {
+			presets[id] = embeddedPresetSource{folder: folder, hash: digest}
+		}
+	}
+	return presets
+})
+
+func embeddedPresetHash(folder string, spec []byte) ([32]byte, error) {
+	var digest [32]byte
+	mapping, err := embeddedPresetSources.Open("builtin/packages/" + folder + "/mapping.json")
+	if err != nil {
+		return digest, err
+	}
+	defer mapping.Close()
+	hash := sha256.New()
+	_, _ = fmt.Fprintf(hash, `{"schemaVersion":%d,"spec":`, ProtocolPackageSchemaVersion)
+	_, _ = hash.Write(spec)
+	_, _ = io.WriteString(hash, `,"mapping":`)
+	if _, err := io.Copy(hash, mapping); err != nil {
+		return digest, err
+	}
+	_, _ = io.WriteString(hash, "}")
+	hash.Sum(digest[:0])
+	return digest, nil
+}
+
+func embeddedPresetPackage(name string) (Value, error) {
+	spec, err := embeddedPresetSources.ReadFile("builtin/packages/" + name + "/spec.json")
+	if err != nil {
+		return Value{}, err
+	}
+	mapping, err := embeddedPresetSources.ReadFile("builtin/packages/" + name + "/mapping.json")
+	if err != nil {
+		return Value{}, err
+	}
+	// Identical to builtin.Packages and CompileSources; do not normalize JSON.
+	return ParseValue([]byte(fmt.Sprintf(`{"schemaVersion":%d,"spec":%s,"mapping":%s}`, ProtocolPackageSchemaVersion, spec, mapping)))
+}
+
+func isEmbeddedPreset(id string, key compilationKey, compiled *Compiled) bool {
+	expected, exists := embeddedPresets()[id]
+	return exists && compiled != nil && compiled.identity.DefinitionID == id && key.source == expected.hash
+}
+
+func (cache *compilationCache) admitPreset(id string, key compilationKey, compiled *Compiled) {
+	if !isEmbeddedPreset(id, key, compiled) {
+		return
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if cache.presets[id].compiled == nil {
+		cache.presets[id] = presetCompilation{key: key, compiled: compiled}
+	}
+}
+
+// --- compilation_session.go ---
+
+type CompilationSession struct {
+	mu          sync.Mutex
+	service     *Service
+	presets     map[string]sessionCompilation
+	unavailable map[string]unavailableCompilation
+	migrations  map[Value]sessionMigration
+	isClosed    bool
+}
+
+type unavailableCompilation struct {
+	hash string
+	err  error
+}
+
+type sessionMigration struct {
+	value   Value
+	receipt *PackageMigration
+	err     error
+}
+
+type sessionCompilation struct {
+	source   Value
+	compiled *Compiled
+}
+
+// NewCompilationSession pins this service's compiler until one publication.
+func (service *Service) NewCompilationSession() *CompilationSession {
+	return &CompilationSession{service: service, presets: make(map[string]sessionCompilation), unavailable: make(map[string]unavailableCompilation), migrations: make(map[Value]sessionMigration)}
+}
+
+func (session *CompilationSession) MigratePackage(value Value) (Value, *PackageMigration, error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.isClosed {
+		return Value{}, nil, fmt.Errorf("compilation session is closed")
+	}
+	if result, exists := session.migrations[value]; exists {
+		return result.value, result.receipt, result.err
+	}
+	target, receipt, err := session.service.compiler.MigratePackage(value)
+	if receipt != nil || err != nil {
+		session.migrations[value] = sessionMigration{value: target, receipt: receipt, err: err}
+	}
+	return target, receipt, err
+}
+
+func (session *CompilationSession) MigrateDraft(ctx context.Context, draft Draft) (Draft, error) {
+	value, receipt, err := session.MigratePackage(draft.Definition)
+	if err != nil {
+		return Draft{}, err
+	}
+	if receipt == nil {
+		return Draft{}, draftInputError("/schemaVersion", fmt.Errorf("stored draft is not an admitted DSL 2 migration source"))
+	}
+	canonical, err := makeProtocolDraft(draft.ProtocolID, draft.Definition)
+	if err != nil {
+		return Draft{}, err
+	}
+	if draft.Hash != canonical.Hash {
+		session.mu.Lock()
+		var repository LegacyRevisionRepository
+		if !session.isClosed {
+			repository, _ = session.service.repository.(LegacyRevisionRepository)
+		}
+		session.mu.Unlock()
+		if repository == nil {
+			return Draft{}, draftInputError("/schemaVersion", fmt.Errorf("stored draft does not match its content hash"))
+		}
+		versions, err := repository.LegacyProtocolCompilerVersions(ctx, draft.ProtocolID, draft.Hash)
+		if err != nil {
+			return Draft{}, err
+		}
+		legacy := Revision{ProtocolID: draft.ProtocolID, Hash: draft.Hash, Definition: draft.Definition}
+		if !session.LegacyRevisionMatches(legacy, versions) {
+			return Draft{}, draftInputError("/schemaVersion", fmt.Errorf("stored draft does not match its content hash"))
+		}
+	}
+	compiled, issues := session.Compile(value)
+	if err := IssuesError(issues); err != nil {
+		return Draft{}, err
+	}
+	if compiled.Identity().DefinitionID != draft.ProtocolID {
+		return Draft{}, draftInputError("/spec/id", fmt.Errorf("migrated identity does not match draft ID"))
+	}
+	migrated, err := makeProtocolDraft(draft.ProtocolID, value)
+	if err != nil {
+		return Draft{}, err
+	}
+	migrated.Migration, migrated.LegacyDefinition = receipt, draft.Definition
+	return migrated, nil
+}
+
+func (session *CompilationSession) LegacyRevisionMatches(revision Revision, versions []string) bool {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return !session.isClosed && session.service.compiler.LegacyRevisionMatches(revision, versions)
+}
+
+func (session *CompilationSession) RecordUnavailable(id, hash string, err error) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.isClosed {
+		return
+	}
+	if err == nil {
+		delete(session.unavailable, id)
+	} else {
+		session.unavailable[id] = unavailableCompilation{hash: hash, err: err}
+	}
+}
+
+// Compile validates exact source bytes through the process-wide weak cache.
+// Only admitted preset sources are strongly retained by the session.
+func (session *CompilationSession) Compile(value Value) (*Compiled, []ConversionIssue) {
+	return session.compile(value, "")
+}
+
+// CompilePreset retains the first successful source per ID for this session.
+// Process-lifetime pinning additionally requires the exact embedded source bytes;
+// neither form of graph reuse grants verification or activation authority.
+func (session *CompilationSession) CompilePreset(id string, value Value) (*Compiled, []ConversionIssue) {
+	return session.compile(value, id)
+}
+
+func (session *CompilationSession) compile(value Value, presetID string) (*Compiled, []ConversionIssue) {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.isClosed {
+		return nil, []ConversionIssue{{Code: InvalidInput, Severity: SeverityError, Path: "/compilation", Reason: "compilation session is closed"}}
+	}
+	compiler := session.service.compiler
+	compiled, issues := compiler.compilePackageValue(value)
+	if compiled == nil {
+		return nil, issues
+	}
+	_, hasAdmission := session.presets[presetID]
+	if !hasAdmission && IsPresetProtocolID(presetID) && compiled.Identity().DefinitionID == presetID {
+		session.presets[presetID] = sessionCompilation{source: value, compiled: compiled}
+	}
+	if presetID != "" {
+		processCompilations.admitPreset(presetID, compiler.compilationKeyForDigest(hashValueChunks(value.raw)), compiled)
+	}
+	return compiled, nil
+}
+
+// ReloadAvailable rereads activations, source bytes and current verification
+// evidence before atomic publication. The session ends even when loading fails.
+func (session *CompilationSession) ReloadAvailable(ctx context.Context, requiredIDs ...string) error {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if session.isClosed {
+		return fmt.Errorf("compilation session is closed")
+	}
+	defer session.close()
+	return session.service.reload(ctx, true, session.presets, session.unavailable, requiredIDs...)
+}
+
+// Close releases retained sources and graphs. Published graphs remain
+// owned by the registry snapshot; closing twice has no additional effect.
+func (session *CompilationSession) Close() {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	session.close()
+}
+
+func (session *CompilationSession) close() {
+	session.presets = nil
+	session.unavailable = nil
+	session.migrations = nil
+	session.service = nil
+	session.isClosed = true
 }

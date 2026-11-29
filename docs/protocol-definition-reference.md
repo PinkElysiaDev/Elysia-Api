@@ -1,8 +1,8 @@
-# 自定义协议包参考（v4）
+# 自定义协议包参考（v5）
 
 [English](protocol-definition-reference.en.md) · [使用指南](protocol-guide.md) · [实现参考](protocol-definition-v2.md)
 
-当前包格式为 `{ "schemaVersion":4,"spec":...,"mapping":... }`；Mapping 使用 DSL2 和大自在天 core2。作者 `version`、包修订哈希和编译器版本独立。旧格式不导入迁移，也不执行。实时事实来源为 `GET /api/admin/protocols/schema` 或 `elysia protocol schema`，对应 [ProtocolPackage](../backend/protocol/protocol_package.go)、[核心模型](../backend/protocol/model.go)与[三分契约](protocol-three-part-contract.md)。
+当前包格式为 `{ "schemaVersion":5,"spec":...,"mapping":... }`；Mapping 使用 DSL 3 和大自在天 Core2。作者 `version`、包修订哈希和编译器版本独立。只有 schema 4／DSL 2 可通过[区域化迁移](protocol-dsl3.md)导入，不兼容执行。实时事实来源为 `GET /api/admin/protocols/schema` 或 `elysia protocol schema`，对应 [ProtocolPackage](../backend/protocol/protocol_package.go)、[核心模型](../backend/protocol/model.go)与[三分契约](protocol-three-part-contract.md)。
 
 大自在天是唯一转换中心。每个 Mapping 只实现本协议与大自在天的双向映射，两个协议之间通过核心组合，不编写协议对专用转换器。
 
@@ -33,7 +33,7 @@ catalog 包装及语义根节点 `request`、`response`、`event`、`task`、`mo
 
 ## 完整样例
 
-从零定义的 [text-alpha](../backend/protocol/testdata/packages/text-alpha) 与 [text-beta](../backend/server/testdata/protocols/text-beta) 各含 Spec/Mapping。将两份源组装为完整 v4 包后录入编辑器，不要将不完整片段当作可启用协议。协议包、编译器版本和样例共同决定验证证据。
+从零定义的 [text-alpha](../backend/protocol/testdata/packages/text-alpha) 与 [text-beta](../backend/server/testdata/protocols/text-beta) 各含 Spec/Mapping。将两份源组装为完整 v5 包后录入编辑器，不要将不完整片段当作可启用协议。协议包、编译器版本和样例共同决定验证证据。
 
 ## 协议包组成
 
@@ -44,7 +44,7 @@ catalog 包装及语义根节点 `request`、`response`、`event`、`task`、`mo
 | `spec.requires` | 所需已实现引擎功能；不能靠声明安装新机制 |
 | `spec.documents/constraints` | 外部文档与可复用具名断言，包括事件生命周期 |
 | `spec.operations` | 路径、方法、传输、鉴权位置及会话/任务/目录合同 |
-| `mapping.coreVersion/dslVersion` | 均为 2，固定核心合同与声明语言 |
+| `mapping.coreVersion/dslVersion` | 核心为 2，声明语言为 3 |
 | `mapping.capabilities` | 可验证能力；方向可进一步收窄 |
 | `mapping.directions` | 本协议与大自在天的独立双向映射，不能机械反转 |
 | `mapping.operations` | 操作对应的方向，以及任务、目录、计数等映射 |

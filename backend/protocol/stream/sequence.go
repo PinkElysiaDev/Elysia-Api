@@ -1,0 +1,82 @@
+package stream
+
+import (
+	"crypto/sha256"
+
+	"github.com/elysia-api/backend/protocol/diagnostic"
+)
+
+type sequenceRecord struct {
+	sequence int64
+	digest   [sha256.Size]byte
+}
+
+// SequenceTracker deduplicates declared sequence numbers within a bounded
+// window. Reusing a number for different content, or replaying an expired
+// sequence, is an error. Streams without sequence numbers are not deduplicated.
+type SequenceTracker struct {
+	records []sequenceRecord
+	seen    map[int64][sha256.Size]byte
+	limit   int
+	next    int
+	count   int
+	last    int64
+}
+
+// NewSequenceTracker constructs a sliding deduplication window of size limit.
+func NewSequenceTracker(limit int) *SequenceTracker {
+	return &SequenceTracker{limit: limit, seen: make(map[int64][sha256.Size]byte)}
+}
+
+// Count reports the number of active sequence records retained in the window.
+func (tracker *SequenceTracker) Count() int { return tracker.count }
+
+// Trim reduces the active window capacity to limit, evicting oldest entries.
+func (tracker *SequenceTracker) Trim(limit int) {
+	if limit >= tracker.limit {
+		return
+	}
+	for tracker.count > limit {
+		tracker.DropOldest()
+	}
+	tracker.limit = limit
+}
+
+// DropOldest evicts the oldest sequence record from the sliding window.
+func (tracker *SequenceTracker) DropOldest() {
+	delete(tracker.seen, tracker.records[tracker.next].sequence)
+	tracker.records[tracker.next] = sequenceRecord{}
+	tracker.next = (tracker.next + 1) % len(tracker.records)
+	tracker.count--
+}
+
+// Accept returns false for a known byte-identical payload.
+func (tracker *SequenceTracker) Accept(sequence int64, payload []byte) (bool, error) {
+	return tracker.AcceptDigest(sequence, sha256.Sum256(payload))
+}
+
+// AcceptDigest returns false for a known digest-identical sequence event.
+func (tracker *SequenceTracker) AcceptDigest(sequence int64, digest [sha256.Size]byte) (bool, error) {
+	if previous, exists := tracker.seen[sequence]; exists {
+		if previous == digest {
+			return false, nil
+		}
+		return false, Issue(diagnostic.UpstreamContractViolation, "sequence", "sequence number was reused with different event content")
+	}
+	if tracker.count > 0 && sequence <= tracker.last {
+		return false, Issue(diagnostic.UpstreamContractViolation, "sequence", "event sequence moved backwards or exceeded the replay window")
+	}
+	tracker.last = sequence
+	record := sequenceRecord{sequence: sequence, digest: digest}
+	if tracker.count == tracker.limit {
+		tracker.DropOldest()
+	}
+	tracker.seen[sequence] = digest
+	if tracker.count == len(tracker.records) {
+		tracker.records = append(tracker.records, record)
+	} else {
+		tracker.records[(tracker.next+tracker.count)%len(tracker.records)] = record
+	}
+	tracker.count++
+	return true, nil
+}

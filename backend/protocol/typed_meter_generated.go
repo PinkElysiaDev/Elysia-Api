@@ -68,7 +68,7 @@ func (meter *typedMeter) measure0(value Request) bool {
 		}
 		count++
 		meter.bytes++
-		if !meter.scalar(9) || !meter.measure11(value.Content) {
+		if !meter.scalar(9) || !meter.visitDocumentContent(value.Content) {
 			return false
 		}
 	}
@@ -234,7 +234,7 @@ func (meter *typedMeter) measure1(value Response) bool {
 		}
 		count++
 		meter.bytes++
-		if !meter.scalar(9) || !meter.measure11(value.Content) {
+		if !meter.scalar(9) || !meter.visitDocumentContent(value.Content) {
 			return false
 		}
 	}
@@ -751,10 +751,10 @@ func (meter *typedMeter) measure22(value *ControlState) bool {
 	return meter.measure37(*value)
 }
 func (meter *typedMeter) measure23(value EventType) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
 func (meter *typedMeter) measure24(value string) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
 func (meter *typedMeter) measure25(value *int) bool {
 	if value == nil {
@@ -820,13 +820,13 @@ func (meter *typedMeter) measure28(value Node) bool {
 			return false
 		}
 	}
-	if value.ReasoningContent != nil {
+	if meter.hasNodeRegion(value.ReasoningContent, true) {
 		if count > 0 {
 			meter.bytes++
 		}
 		count++
 		meter.bytes++
-		if !meter.scalar(18) || !meter.measure11(value.ReasoningContent) {
+		if !meter.scalar(18) || !meter.visitNodeRegion(value.ReasoningContent, true) {
 			return false
 		}
 	}
@@ -900,13 +900,13 @@ func (meter *typedMeter) measure28(value Node) bool {
 			return false
 		}
 	}
-	if len(value.Children) != 0 {
+	if meter.hasNodeRegion(value.Children, false) {
 		if count > 0 {
 			meter.bytes++
 		}
 		count++
 		meter.bytes++
-		if !meter.scalar(10) || !meter.measure11(value.Children) {
+		if !meter.scalar(10) || !meter.visitNodeRegion(value.Children, false) {
 			return false
 		}
 	}
@@ -1612,10 +1612,10 @@ func (meter *typedMeter) measure38(value Media) bool {
 	return meter.close()
 }
 func (meter *typedMeter) measure39(value NodeKind) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
 func (meter *typedMeter) measure40(value ReasoningForm) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
 func (meter *typedMeter) measure41(value *ToolInput) bool {
 	if value == nil {
@@ -1630,7 +1630,7 @@ func (meter *typedMeter) measure42(value *Provenance) bool {
 	return meter.measure46(*value)
 }
 func (meter *typedMeter) measure43(value ToolKind) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
 func (meter *typedMeter) measure44(value *Resource) bool {
 	if value == nil {
@@ -1805,7 +1805,7 @@ func (meter *typedMeter) measure53(value ToolInput) bool {
 	return meter.close()
 }
 func (meter *typedMeter) measure54(value Direction) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
 func (meter *typedMeter) measure55(value NativeRequestContext) bool {
 	if !meter.open() {
@@ -1936,8 +1936,77 @@ func (meter *typedMeter) measure57(value Counter) bool {
 	return meter.close()
 }
 func (meter *typedMeter) measure58(value InputKind) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
 func (meter *typedMeter) measure59(value CounterOrigin) bool {
-	return meter.scalar(jsonStringBytes(string(value)))
+	return meter.scalar(meter.stringBytes(string(value)))
 }
+func (meter *typedMeter) visitRegionalTyped(value any) bool {
+	switch value := value.(type) {
+	case Request:
+		return meter.measure0(value)
+	case Response:
+		return meter.measure1(value)
+	case []Event:
+		return meter.measure4(value)
+	case Event:
+		return meter.measure5(value)
+	case Identity:
+		return meter.measure9(value)
+	case []Node:
+		return meter.measure11(value)
+	case []Tool:
+		return meter.measure12(value)
+	case Object:
+		return meter.measure13(value)
+	case []CacheIntent:
+		return meter.measure16(value)
+	case []Resource:
+		return meter.measure17(value)
+	case []ResponseMetadata:
+		return meter.measure20(value)
+	case []string:
+		return meter.measure27(value)
+	case Node:
+		return meter.measure28(value)
+	case Tool:
+		return meter.measure29(value)
+	case ReasoningIntent:
+		return meter.measure30(value)
+	case CacheIntent:
+		return meter.measure31(value)
+	case Resource:
+		return meter.measure32(value)
+	case Native:
+		return meter.measure33(value)
+	case ClientOutput:
+		return meter.measure34(value)
+	case ResponseMetadata:
+		return meter.measure35(value)
+	case Usage:
+		return meter.measure36(value)
+	case ControlState:
+		return meter.measure37(value)
+	case Media:
+		return meter.measure38(value)
+	case Scope:
+		return meter.measure45(value)
+	case Provenance:
+		return meter.measure46(value)
+	case map[string]Counter:
+		return meter.measure51(value)
+	case ToolInput:
+		return meter.measure53(value)
+	case NativeRequestContext:
+		return meter.measure55(value)
+	case ResponsesStorageIntent:
+		return meter.measure56(value)
+	case Counter:
+		return meter.measure57(value)
+	}
+	return false
+}
+func (meter *typedMeter) measureCoreNode(value Node) bool    { return meter.measure28(value) }
+func (meter *typedMeter) measureCoreNodes(value []Node) bool { return meter.measure11(value) }
+func (meter *typedMeter) measureCoreTool(value Tool) bool    { return meter.measure29(value) }
+func (meter *typedMeter) measureCoreTools(value []Tool) bool { return meter.measure12(value) }

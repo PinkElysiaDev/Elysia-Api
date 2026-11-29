@@ -80,7 +80,7 @@ func (s *Store) beginProtocolCommit(ctx context.Context, prepared *protocolCommi
 
 // Derive insert-only writes from persisted rows, including damaged JSON.
 func normalizeProtocolCommit(ctx context.Context, tx *sql.Tx, plan ProtocolUpgrade) (*protocolCommit, error) {
-	out := &protocolCommit{plan: plan, insertBindings: map[string]bool{}}
+	out := &protocolCommit{plan: plan, insertBindings: map[string]bool{}, overwrites: len(plan.DraftMigrations) != 0}
 	out.plan.Revisions = nil
 	out.plan.Bindings = nil
 	read := func(query string, args ...any) (string, bool, error) {
@@ -179,8 +179,8 @@ func normalizeProtocolCommit(ctx context.Context, tx *sql.Tx, plan ProtocolUpgra
 }
 
 func sameProtocolJSON(a, b string) bool {
-	av, ae := protocol.ParseValue([]byte(a))
-	bv, be := protocol.ParseValue([]byte(b))
+	av, ae := protocol.ParseValueText(a)
+	bv, be := protocol.ParseValueText(b)
 	return ae == nil && be == nil && EquivalentProtocolDefinition(av, bv)
 }
 

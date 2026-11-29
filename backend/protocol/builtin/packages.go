@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"strconv"
+	"strings"
 
 	p "github.com/elysia-api/backend/protocol"
 )
@@ -44,11 +45,12 @@ func readPackage(name string) (p.Value, error) {
 	}
 	// Preserve the authored source bytes so compilation meters the real package.
 	prefix := `{"schemaVersion":` + strconv.Itoa(p.ProtocolPackageSchemaVersion) + `,"spec":`
-	raw := make([]byte, 0, len(prefix)+len(spec)+len(mappingSeparator)+len(mapping)+1)
-	raw = append(raw, prefix...)
-	raw = append(raw, spec...)
-	raw = append(raw, mappingSeparator...)
-	raw = append(raw, mapping...)
-	raw = append(raw, '}')
-	return p.ParseValue(raw)
+	var raw strings.Builder
+	raw.Grow(len(prefix) + len(spec) + len(mappingSeparator) + len(mapping) + 1)
+	raw.WriteString(prefix)
+	raw.Write(spec)
+	raw.WriteString(mappingSeparator)
+	raw.Write(mapping)
+	raw.WriteByte('}')
+	return p.ParseValueText(raw.String())
 }

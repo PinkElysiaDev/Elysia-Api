@@ -513,11 +513,12 @@ Details: Update a key under server permissions and business policies: rename (ne
 ## protocol
 
 All commands use the installed compiler. Read the vendor documentation and complete
-examples, then `elysia protocol schema`. Author one `schemaVersion: 4` package:
+examples, then `elysia protocol schema`. Author one `schemaVersion: 5` package:
 `spec` describes external documents and transports; `mapping` declares bidirectional
-conversion, capabilities and samples, with `dslVersion: 2` and `coreVersion: 2`.
-Save and verify the two sources together. Changing a version number does not
-translate an older document into the new format.
+conversion, capabilities and samples, with `dslVersion: 3` and `coreVersion: 2`.
+Declare [regions](protocol-dsl3.en.md) for traversal, capture and owner rejection.
+Save and verify the two sources together. The draft command can check and import
+compatible DSL 2 packages without editing their version numbers by hand.
 
 The workflow is draft ? validate/preview/verify ? repair ? save ? activate.
 Unsupported mechanisms must be reported; do not delete required fields/tools,
@@ -550,7 +551,7 @@ elysia protocol schema --section operations
 ### protocol draft
 
 ```text
-elysia protocol draft '<schemaVersion=4 spec/mapping JSON>'
+elysia protocol draft '<schemaVersion=5 spec/mapping JSON>'
 ```
 
 The sole positional argument is the complete spec/mapping package, not a patch. Retain the
@@ -563,7 +564,7 @@ stored content; pass edited content through `draft` to set the working draft.
 A standalone source-pair fixture is available as
 [session-alpha Spec](../backend/protocol/testdata/sessions/session-alpha/spec.json) and
 [session-alpha Mapping](../backend/protocol/testdata/sessions/session-alpha/mapping.json).
-Supply both as `{"schemaVersion":4,"spec":<spec JSON>,"mapping":<mapping JSON>}`.
+Supply both as `{"schemaVersion":5,"spec":<spec JSON>,"mapping":<mapping JSON>}`.
 Use the installed package, spec and mapping schema sections for the complete contract.
 The shipped-provider candidates under `backend/protocol/builtin/packages/` still
 require their own functionality and activation evidence; the existence of source

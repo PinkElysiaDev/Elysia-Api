@@ -32,7 +32,21 @@ func verifyRequestEvidence(t *testing.T, source, target *p.Compiled, id, body st
 	}
 	slices.Sort(required)
 	document.Mapping.Samples = append(document.Mapping.Samples, p.Sample{ID: id, Direction: p.DecodeRequest, Input: testValue(t, body), Expected: expected, Scope: p.Scope{Model: "m"}, Capabilities: required})
-	withSample, issues := compilePackageDocument(t, document)
+	limits := p.DefaultLimits()
+	if document.Mapping.Limits == nil {
+		document.Mapping.Limits = &limits
+	}
+	authoringLimits := limits
+	authoringLimits.Nodes += 4096
+	compiler, err := p.NewCompiler(authoringLimits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := p.EncodeValue(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSample, issues := compiler.Compile(raw.Bytes())
 	if err := p.IssuesError(issues); err != nil {
 		t.Fatal(err)
 	}

@@ -65,3 +65,8 @@ scripts/__pycache__/
 backend/server/_snapshot/*
 !backend/server/_snapshot/README.md
 packages/webui/public/assets/login-trace/
+
+# 协议转换黄金语料与交接包默认忽略，不自动纳入提交
+backend/protocol/builtin/testdata/conversion-corpus*.json.gz
+backend/protocol/builtin/testdata/conversion-supplement-overlay/
+/handoff/

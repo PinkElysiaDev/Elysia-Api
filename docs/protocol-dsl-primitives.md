@@ -202,7 +202,7 @@ HTTP context 的底层解码文字与静态诊断仍有明确记录的差异。
 
 新包的正式 typed 解码在写入 Native／Provenance 结构时检查私有捕获标记。普通 object、literal 或 wire read 即使构造出相同的身份、scope、路径和值，也不能成为可信来源。原样读取及 let 绑定保留标记；merge、project 等对象重建和 JSON 物化不保留标记。工具参数、schema 和普通 Value 载荷中的同名 `native`／`source` 键仍是用户数据，不受结构来源检查。
 
-`Execute` 是未经过最终身份 stamping 的底层检查／编写入口，返回 JSON，不是正式请求的授权结果。其序列化输出不携带私有标记。正式 `DecodeRequest`／`DecodeResponse` 使用一次既有核心 writer 验证来源；拒绝不会通过再次解码恢复为成功。当前仅执行 v4 协议包的 DSL2/core2 映射。
+`Execute` 是未经过最终身份 stamping 的底层检查／编写入口，返回 JSON，不是正式请求的授权结果。其序列化输出不携带私有标记。正式 `DecodeRequest`／`DecodeResponse` 使用一次既有核心 writer 验证来源；拒绝不会通过再次解码恢复为成功。当前仅执行 v5 协议包的 [DSL 3／Core2](protocol-dsl3.md) 映射。
 
 过滤、排序及合成容器不获得原位置。需要重排时，在原始迭代内先捕获，再移动已经带 Native 的语义项；不能将过滤后的 index 解释为原位置。无法证明来源时明确报错，不扫描全文猜测，也不通过内容相同推断身份。关闭 native preservation 时不生成快照。
 
@@ -315,8 +315,8 @@ Spec 的 `WireAssertion.check` 在 schema 通过后检查选中值，`when` 检�
 `from_entries` 反向构造对象，每项必须恰有字符串 key 和 value；空字符串键是合法 JSON 键。
 `policy:"reject"` 拒绝任何重复键，`policy:"identical"` 只允许编码字节完全相同的重复值，
 数字 `1` 与 `1.0` 仍冲突。支持与 `merge_deep` 相同的局部 `onConflict` 诊断。
-`policy:"last"` 显式选择同名键最后一个值，用于累计 metadata 更新；不允许同时声明
-不会触发的 `onConflict`。其它策略的接受边界不变。
+`policy:"first"` 和 `policy:"last"` 分别选取同名键的首值和末值；二者均不允许声明
+`onConflict`。重复键未被选中的项仍须完成表达式求值及资源检查。
 
 二者复用延迟容器和不可变叶子，不逐项编码正文，也不授予 Native 来源。
 遍历逐项执行原有步数／取消检查，构造结果继续受逻辑字节和最终节点／深度预算限制。

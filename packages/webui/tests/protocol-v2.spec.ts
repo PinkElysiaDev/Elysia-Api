@@ -6,7 +6,7 @@ import { parseProtocolPackage } from '../src/lib/protocol-v2'
 
 function readProtocolPackage(directory: string) {
   const readPart = (part: string) => JSON.parse(readFileSync(resolve(`../../backend/protocol/${directory}/${part}.json`), 'utf8'))
-  return { schemaVersion: 4, spec: readPart('spec'), mapping: readPart('mapping') }
+  return { schemaVersion: 5, spec: readPart('spec'), mapping: readPart('mapping') }
 }
 
 function readTextPackage(id: string) {
@@ -15,6 +15,8 @@ function readTextPackage(id: string) {
   fixture.spec.family = id
   return fixture
 }
+
+const protocolEditorURL = `${process.env.PROTOCOL_E2E_UI_PATH ?? '/'}#/protocols`
 
 test('designer renders the published listing contract without migration metadata', async ({ page }) => {
   const errors: string[] = []
@@ -26,7 +28,7 @@ test('designer renders the published listing contract without migration metadata
     let data: unknown = { items: [], seq: 1 }
     if (path.endsWith('/schema')) data = {}
     if (path.endsWith('/protocols')) data = {
-      drafts: [{ protocolId: 'my-protocol', hash: 'd'.repeat(64), definition: { schemaVersion: 4, spec: { id: 'my-protocol' }, mapping: {} }, updatedAt: '2026-10-08T00:00:00Z' }],
+      drafts: [{ protocolId: 'my-protocol', hash: 'd'.repeat(64), definition: { schemaVersion: 5, spec: { id: 'my-protocol' }, mapping: {} }, updatedAt: '2026-10-08T00:00:00Z' }],
       active: [
         { protocolId: 'openai-chat-completions', revisionHash: activeHash },
         { protocolId: 'google-generate-content', revisionHash: 'pending' },
@@ -84,9 +86,9 @@ test('raw protocol edits preserve presence, numeric spelling and ordered extensi
   for (const invalid of ['{"x":1,"x":2}', '{"x":}', '[1,]', '{"x":01}', '{}{}', '['.repeat(66) + ']'.repeat(66)]) expect(() => new ProtocolDocument(invalid)).toThrow()
   for (const version of [2, 3]) {
     const packageSource = `{"schemaVersion":${version},"spec":{"id":"historical"},"mapping":{}}`
-    expect(() => parseProtocolPackage(packageSource)).toThrow('仅支持版本 4')
+    expect(() => parseProtocolPackage(packageSource)).toThrow('仅支持版本 5')
   }
-  const packageSource = '{"schemaVersion":4,"spec":{"id":"current"},"mapping":{"exact":900719925474099312345}}'
+  const packageSource = '{"schemaVersion":5,"spec":{"id":"current"},"mapping":{"exact":900719925474099312345}}'
   expect(parseProtocolPackage(packageSource).read('/mapping/exact')).toBe('900719925474099312345')
   for (const invalid of ['{"schemaVersion":4,"spec":{},"mapping":[]}', '{"schemaVersion":4,"spec":null,"mapping":{}}']) {
     expect(() => parseProtocolPackage(invalid)).toThrow('必须包含 spec 和 mapping 对象')
@@ -99,7 +101,7 @@ test('package sources share one save and evidence, preserve exact JSON, and loca
   const revisionHash = 'a'.repeat(64)
   const compilerVersion = 'package-browser-compiler'
   const spec = '{"id":"package-browser","name":"Package browser","version":"1","family":"synthetic","wireVersion":"1","documents":{},"operations":{}}'
-  const mapping = '{"coreVersion":2,"dslVersion":2,"native":{"preserve":true},"capabilities":{},"directions":{},"operations":{},"samples":[],"expressions":{"exact":{"op":"literal","value":900719925474099312345}}}'
+  const mapping = '{"coreVersion":2,"dslVersion":3,"native":{"preserve":true},"capabilities":{},"directions":{},"operations":{},"samples":[],"expressions":{"exact":{"op":"literal","value":900719925474099312345}}}'
   let saved = ''
   let saves = 0
   let activeHash = ''
@@ -109,7 +111,7 @@ test('package sources share one save and evidence, preserve exact JSON, and loca
     const path = new URL(route.request().url()).pathname
     let data: unknown = { items: [], seq: 1 }
     if (path.endsWith('/protocols/schema')) data = {
-      compilerVersion, packageVersion: 4, directions: [], capabilities: [], mappingOperations: [],
+      compilerVersion, packageVersion: 5, dslVersion: 3, directions: [], capabilities: [], mappingOperations: [],
       events: [], transports: [], engineFeatures: [],
     }
     if (path.endsWith('/protocols')) {
@@ -151,7 +153,7 @@ test('package sources share one save and evidence, preserve exact JSON, and loca
   const completeEditor = page.getByRole('textbox', { name: '完整协议 JSON', exact: true })
   const initialSource = await completeEditor.inputValue()
   await completeEditor.fill('{"schemaVersion":2,"id":"retired","directions":{}}')
-  await expect(page.getByRole('alert')).toContainText('仅支持版本 4')
+  await expect(page.getByRole('alert')).toContainText('仅支持版本 5')
   await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled()
   await completeEditor.fill(initialSource)
   await page.getByRole('tab', { name: '外部协议 spec.json', exact: true }).click()
@@ -176,7 +178,7 @@ test('package sources share one save and evidence, preserve exact JSON, and loca
   await expect(page.getByRole('button', { name: '离线验证', exact: true })).toBeEnabled()
   expect(saves).toBe(1)
   const document = new ProtocolDocument(saved)
-  expect(document.read('/schemaVersion')).toBe('4')
+  expect(document.read('/schemaVersion')).toBe('5')
   expect(document.read('/spec')).toBe(spec)
   expect(document.read('/mapping')).toBe(mapping)
   await page.getByRole('button', { name: '离线验证', exact: true }).click()
@@ -216,6 +218,52 @@ test('package sources share one save and evidence, preserve exact JSON, and loca
   await expect(page.getByLabel('转换链路结果')).toContainText('"inputTokens":9007199254740993')
 })
 
+test('legacy import preflights without writing and saves the returned DSL 3 draft', async ({ page }) => {
+  const id = 'legacy-dsl-browser'
+  const legacy = `{"schemaVersion":4,"spec":{"id":"${id}"},"mapping":{"dslVersion":2,"capabilities":{},"exact":900719925474099312345}}`
+  const current = legacy.replace('"schemaVersion":4', '"schemaVersion":5').replace('"dslVersion":2', '"dslVersion":3')
+  const migration = { sourceDigest: 'a'.repeat(64), targetDigest: 'b'.repeat(64) }
+  let writes = 0
+  let preflight = 0
+  await page.addInitScript(() => localStorage.setItem('elysia-webui.panel-token', 'test-only'))
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/protocols/migrate')) {
+      preflight++
+      expect(route.request().postData()).toBe(legacy)
+      await route.fulfill({ json: { ok: true, data: { valid: true, migration, issues: [] } } })
+      return
+    }
+    if (path.endsWith(`/${id}/draft`) && route.request().method() === 'PUT') {
+      writes++
+      expect(route.request().postData()).toBe(legacy)
+      const data = `{"draft":{"protocolId":"${id}","hash":"new-draft","definition":${current},"migration":${JSON.stringify(migration)}},"issues":[]}`
+      await route.fulfill({ contentType: 'application/json', body: `{"ok":true,"data":${data}}` })
+      return
+    }
+    const data = path.endsWith('/schema')
+      ? { packageVersion: 5, dslVersion: 3, directions: [], capabilities: [], mappingOperations: [] }
+      : { items: [], drafts: [], active: [], loaded: {} }
+    await route.fulfill({ json: { ok: true, data } })
+  })
+  await page.goto('/#/protocols')
+  await page.locator('section').getByRole('button', { name: '新建协议', exact: true }).click()
+  await page.getByRole('tab', { name: '完整 JSON', exact: true }).click()
+  await page.getByLabel('导入完整协议 JSON', { exact: true }).setInputFiles({ name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(legacy) })
+  const editor = page.getByRole('textbox', { name: '完整协议 JSON', exact: true })
+  await expect(editor).toHaveValue(legacy)
+  await page.getByRole('button', { name: '检查定义', exact: true }).click()
+  await expect(page.getByText('迁移检查通过', { exact: false })).toBeVisible()
+  expect(preflight).toBe(1)
+  expect(writes).toBe(0)
+  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+  await expect(editor).toHaveValue(current)
+  await expect(page.getByText('已迁移到 DSL 3', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: '离线验证', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: '启用版本', exact: true })).toBeDisabled()
+  expect(writes).toBe(1)
+})
+
 test('browser creates, verifies, previews, activates and rolls back through the real protocol service', async ({ page, request }) => {
   test.skip(!process.env.PROTOCOL_E2E_URL, 'Requires an isolated local backend and ELYSIA_DEV_PROXY')
   const token = process.env.PROTOCOL_E2E_TOKEN ?? 'local-protocol-e2e'
@@ -225,7 +273,7 @@ test('browser creates, verifies, previews, activates and rolls back through the 
   let source = JSON.stringify(fixture, null, 2)
   source = new ProtocolDocument(source).set('/mapping/samples/0/context', '{"long":900719925474099312345,"values":[null,false,0,{},[]],"custom":{"nested":"preserve"}}')
   await page.addInitScript((value) => localStorage.setItem('elysia-webui.panel-token', value), token)
-  await page.goto('/#/protocols')
+  await page.goto(protocolEditorURL)
   await page.getByRole('button', { name: '新建协议', exact: true }).click()
   await page.getByRole('tab', { name: '完整 JSON', exact: true }).click()
   await page.getByRole('textbox', { name: '完整协议 JSON', exact: true }).fill(source)
@@ -280,6 +328,34 @@ test('browser creates, verifies, previews, activates and rolls back through the 
   await expect(page.getByText('"/spec/version"', { exact: false })).toBeVisible()
   await page.getByRole('button', { name: '验证并回滚至所选修订', exact: true }).click()
   await expect(page.getByText(new RegExp(`启用版本 ${first.hash.slice(0, 12)}`))).toBeVisible()
+})
+
+test('real browser imports a legacy protocol and activates the migrated revision', async ({ page, request }) => {
+  test.skip(!process.env.PROTOCOL_E2E_URL, 'requires an isolated real backend')
+  const id = `legacy-real-${Date.now()}`
+  const token = process.env.PROTOCOL_E2E_TOKEN!
+  const current = readTextPackage(id)
+  const legacy = JSON.stringify({ ...current, schemaVersion: 4, mapping: { ...current.mapping, dslVersion: 2 } })
+  const draft = `${process.env.PROTOCOL_E2E_URL}/api/admin/protocols/${id}/draft`
+  const headers = { Authorization: `Bearer ${token}` }
+  await page.addInitScript(value => localStorage.setItem('elysia-webui.panel-token', value), token)
+  await page.goto(protocolEditorURL)
+  await page.getByRole('button', { name: '新建协议', exact: true }).click()
+  await page.getByRole('tab', { name: '完整 JSON', exact: true }).click()
+  await page.getByLabel('导入完整协议 JSON', { exact: true }).setInputFiles({ name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(legacy) })
+  await page.getByRole('button', { name: '检查定义', exact: true }).click()
+  await expect(page.getByText('迁移检查通过', { exact: false })).toBeVisible()
+  expect((await request.get(draft, { headers })).ok()).toBe(false)
+  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+  await expect(page.getByText('已迁移到 DSL 3', { exact: false })).toBeVisible()
+  const editor = page.getByRole('textbox', { name: '完整协议 JSON', exact: true })
+  const migrated = JSON.parse(await editor.inputValue())
+  expect(migrated.schemaVersion).toBe(5)
+  expect(migrated.mapping.dslVersion).toBe(3)
+  await page.getByRole('button', { name: '离线验证', exact: true }).click()
+  await expect(page.getByRole('button', { name: '启用版本', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: '启用版本', exact: true }).click()
+  await expect(page.getByText(/启用版本 [a-f0-9]{12}/)).toBeVisible()
 })
 
 for (const provider of [

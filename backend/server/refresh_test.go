@@ -241,3 +241,11 @@ func seedDiscoveryPresets(t *testing.T, s *Server, compilation ...*protocol.Comp
 		seedGatewayProtocol(t, s, identity.Spec.ID, value.Bytes(), false, compilation...)
 	}
 }
+
+func waitForSourceRefreshDone(t *testing.T, s *Server, sourceID string) {
+	t.Helper()
+	s.sourceRefreshJobs().wait()
+	if state := s.sourceRefreshStateOf(sourceID); state.Refreshing {
+		t.Fatalf("source %s remained refreshing after its jobs completed: %+v", sourceID, state)
+	}
+}

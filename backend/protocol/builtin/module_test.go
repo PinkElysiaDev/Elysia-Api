@@ -2,10 +2,15 @@ package builtin
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	p "github.com/elysia-api/backend/protocol"
 )
+
+func isUnsupported(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "unsupported_capability")
+}
 
 func testValue(t testing.TB, text string) p.Value {
 	t.Helper()

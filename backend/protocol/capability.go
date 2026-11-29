@@ -1,49 +1,53 @@
 package protocol
 
-import "fmt"
+import (
+	"fmt"
+	"iter"
+	"slices"
+	"strings"
 
-// Capability is an independently verifiable semantic feature.
-type Capability string
-
-const (
-	TextCapability                      Capability = "text"
-	OutputConstraintsCapability         Capability = "output.constraints"
-	FunctionToolsCapability             Capability = "tools.function"
-	FreeTextToolsCapability             Capability = "tools.free_text"
-	ServerToolsCapability               Capability = "tools.server"
-	NativeExtensionsCapability          Capability = "native_extensions"
-	ControlStateCapability              Capability = "control.state"
-	ImagesCapability                    Capability = "images"
-	AudioCapability                     Capability = "audio"
-	VideoCapability                     Capability = "video"
-	DocumentsCapability                 Capability = "documents"
-	ReasoningCapability                 Capability = "reasoning"
-	ReasoningHistoryRetentionCapability Capability = "reasoning.history_retention"
-	SignaturesCapability                Capability = "reasoning.signatures"
-	EncryptedReasoningCapability        Capability = "reasoning.encrypted"
-	CacheBreakpointsCapability          Capability = "cache.breakpoints"
-	CacheKeysCapability                 Capability = "cache.keys"
-	CacheRetentionCapability            Capability = "cache.retention"
-	CacheResourcesCapability            Capability = "cache.resources"
-	// CacheOptionsCapability covers the declared mode and minimum-lifetime knobs
-	// that some providers expose separately from the maximum-retention setting.
-	CacheOptionsCapability Capability = "cache.options"
-	// CachePrewarmCapability covers a provider that will populate a cache ahead
-	// of the first read, which is a distinct wire operation, not a breakpoint.
-	CachePrewarmCapability  Capability = "cache.prewarm"
-	SessionsCapability      Capability = "sessions"
-	RealtimeMediaCapability Capability = "media.realtime"
-	AsyncJobsCapability     Capability = "tasks.async"
-	UsageCapability         Capability = "usage"
+	"github.com/elysia-api/backend/protocol/diagnostic"
 )
 
-// CapabilitySet contains only features supported in the checked direction.
-type CapabilitySet map[Capability]bool
+// --- capability.go ---
+
+type (
+	Capability    = diagnostic.Capability
+	CapabilitySet = diagnostic.CapabilitySet
+)
+
+const (
+	TextCapability                      = diagnostic.TextCapability
+	OutputConstraintsCapability         = diagnostic.OutputConstraintsCapability
+	FunctionToolsCapability             = diagnostic.FunctionToolsCapability
+	FreeTextToolsCapability             = diagnostic.FreeTextToolsCapability
+	ServerToolsCapability               = diagnostic.ServerToolsCapability
+	NativeExtensionsCapability          = diagnostic.NativeExtensionsCapability
+	ControlStateCapability              = diagnostic.ControlStateCapability
+	ImagesCapability                    = diagnostic.ImagesCapability
+	AudioCapability                     = diagnostic.AudioCapability
+	VideoCapability                     = diagnostic.VideoCapability
+	DocumentsCapability                 = diagnostic.DocumentsCapability
+	ReasoningCapability                 = diagnostic.ReasoningCapability
+	ReasoningHistoryRetentionCapability = diagnostic.ReasoningHistoryRetentionCapability
+	SignaturesCapability                = diagnostic.SignaturesCapability
+	EncryptedReasoningCapability        = diagnostic.EncryptedReasoningCapability
+	CacheBreakpointsCapability          = diagnostic.CacheBreakpointsCapability
+	CacheKeysCapability                 = diagnostic.CacheKeysCapability
+	CacheRetentionCapability            = diagnostic.CacheRetentionCapability
+	CacheResourcesCapability            = diagnostic.CacheResourcesCapability
+	CacheOptionsCapability              = diagnostic.CacheOptionsCapability
+	CachePrewarmCapability              = diagnostic.CachePrewarmCapability
+	SessionsCapability                  = diagnostic.SessionsCapability
+	RealtimeMediaCapability             = diagnostic.RealtimeMediaCapability
+	AsyncJobsCapability                 = diagnostic.AsyncJobsCapability
+	UsageCapability                     = diagnostic.UsageCapability
+)
 
 // CheckToolAssociations checks only the history relation. It is also used on
 // decoded final wire output, where account provenance is held by the caller.
 func CheckToolAssociations(nodes []Node, limits Limits) []ConversionIssue {
-	check := capabilityCheck{limits: limits, calls: map[string]struct{}{}, results: map[string]struct{}{}}
+	check := capabilityCheck{limits: limits}
 	var visit func([]Node, string, int)
 	visit = func(items []Node, path string, depth int) {
 		if depth > limits.Depth {
@@ -95,7 +99,15 @@ func CheckRequest(request *Request, target Target, limits Limits) []ConversionIs
 	if requestCheckUnchanged(request, target, limits) {
 		return nil
 	}
-	check := capabilityCheck{target: target, limits: limits, calls: map[string]struct{}{}, results: map[string]struct{}{}}
+	var content []Node
+	if request != nil {
+		content = request.Content
+	}
+	return checkRequestContent(request, slices.Values(content), target, limits)
+}
+
+func checkRequestContent(request *Request, content iter.Seq[Node], target Target, limits Limits) []ConversionIssue {
+	check := capabilityCheck{target: target, limits: limits}
 	if err := limits.Validate(); err != nil {
 		check.add(InvalidDefinition, "", "", err.Error())
 		return check.issues
@@ -137,7 +149,7 @@ func CheckRequest(request *Request, target Target, limits Limits) []ConversionIs
 		}
 		check.cachePath(tool.Cache, path.suffix("/cache"))
 	}
-	check.contentPath(request.Content, root.suffix("/content"), 1, false)
+	check.contentIterator(content, root.suffix("/content"), 1, false)
 	check.cachePath(request.Cache, root.suffix("/cache"))
 	check.resourcesPath(request.Resources, root.suffix("/resources"))
 	return check.issues
@@ -173,17 +185,23 @@ func (check *capabilityCheck) native(native *Native, path string) {
 }
 
 func (check *capabilityCheck) contentPath(nodes []Node, path diagnosticPath, depth int, isServerArtifact bool) {
+	check.contentIterator(slices.Values(nodes), path, depth, isServerArtifact)
+}
+
+func (check *capabilityCheck) contentIterator(nodes iter.Seq[Node], path diagnosticPath, depth int, isServerArtifact bool) {
 	if depth > check.limits.Depth {
 		check.addPath(LimitExceeded, path, "", "content nesting exceeds configured limit")
 		return
 	}
-	for index, node := range nodes {
+	index := 0
+	for node := range nodes {
 		check.nodes++
 		if check.nodes > check.limits.Nodes {
 			check.addPath(LimitExceeded, path, "", "content node count exceeds configured limit")
 			return
 		}
 		location := path.index(index)
+		index++
 		if isServerArtifact && (node.Kind == ToolCallNode || node.Kind == ToolResultNode || node.Kind == ServerToolNode) {
 			check.addPath(InvalidInput, location.suffix("/kind"), ServerToolsCapability, "server artifacts cannot contain tool executions or client calls and results")
 			continue
@@ -257,7 +275,10 @@ func (check *capabilityCheck) callPath(node Node, path diagnosticPath) {
 		if _, hasCall := check.calls[id]; hasCall {
 			check.addPath(InvalidAssociation, path.suffix("/callId"), "", "call identity was already used")
 		}
-		check.calls[id] = struct{}{}
+		if check.calls == nil {
+		check.calls = make(map[string]struct{}, 4)
+	}
+	check.calls[id] = struct{}{}
 	}
 	if node.Input == nil || node.Input.Value.IsZero() {
 		check.addPath(InvalidInput, path.suffix("/input"), "", "tool input is missing")
@@ -288,6 +309,9 @@ func (check *capabilityCheck) resultPath(node Node, path diagnosticPath) {
 	}
 	if _, hasResult := check.results[id]; hasResult {
 		check.addPath(InvalidAssociation, path.suffix("/callId"), "", "call already has a result")
+	}
+	if check.results == nil {
+		check.results = make(map[string]struct{}, 4)
 	}
 	check.results[id] = struct{}{}
 	if node.Payload.IsZero() && len(node.Children) == 0 {
@@ -455,4 +479,409 @@ func (check *capabilityCheck) resources(resources []Resource, path string) {
 	var buffer [256]byte
 	lazy := append(diagnosticPath(buffer[:0]), path...)
 	check.resourcesPath(resources, lazy)
+}
+
+// --- cache_synthesis.go ---
+
+const maxCacheBreakpoints = 4
+
+// SynthesizeCacheBreakpoints adds structural cache breakpoints to a decoded
+// request when the target declares cache.breakpoints and the caller left room
+// under the provider limit. It returns the number placed.
+//
+// The placement is structural, not content-derived: the provider's cache
+// hierarchy is tools -> system -> messages, so marking the last entry of each
+// section caches the longest stable prefix without pinning content that varies
+// per turn. Caller markers are preserved verbatim; a slot that already carries
+// one is skipped because one wire location expresses one policy.
+//
+// This is opt-in at the call site. It runs after decode and before encode, so
+// every adapter observes the same request.
+func SynthesizeCacheBreakpoints(request *Request, target CapabilitySet, options EvaluationContext) int {
+	if request == nil || !target[CacheBreakpointsCapability] {
+		return 0
+	}
+	return synthesizeCacheRegions(request, nil, func(system bool) *[]CacheIntent {
+		node := anchorNode(request.Content, system)
+		if node == nil {
+			return nil
+		}
+		return &node.Cache
+	}, options)
+}
+
+func synthesizeCacheRegions(request *Request, content requestCacheRegions, anchor func(bool) *[]CacheIntent, options EvaluationContext) int {
+	existing := countRegionalCacheBreakpoints(request, content)
+	if existing >= maxCacheBreakpoints {
+		// A caller above the provider limit is the provider's to reject. Record
+		// it so the excess is visible instead of silently trimmed.
+		if existing > maxCacheBreakpoints {
+			options.Diagnostics.Add(ConversionIssue{
+				Code: UnsupportedCapability, Severity: SeverityWarning, Protocol: options.Identity(),
+				Direction: EncodeRequest, Stage: "synthesis", Path: "/cache",
+				Reason:     "caller supplied more cache breakpoints than the provider accepts",
+				Suggestion: "Reduce the caller's own breakpoints; synthesis never edits a marker it did not place.",
+			})
+		}
+		return 0
+	}
+	budget := maxCacheBreakpoints - existing
+	injected := 0
+	place := func(host *[]CacheIntent) {
+		if budget <= 0 || len(*host) > 0 {
+			return
+		}
+		*host = append(*host, CacheIntent{Kind: "breakpoint", Location: "block", Value: ephemeralPolicy()})
+		budget--
+		injected++
+	}
+	// Tools sit earliest in the prefix, so the last tool is the stablest anchor.
+	if count := len(request.Tools); count > 0 {
+		tool := &request.Tools[count-1].Cache
+		if len(*tool) == 0 && budget > 0 {
+			*tool = append(*tool, CacheIntent{Kind: "breakpoint", Location: "tool", Value: ephemeralPolicy()})
+			budget--
+			injected++
+		}
+	}
+	if selected := anchor(true); selected != nil {
+		place(selected)
+	}
+	// The message tail extends the prefix past system; it is the anchor the
+	// provider itself advances under automatic caching.
+	if selected := anchor(false); selected != nil {
+		place(selected)
+	}
+	return injected
+}
+
+// anchorNode returns the node that owns the wire cache_control for a message.
+// Only block-level intent reaches the wire: a message envelope drops it, and a
+// system envelope rejects it outright. The anchor is therefore the last
+// cacheable child, and a message with no such child yields nothing.
+func anchorNode(nodes []Node, system bool) *Node {
+	index := len(nodes) - 1
+	if system {
+		index = lastSystemIndex(nodes)
+	}
+	if index < 0 {
+		return nil
+	}
+	node := &nodes[index]
+	for child := len(node.Children) - 1; child >= 0; child-- {
+		if isCacheableBlock(node.Children[child]) {
+			return &node.Children[child]
+		}
+	}
+	if node.Kind == MessageNode {
+		// A system message with no cacheable child has nowhere to carry a
+		// marker; a conversation message is escalated by the child loop above.
+		return nil
+	}
+	return node
+}
+
+// A reasoning block carries provider state that changes every turn, so a cache
+// boundary on one would never match a later prefix.
+func isCacheableBlock(node Node) bool {
+	return node.Kind != ReasoningNode
+}
+
+func lastSystemIndex(nodes []Node) int {
+	for index := len(nodes) - 1; index >= 0; index-- {
+		if nodes[index].Kind == MessageNode && roleName(nodes[index]) == "system" {
+			return index
+		}
+	}
+	return -1
+}
+
+func roleName(node Node) string {
+	var role string
+	if err := node.Role.Decode(&role); err != nil {
+		return ""
+	}
+	return role
+}
+
+func countRegionalCacheBreakpoints(request *Request, content requestCacheRegions) int {
+	count := 0
+	_ = walkRequestCaches(request, content, func(intents *[]CacheIntent, _ diagnosticPath) error {
+		count += len(*intents)
+		return nil
+	})
+	return count
+}
+
+// The provider's default breakpoint policy. Only the type is set; TTL is left
+// to the caller's own markers and the provider default.
+func ephemeralPolicy() Value {
+	value, _ := EncodeValue(map[string]any{"type": "ephemeral"})
+	return value
+}
+
+// --- reasoning.go ---
+
+func CanonicalReasoning(node Node) Node {
+	if node.Kind != ReasoningNode || node.ReasoningForm != StructuredReasoning || !node.Payload.IsZero() {
+		return node
+	}
+	if node.ReasoningContent == nil {
+		node.ReasoningForm = SummaryReasoning
+		return node
+	}
+	if len(node.Children) != 0 || len(node.ReasoningContent) > 1 {
+		return node
+	}
+	if len(node.ReasoningContent) == 1 {
+		part := node.ReasoningContent[0]
+		if !PlainReasoningTextPart(part) {
+			return node
+		}
+		node.Payload = part.Payload
+	}
+	node.ReasoningForm, node.ReasoningContent = "", nil
+	return node
+}
+
+// PlainReasoningTextPart excludes fields that would be lost by unwrapping.
+func PlainReasoningTextPart(part Node) bool {
+	if part.Kind != TextNode || part.Payload.IsZero() || part.Payload.IsNull() {
+		return false
+	}
+	var text string
+	return part.Payload.Decode(&text) == nil && part.ReasoningForm == "" && part.ReasoningContent == nil &&
+		part.Role.IsZero() && part.ID.IsZero() && part.CallID.IsZero() && part.Name.IsZero() && part.Status.IsZero() &&
+		part.Input == nil && len(part.Children) == 0 && len(part.Cache) == 0 && len(part.Resources) == 0 &&
+		len(part.Attributes) == 0 && len(part.Metadata) == 0
+}
+
+// --- reasoning_capabilities.go ---
+
+type ReasoningCapabilities struct {
+	Kind               string   `json:"kind"`
+	DisabledLevels     []string `json:"disabledLevels,omitempty"`
+	BetweenToolsLevels []string `json:"betweenToolsLevels,omitempty"`
+	Levels             []string `json:"levels,omitempty"`
+	Disable            bool     `json:"disable"`
+	Manual             bool     `json:"manual,omitempty"`
+	Interleaved        bool     `json:"interleaved,omitempty"`
+	MinBudget          int64    `json:"minBudget,omitempty"`
+	MaxBudget          int64    `json:"maxBudget,omitempty"`
+	MaxOutputTokens    int64    `json:"maxOutputTokens,omitempty"`
+	DefaultEffort      string   `json:"defaultEffort,omitempty"`
+	DefaultMode        string   `json:"defaultMode,omitempty"`
+	Source             string   `json:"source,omitempty"`
+}
+
+func (cap ReasoningCapabilities) Validate() error {
+	if !slices.Contains([]string{"unknown", "none", "budget", "level", "adaptive"}, cap.Kind) || cap.MinBudget < 0 || cap.MaxBudget < 0 || cap.MaxOutputTokens < 0 || (cap.MaxBudget > 0 && cap.MaxBudget < cap.MinBudget) {
+		return fmt.Errorf("invalid reasoning capability kind or bounds")
+	}
+	if (cap.Kind == "level" || cap.Kind == "adaptive") && len(cap.Levels) == 0 {
+		return fmt.Errorf("level capability requires supported levels")
+	}
+	if cap.DefaultEffort != "" && !slices.Contains(cap.Levels, cap.DefaultEffort) {
+		return fmt.Errorf("default effort must be a supported level")
+	}
+	if !slices.Contains([]string{"", "enabled", "disabled", "auto"}, cap.DefaultMode) {
+		return fmt.Errorf("invalid default thinking mode")
+	}
+	seen := map[string]bool{}
+	for _, level := range cap.Levels {
+		if !slices.Contains([]string{"minimal", "low", "medium", "high", "xhigh", "max"}, level) || seen[level] {
+			return fmt.Errorf("invalid or duplicate reasoning level %q", level)
+		}
+		seen[level] = true
+	}
+	for _, level := range append(slices.Clone(cap.DisabledLevels), cap.BetweenToolsLevels...) {
+		if !slices.Contains(cap.Levels, level) {
+			return fmt.Errorf("mode-specific levels must be supported effort levels")
+		}
+	}
+	return nil
+}
+
+// --- reasoning_controls.go ---
+
+const ReasoningControlsFeature = "conversion.reasoning.v1"
+
+// Core reasoning checks have no intrinsic wire direction. The request boundary
+// supplies it; they must not identify a request failure as an upstream event.
+func reasoningValidationIssue(code IssueCode, path, reason string) error {
+	return &ConversionError{Issues: []ConversionIssue{{
+		Code: code, Severity: SeverityError, Stage: "request.validation",
+		Path: path, Reason: reason, Suggestion: fmt.Sprintf("correct the request controls or declared %s rule", path),
+	}}}
+}
+
+// ReasoningIntent keeps independent controls independent: Anthropic effort
+// also affects generation when thinking is disabled or a budget is present.
+type ReasoningIntent struct {
+	Mode        string `json:"mode,omitempty"`
+	Effort      Value  `json:"effort,omitzero"`
+	EffortScope string `json:"effortScope,omitempty"`
+	Budget      Value  `json:"budget,omitzero"`
+	Summary     Value  `json:"summary,omitzero"`
+	Interleaved bool   `json:"interleaved,omitempty"`
+	// HistoryRetention controls supplied history independently of new generation.
+	HistoryRetention Value `json:"historyRetention,omitzero"`
+}
+
+func controlPresent(v Value) bool { return !v.IsZero() && !v.IsNull() }
+func controlText(v Value) string  { var s string; _ = v.Decode(&s); return s }
+func controlInt(v Value) int64    { var n int64; _ = v.Decode(&n); return n }
+func ValidateReasoningIntent(r *ReasoningIntent) error {
+	if r == nil {
+		return nil
+	}
+	if !r.HistoryRetention.IsZero() && !r.HistoryRetention.IsString("all") {
+		return reasoningValidationIssue(InvalidInput, "/reasoning/historyRetention", "history retention must be all when present")
+	}
+	if !slices.Contains([]string{"", "enabled", "disabled", "auto", "between_tools"}, r.Mode) {
+		return reasoningValidationIssue(InvalidInput, "/reasoning/mode", "unknown thinking mode")
+	}
+	if controlPresent(r.Effort) {
+		var effort string
+		if r.Effort.Decode(&effort) != nil || !slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, effort) {
+			return reasoningValidationIssue(InvalidInput, "/reasoning/effort", "unknown or non-string effort")
+		}
+		if r.EffortScope != "reasoning" && r.EffortScope != "generation" {
+			return reasoningValidationIssue(InvalidInput, "/reasoning/effortScope", "effort requires its reasoning or generation scope")
+		}
+	}
+	if controlPresent(r.Budget) {
+		var budget int64
+		if r.Budget.Decode(&budget) != nil || budget < -1 {
+			return reasoningValidationIssue(InvalidInput, "/reasoning/budget", "budget must be an integer >= -1 without overflow")
+		}
+	}
+	if controlPresent(r.Budget) && ((r.Mode == "disabled" && controlInt(r.Budget) != 0) || (r.Mode == "auto" && controlInt(r.Budget) != -1)) {
+		return reasoningValidationIssue(InvalidInput, "/reasoning/budget", "budget conflicts with thinking mode")
+	}
+	if controlPresent(r.Effort) && r.EffortScope == "reasoning" && r.Mode == "disabled" && controlText(r.Effort) != "none" {
+		return reasoningValidationIssue(InvalidInput, "/reasoning/effort", "reasoning effort conflicts with disabled mode")
+	}
+	if controlPresent(r.Budget) && r.Mode == "enabled" && controlInt(r.Budget) <= 0 {
+		return reasoningValidationIssue(InvalidInput, "/reasoning/budget", "enabled thinking requires a positive budget")
+	}
+	if r.Interleaved && (r.Mode != "enabled" || !controlPresent(r.Budget) || controlInt(r.Budget) <= 0) {
+		return reasoningValidationIssue(InvalidInput, "/reasoning/interleaved", "interleaved thinking requires manual thinking with a positive budget")
+	}
+	if controlPresent(r.Summary) {
+		var summary string
+		if r.Summary.Decode(&summary) != nil || !slices.Contains([]string{"auto", "concise", "detailed", "summarized", "omitted", "updates"}, summary) {
+			return reasoningValidationIssue(InvalidInput, "/reasoning/summary", "unknown or non-string summary preference")
+		}
+	}
+	return nil
+}
+
+// --- server_tool.go ---
+
+func (check *capabilityCheck) serverToolPath(node Node, path diagnosticPath) {
+	check.requirePath(ServerToolsCapability, path)
+	check.requireNamePath(node.Name, path.suffix("/name"))
+	for _, field := range []struct {
+		name  string
+		value Value
+	}{{"id", node.ID}, {"status", node.Status}} {
+		if !field.value.IsZero() {
+			check.requireNamePath(field.value, path.suffix("/").suffix(field.name))
+		}
+	}
+	if !node.CallID.IsZero() {
+		check.addPath(InvalidInput, path.suffix("/callId"), ServerToolsCapability, "upstream execution does not request a client tool result")
+	}
+	if node.Input == nil {
+		return
+	}
+	switch node.Input.Kind {
+	case JSONInput:
+	case TextInput:
+		if !node.Input.Value.IsZero() && !node.Input.Value.IsStringValue() {
+			check.addPath(InvalidInput, path.suffix("/input/value"), ServerToolsCapability, "observed text input must be a string when present")
+		}
+	default:
+		check.addPath(InvalidInput, path.suffix("/input/kind"), ServerToolsCapability, "observed input requires a JSON or text kind")
+	}
+}
+
+func (check *capabilityCheck) serverTool(node Node, path string) {
+	var buffer [256]byte
+	check.serverToolPath(node, append(diagnosticPath(buffer[:0]), path...))
+}
+
+func (check *capabilityCheck) serverToolHeader(node Node, path string) {
+	if node.Status.IsZero() || !node.Payload.IsZero() || node.Input != nil || len(node.Children) != 0 ||
+		len(node.Resources) != 0 || node.Native != nil || len(node.Attributes) != 0 || len(node.Cache) != 0 ||
+		len(node.Metadata) != 0 || !node.Role.IsZero() || !node.CallID.IsZero() || node.ReasoningForm != "" || node.ReasoningContent != nil {
+		check.add(InvalidInput, path, ServerToolsCapability, "server progress requires a status and only identity and source fields")
+		return
+	}
+	check.serverTool(node, path)
+}
+
+func (replay *EventReplay) consumeServerTool(key string, item *replayItem, event streamItemInput) error {
+	if !event.CallID.IsZero() {
+		return streamIssue(InvalidAssociation, "/callId", "upstream execution cannot acquire a client call identity")
+	}
+	isHeader := event.Type == ItemDelta && event.Item != nil
+	for _, metadata := range event.Metadata {
+		if metadata.Location != "response" && metadata.Location != "usage" {
+			return streamIssue(UnsupportedCapability, metadata.Path, "server item metadata belongs in its declared execution snapshot")
+		}
+	}
+	if event.Item != nil {
+		if !isHeader || !event.Item.ID.IsZero() {
+			if item.wireID.IsZero() {
+				item.wireID = Value{raw: strings.Clone(event.Item.ID.raw)}
+			} else if !equalValues(item.wireID, event.Item.ID) {
+				return streamIssue(InvalidAssociation, "/item/id", "server execution identity changed")
+			}
+		}
+		name, err := readString(event.Item.Name)
+		if err != nil {
+			return err
+		}
+		if item.name == "" {
+			item.name = strings.Clone(name)
+		} else if item.name != name {
+			return streamIssue(InvalidAssociation, "/item/name", "server execution name changed")
+		}
+		if isHeader {
+			return nil // Progress does not replace input or complete the item.
+		}
+		if event.Item.Input != nil {
+			if item.input != "" && item.input != event.Item.Input.Kind {
+				return streamIssue(InvalidAssociation, "/item/input/kind", "observed server input kind changed")
+			}
+			item.input = event.Item.Input.Kind
+		} else if item.input != "" {
+			return streamIssue(InvalidAssociation, "/item/input", "server snapshot removed its observed input")
+		}
+	}
+	value := event.Delta
+	isSnapshot := event.Type != ItemDelta
+	if isSnapshot {
+		value = Value{}
+		if event.Item != nil && event.Item.Input != nil && item.input == TextInput {
+			value = event.Item.Input.Value
+		}
+		if event.Item != nil && item.input == TextInput && value.IsZero() && replay.state.texts[key] != nil {
+			return streamIssue(InvalidAssociation, "/item/input/value", "server snapshot removed already observed text input")
+		}
+	} else if item.input != TextInput {
+		return streamIssue(UnsupportedCapability, "/delta", "server input deltas require a declared text input")
+	}
+	if !value.IsZero() {
+		text, err := readString(value)
+		if err != nil {
+			return err
+		}
+		if _, err := replay.state.TrackText(key, text, isSnapshot); err != nil {
+			return err
+		}
+	}
+	return nil
 }

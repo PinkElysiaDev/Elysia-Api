@@ -24,6 +24,9 @@ import { ApiError } from '@/lib/api'
 import {
   protocolAPI,
   parseProtocolPackage,
+  LEGACY_PROTOCOL_DSL_VERSION,
+  LEGACY_PROTOCOL_PACKAGE_VERSION,
+  PROTOCOL_DSL_VERSION,
   PROTOCOL_PACKAGE_VERSION,
   type ConversionIssue,
   type ProtocolDraft,
@@ -31,6 +34,7 @@ import {
   type ProtocolSchema,
   type VerificationReport,
 } from '@/lib/protocol-v2'
+import { ProtocolDocument } from '@/lib/protocol-document'
 import { cn, downloadJSONSource } from '@/lib/utils'
 
 const sectionNames = [
@@ -52,7 +56,7 @@ const EMPTY_DEFINITION = JSON.stringify(
     },
     mapping: {
       coreVersion: 2,
-      dslVersion: 2,
+      dslVersion: PROTOCOL_DSL_VERSION,
       capabilities: {},
       directions: {},
       operations: {},
@@ -90,6 +94,7 @@ export function ProtocolV2Editor({
   const [tab, setTab] = useState('basic')
   const [isBusy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [migrationNotice, setMigrationNotice] = useState('')
   const [issues, setIssues] = useState<ConversionIssue[]>([])
   const [report, setReport] = useState<VerificationReport>()
   const [verifiedSource, setVerifiedSource] = useState('')
@@ -110,6 +115,7 @@ export function ProtocolV2Editor({
   }, [source])
 
   const document = parsed.document
+  const isLegacy = JSON.parse(document?.read('/schemaVersion') ?? 'null') === LEGACY_PROTOCOL_PACKAGE_VERSION
   const scalar = (path: string): string => {
     const raw = document?.read(path)
     const value: unknown = raw ? JSON.parse(raw) : ''
@@ -131,6 +137,7 @@ export function ProtocolV2Editor({
       setSource(document.set(path, value))
       setFocusPath('')
       setError('')
+      setMigrationNotice('')
     }
   }
 
@@ -176,7 +183,10 @@ export function ProtocolV2Editor({
     }
     const result = await protocolAPI.save(id, source, draftHash)
     setDraftHash(result.draft.hash)
-    setSavedSource(source)
+    const nextSource = result.draft.migration ? result.draft.definition : source
+    setSource(nextSource)
+    setSavedSource(nextSource)
+    setMigrationNotice(result.draft.migration ? '已迁移到 DSL 3。原始协议包可在协议历史中查阅；启用前仍需离线验证。' : '')
     setIssues(result.issues ?? [])
     await onSaved(id)
     setRevisions(await protocolAPI.revisions(id))
@@ -268,15 +278,16 @@ export function ProtocolV2Editor({
             disabled={isBusy || !document || hasPendingSections}
             onClick={() =>
               void run(async () => {
-                const result = await protocolAPI.validate(source)
+                const result = await (isLegacy ? protocolAPI.validateMigration(source) : protocolAPI.validate(source))
                 setIssues(result.issues ?? [])
+                if (isLegacy && result.valid) setMigrationNotice('迁移检查通过，保存草稿时才会写入并归档原始协议包。')
               })
             }
           >
             <FileCheck2 className="h-3.5 w-3.5" aria-hidden />
             检查定义
           </Button>
-          <Button disabled={isBusy || isDirty || !draftHash} onClick={() => void run(verify)}>
+          <Button disabled={isBusy || isLegacy || isDirty || !draftHash} onClick={() => void run(verify)}>
             <ShieldCheck className="h-3.5 w-3.5" aria-hidden />
             离线验证
           </Button>
@@ -335,6 +346,12 @@ export function ProtocolV2Editor({
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
           <span>{error || parsed.error}</span>
         </div>
+      )}
+
+      {(migrationNotice || isLegacy) && (
+        <p role="status" className="text-sm text-muted-foreground">
+          {migrationNotice || '这是 DSL 2 协议包。检查定义可预检迁移；保存后才能验证并启用。'}
+        </p>
       )}
 
       {hasPendingSections && (
@@ -450,7 +467,20 @@ export function ProtocolV2Editor({
                       onChange={(event) => {
                         const file = event.target.files?.[0]
                         event.target.value = ''
-                        if (file) void run(async () => editSection(key, await file.text()))
+                        if (file) void run(async () => {
+                          const text = await file.text()
+                          if (key !== 'mapping' || !document) {
+                            editSection(key, text)
+                            return
+                          }
+                          const mapping = new ProtocolDocument(text)
+                          const dslVersion: unknown = JSON.parse(mapping.read('/dslVersion') ?? 'null')
+                          const version = dslVersion === LEGACY_PROTOCOL_DSL_VERSION ? LEGACY_PROTOCOL_PACKAGE_VERSION : PROTOCOL_PACKAGE_VERSION
+                          const updated = new ProtocolDocument(document.set('/mapping', text))
+                          setSource(updated.set('/schemaVersion', String(version)))
+                          setPendingSections((current) => Object.fromEntries(Object.entries(current).filter(([section]) => section !== key)))
+                          setMigrationNotice('')
+                        })
                       }} />
                   </label>
                   <Button onClick={() => downloadJSONSource(`${key}.json`, sectionSource(key))}>
@@ -460,6 +490,7 @@ export function ProtocolV2Editor({
                 </div>
                 {key === 'mapping' && (
                   <p className="text-xs text-muted-foreground">
+                    visit、walk、recur 必须声明 region；capture_native、capture_source 只能捕获 wire 区域。node／metadata 拒绝通过 regions 明确选择 Core2 区域。
                     conversionDefaults 使用 use: request_projection 或 model_policy 绑定已声明程序；ID、顺序和启用状态由本规则指定。
                     metadata 处置由配置声明字段与形状；enum 的 otherwise 只处理未映射的字符串。
                     each.select: error 可读取当前错误并更新 message、code、param、details、providerType；分类和终态不可写。
@@ -512,6 +543,21 @@ export function ProtocolV2Editor({
 
         {tab === 'json' && (
           <div className="space-y-2">
+            <label className="block text-xs font-medium text-foreground">
+              导入完整协议 JSON
+              <Input type="file" accept=".json,application/json" aria-label="导入完整协议 JSON"
+                onChange={(event) => {
+                  const file = event.target.files?.[0]
+                  event.target.value = ''
+                  if (file) void run(async () => {
+                    const imported = await file.text()
+                    parseProtocolPackage(imported)
+                    setSource(imported)
+                    setPendingSections({})
+                    setMigrationNotice('')
+                  })
+                }} />
+            </label>
             <label className="block space-y-1.5 text-xs font-medium text-foreground">
               <span>完整协议 JSON</span>
               <Textarea
@@ -522,6 +568,7 @@ export function ProtocolV2Editor({
                 value={source}
                 onChange={(event) => {
                   setFocusPath('')
+                  setMigrationNotice('')
                   setSource(event.target.value)
                 }}
               />
@@ -533,7 +580,7 @@ export function ProtocolV2Editor({
         )}
 
         <ProtocolPreview source={source} schema={schema} isActive={tab === 'preview'}
-          hasPendingSections={hasPendingSections} run={run} onIssues={setIssues} />
+          hasPendingSections={hasPendingSections || isLegacy} run={run} onIssues={setIssues} />
 
         {tab === 'verification' && (
           <ProtocolVerification source={source} id={id} schema={schema} document={document}

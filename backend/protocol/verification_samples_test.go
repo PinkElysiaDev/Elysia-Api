@@ -50,7 +50,16 @@ func readVerificationPackage(t testing.TB, name string) *Compiled {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Compiled{definition: definition}
+	return compiledSampleArchive(t, definition)
+}
+
+func compiledSampleArchive(t testing.TB, definition Value) *Compiled {
+	t.Helper()
+	archive, err := archivePackage(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Compiled{definition: archive}
 }
 
 func TestVerificationSampleGettersMatchPackage(t *testing.T) {
@@ -101,7 +110,7 @@ func TestVerificationSampleGettersOwnNestedData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compiled := &Compiled{definition: definition}
+	compiled := compiledSampleArchive(t, definition)
 	want := collectVerificationSampleSets(compiled)
 	wantPackage, _ := compiled.Package()
 	if want.samples[0].Input.JSONString() != exactPayload || want.tokenCounts[0].Expected.JSONString() != exactPayload {
@@ -153,7 +162,7 @@ func TestVerificationSampleGettersPreserveOptionalSets(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			sets := collectVerificationSampleSets(&Compiled{definition: definition})
+			sets := collectVerificationSampleSets(compiledSampleArchive(t, definition))
 			for _, samples := range []any{sets.samples, sets.models, sets.tasks, sets.tokenCounts, sets.agent, sets.sessions} {
 				value := reflect.ValueOf(samples)
 				if value.Len() != 0 || value.IsNil() == fixture.isEmpty {

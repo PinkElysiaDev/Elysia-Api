@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -8,10 +9,12 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/storage"
 )
@@ -141,34 +144,77 @@ func TestGatewayContinuationPersistenceAndIsolation(t *testing.T) {
 	activateDiscoveryPresets(t, s)
 	service, _ := s.protocolService()
 	upstream, _ := service.Pin(protocol.PresetGeminiID)
-	wantSignature := false
-	calls := 0
+	requests := make(chan string, 8)
+	var calls atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		raw, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(raw), `"thoughtSignature":"signed-text"`) != wantSignature {
-			t.Errorf("unexpected recovery; want signature %v, body %s", wantSignature, raw)
+		calls.Add(1)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
 		}
-		if strings.Contains(string(raw), protocol.ContinuationPrefix) {
-			t.Error("carrier sent upstream")
-		}
+		requests <- string(raw)
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello","thoughtSignature":"signed-text"}]},"finishReason":"STOP"}]}`)
 	}))
 	defer provider.Close()
+	finished := make(chan struct{}, 1)
+	s.engine.Use(func(ctx context.Context, request *app.RequestContext) {
+		onHTTPComplete(request, func() { finished <- struct{}{} })
+		request.Next(ctx)
+	})
 	setupGatewayModel(t, s, upstream, provider.URL)
-	call := func(session, body string, status int) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", "/gateway/anthropic-messages/v1/messages", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer gateway-test-token")
-		r.Header.Set("x-elysia-session-id", session)
-		rec := httptest.NewRecorder()
-		serveTestHTTP(s.engine, rec, r)
-		if rec.Code != status {
-			t.Fatalf("HTTP %d %s", rec.Code, rec.Body)
-		}
-		return rec
+	const ownerToken, otherToken = "gateway-test-token", "same-group-other-token"
+	if err := s.store.UpsertAPIToken(t.Context(), storage.APIToken{Name: "other-owner", Token: otherToken, Enabled: true, AllowedGroups: []string{"group"}}); err != nil {
+		t.Fatal(err)
 	}
-	first := call("stable", `{"model":"group","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`, http.StatusOK)
+	gateway := startTestServer(s.engine)
+	defer gateway.Close()
+	gateway.Client().Timeout = 10 * time.Second
+	call := func(token, session, body string, status int, wantSignature bool) []byte {
+		t.Helper()
+		before := calls.Load()
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, gateway.URL+"/gateway/anthropic-messages/v1/messages", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("x-elysia-session-id", session)
+		r.Header.Set("Content-Type", "application/json")
+		response, err := gateway.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		payload, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != status {
+			t.Fatalf("HTTP %d, want %d: %s (%v)", response.StatusCode, status, payload, err)
+		}
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Fatal("request did not settle before checking/reopening storage")
+		}
+		if status != http.StatusOK {
+			if calls.Load() != before {
+				t.Fatalf("denied request dialed provider: before=%d after=%d", before, calls.Load())
+			}
+			return payload
+		}
+		if calls.Load() != before+1 {
+			t.Fatalf("successful request did not dial exactly once: before=%d after=%d", before, calls.Load())
+		}
+		select {
+		case raw := <-requests:
+			if strings.Contains(raw, `"thoughtSignature":"signed-text"`) != wantSignature || strings.Contains(raw, protocol.ContinuationPrefix) {
+				t.Fatalf("wrong upstream restoration, want signature %t and no client carrier: %s", wantSignature, raw)
+			}
+		default:
+			t.Fatal("provider request was not captured")
+		}
+		return payload
+	}
+	first := call(ownerToken, "stable", `{"model":"group","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`, http.StatusOK, false)
 	stats, err := s.store.ContinuationStats(t.Context())
 	if err != nil || stats["records"] != 1 {
 		t.Fatal(stats, err)
@@ -181,23 +227,26 @@ func TestGatewayContinuationPersistenceAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := `{"model":"group","max_tokens":100,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"text","text":"hello"}]},{"role":"user","content":"continue"}]}`
-	wantSignature = true
-	call("stable", body, http.StatusOK)
-	wantSignature = false
-	call("different-session", body, http.StatusOK)
-	call("stable", strings.Replace(body, `"text":"hello"`, `"text":"modified"`, 1), http.StatusOK)
+	call(ownerToken, "stable", body, http.StatusOK, true)
+	call(otherToken, "stable", body, http.StatusOK, false)
+	call(ownerToken, "different-session", body, http.StatusOK, false)
+	call(ownerToken, "stable", strings.Replace(body, `"text":"hello"`, `"text":"modified"`, 1), http.StatusOK, false)
 	var response struct {
 		Content json.RawMessage `json:"content"`
 	}
-	if err = sonic.ConfigStd.Unmarshal(first.Body.Bytes(), &response); err != nil {
+	if err = sonic.ConfigStd.Unmarshal(first, &response); err != nil || !strings.Contains(string(response.Content), protocol.ContinuationPrefix) {
 		t.Fatal(err)
 	}
 	bodyWithCarrier := strings.Replace(body, `[{"type":"text","text":"hello"}]`, string(response.Content), 1)
-	before := calls
-	rejected := call("another-session", bodyWithCarrier, http.StatusBadRequest)
-	if calls != before || !strings.Contains(rejected.Body.String(), "continuation session, owner or upstream scope differs") {
-		t.Fatal("foreign-session carrier reached upstream", calls-before, rejected.Body.String())
+	call("invalid-token", "stable", bodyWithCarrier, http.StatusUnauthorized, false)
+	for _, denial := range []struct{ token, session string }{{otherToken, "stable"}, {ownerToken, "another-session"}} {
+		rejected := call(denial.token, denial.session, bodyWithCarrier, http.StatusBadRequest, false)
+		if !strings.Contains(string(rejected), "continuation session, owner or upstream scope differs") {
+			t.Fatalf("missing carrier ownership rejection: %s", rejected)
+		}
 	}
+	call(ownerToken, "stable", bodyWithCarrier, http.StatusOK, true)
+	t.Log("real HTTP: SQLite reopen, implicit and explicit same-owner restoration, foreign token/session isolation and unauthenticated pre-dial rejection")
 }
 
 func TestGatewayParallelGeminiToolSignatures(t *testing.T) {
@@ -410,19 +459,20 @@ func TestProviderSignatureProbeRequiresAcceptedScopedEvidence(t *testing.T) {
 	service, _ := s.protocolService()
 	upstream, _ := service.Pin(protocol.PresetGeminiID)
 	ingress, _ := service.Pin(protocol.PresetAnthropicID)
-	accept := false
-	calls := 0
-	wantKey := ""
+	var accept atomic.Bool
+	var calls atomic.Int32
+	var wantKey atomic.Value
+	wantKey.Store("")
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.Header.Get("x-goog-api-key") != wantKey {
+		calls.Add(1)
+		if r.Header.Get("x-goog-api-key") != wantKey.Load().(string) {
 			t.Error("probe used wrong account")
 		}
 		body, _ := io.ReadAll(r.Body)
 		if !strings.Contains(string(body), `"thoughtSignature":"probe-only-value"`) {
 			t.Error("configured probe value missing", string(body))
 		}
-		if !accept {
+		if !accept.Load() {
 			w.WriteHeader(400)
 			return
 		}
@@ -443,8 +493,21 @@ func TestProviderSignatureProbeRequiresAcceptedScopedEvidence(t *testing.T) {
 		c, rec := adminProtocolContext("POST", "/probe-signature", fmt.Sprintf(`{"hash":%q,"ruleId":"configured-fallback","ingressId":"anthropic-messages","sourceId":"gateway-source","modelId":"upstream-model"}`, draft.Hash))
 		c.Set("requestID", "signature-probe-fixture")
 		addTestParam(c, "policyId", policy.ID)
-		s.adminConversionSignatureProbe(contextForTest(c), c)
+		ctx, trace := protocol.ObserveMaterialization(contextForTest(c))
+		s.adminConversionSignatureProbe(ctx, c)
 		flushTestResponse(c)
+		calls, vm := trace.Counts(), trace.DocumentExpressions()
+		for _, direction := range []protocol.Direction{protocol.EncodeRequest, protocol.DecodeResponse} {
+			if direction == protocol.DecodeResponse && !accept.Load() {
+				if calls[direction] != 0 {
+					t.Fatalf("refused signature was decoded as a success response: %v", calls)
+				}
+				continue
+			}
+			if count := vm[direction]; calls[direction] != 1 || count.Instructions == 0 || count.LegacyNodes != 0 {
+				t.Fatalf("signature probe did not execute the typed VM once in %s: calls=%v instructions=%+v", direction, calls, count)
+			}
+		}
 		return rec
 	}
 	if rec := call(); rec.Code != 400 {
@@ -461,12 +524,12 @@ func TestProviderSignatureProbeRequiresAcceptedScopedEvidence(t *testing.T) {
 	if err != nil || len(proof) != 0 {
 		t.Fatal(proof, err)
 	}
-	accept = true
+	accept.Store(true)
 	if rec := call(); rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body)
 	}
-	if calls != 2 {
-		t.Fatal(calls)
+	if calls.Load() != 2 {
+		t.Fatal(calls.Load())
 	}
 	proof, err = s.store.ConversionProviderEvidence(t.Context(), conversion.Hash, scope, upstream.Hash(), time.Now().Unix())
 	if err != nil || !proof["configured-fallback"] {
@@ -493,10 +556,10 @@ func TestProviderSignatureProbeRequiresAcceptedScopedEvidence(t *testing.T) {
 			t.Fatal(rec.Code, rec.Body)
 		}
 	}
-	if calls != 2 {
+	if calls.Load() != 2 {
 		t.Fatal("invalid key selection reached upstream")
 	}
-	wantKey = keys[1].Value
+	wantKey.Store(keys[1].Value)
 	if rec := keyCall(1); rec.Code != 200 {
 		t.Fatal(rec.Code, rec.Body)
 	}

@@ -1,7 +1,7 @@
 # Protocol package execution
 
 This URL remains for existing documentation links. The supported configuration
-is a schemaVersion 4 package, with DSL2 Mapping and the Maheshvara core2 model.
+is a schemaVersion 5 package, with [DSL 3 regions](protocol-dsl3.en.md) and the Maheshvara Core2 model.
 The old Definition/Module language is retired. The [three-part contract](protocol-three-part-contract.md)
 is the normative execution reference; the [cutover record](protocol-three-part-cutover-2026-11-14.md)
 tracks completion and acceptance.

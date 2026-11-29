@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 )
 
 // AgentPreferences describes explicit gateway Agent settings. Protocol authors
@@ -171,13 +172,14 @@ func (compiled *Compiled) prepareAgentSettings(ctx context.Context, preferences 
 	if len(compiled.agentClientOutput) > 0 {
 		view := newInputView(input)
 		state := evaluation{ctx: ctx, input: input, root: input, inputView: view, valueReader: &view.owned, objectReader: view.objectReader(), budget: &evaluationBudget{limits: compiled.limits, stepLimit: compiled.limits.Nodes}}
+		state.observeDocument(ctx, EncodeRequest)
 		for _, field := range compiled.agentClientOutput {
 			value, err := field.program.build(state)
 			if err == nil && !value.output.IsZero() {
 				err = field.set(output, value.output, state.valueReader)
 			}
 			if err != nil {
-				return agentPreparation{}, compiled.mappingError(EncodeRequest, locateMappingError(field.program.expression.path, err))
+				return agentPreparation{}, compiled.mappingError(EncodeRequest, locateMappingError(field.program.path(), err))
 			}
 		}
 	}
@@ -189,7 +191,7 @@ func (compiled *Compiled) prepareAgentSettings(ctx context.Context, preferences 
 	return agentPreparation{Parameters: parameters, ClientOutput: output}, nil
 }
 
-func verifyAgentSamples(ctx context.Context, compiled *Compiled, report *VerificationReport) {
+func verifyAgentSamples(ctx context.Context, compiled *Compiled, report *VerificationReport, wireSamples []Sample) {
 	if !compiled.HasAgentPolicy() {
 		return
 	}
@@ -200,6 +202,9 @@ func verifyAgentSamples(ctx context.Context, compiled *Compiled, report *Verific
 	hasDisabled := false
 	hasStream := false
 	covered := map[string]bool{}
+	resolve := sync.OnceValues(func() (*CompiledConversion, error) {
+		return ResolveConversion(DefaultConversionPolicy(compiled, compiled))
+	})
 	for _, sample := range compiled.verificationAgentSamples() {
 		prepared, err := compiled.prepareAgentSettings(ctx, sample.Preferences, nil)
 		if err == nil {
@@ -217,7 +222,7 @@ func verifyAgentSamples(ctx context.Context, compiled *Compiled, report *Verific
 			}
 		}
 		if err == nil {
-			err = verifyAgentParameterWire(ctx, compiled, prepared, sample.Model)
+			err = verifyAgentParameterWire(ctx, compiled, prepared, sample.Model, wireSamples, resolve)
 		}
 		report.Checks = append(report.Checks, VerificationCheck{SampleID: sample.ID, Direction: EncodeRequest, Passed: err == nil})
 		if err != nil {
@@ -247,13 +252,13 @@ func verifyAgentSamples(ctx context.Context, compiled *Compiled, report *Verific
 	}
 }
 
-func verifyAgentParameterWire(ctx context.Context, compiled *Compiled, prepared agentPreparation, model string) error {
-	for _, sample := range compiled.verificationSamples() {
+func verifyAgentParameterWire(ctx context.Context, compiled *Compiled, prepared agentPreparation, model string, wireSamples []Sample, resolve func() (*CompiledConversion, error)) error {
+	for _, sample := range wireSamples {
 		if sample.Direction != DecodeRequest || sample.ExpectedIssue != "" {
 			continue
 		}
-		options := EvaluationContext{Scope: sample.Scope, Values: sample.Context}
-		request, err := compiled.DecodeRequest(ctx, sample.Input.Bytes(), options)
+		options := EvaluationContext{Scope: sample.Scope, Values: maps.Clone(sample.Context)}
+		request, err := decodeVerificationRequest(ctx, compiled, sample.Input, options)
 		if err != nil {
 			return err
 		}
@@ -267,11 +272,11 @@ func verifyAgentParameterWire(ctx context.Context, compiled *Compiled, prepared 
 		if err := compiled.normalizeAgentReasoning(request); err != nil {
 			return err
 		}
-		conversion, err := ResolveConversion(DefaultConversionPolicy(compiled, compiled))
+		conversion, err := resolve()
 		if err != nil {
 			return err
 		}
-		request, err = conversion.Request(ctx, request, ConversionContext{Model: model, Source: compiled.Identity(), Target: compiled.Identity()}, nil)
+		request, err = conversion.ForExecution().Request(ctx, request, ConversionContext{Model: model, Source: compiled.Identity(), Target: compiled.Identity()}, nil)
 		if err != nil {
 			return err
 		}
@@ -283,7 +288,7 @@ func verifyAgentParameterWire(ctx context.Context, compiled *Compiled, prepared 
 		if err := compiled.ValidateRequestOutput(ctx, encoded, options); err != nil {
 			return err
 		}
-		decoded, err := compiled.DecodeRequestValue(ctx, encoded, options)
+		decoded, err := decodeVerificationRequest(ctx, compiled, encoded, options)
 		if err != nil {
 			return err
 		}
@@ -332,7 +337,7 @@ func verifyAgentToolResult(ctx context.Context, compiled *Compiled, model Value,
 	if err := compiled.ValidateRequestOutput(ctx, wire, options); err != nil {
 		return err
 	}
-	decoded, err := compiled.DecodeRequestValue(ctx, wire, options)
+	decoded, err := decodeVerificationRequest(ctx, compiled, wire, options)
 	if err != nil {
 		return err
 	}
