@@ -3,6 +3,7 @@ package protocol
 import (
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"os"
 	"testing"
 )
@@ -30,6 +31,9 @@ type vmFrozenCorpusRecords struct {
 func readVMFrozenCorpus(t *testing.T) vmFrozenCorpusRecords {
 	t.Helper()
 	file, err := os.Open("builtin/testdata/conversion-corpus-v1.json.gz")
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("frozen conversion corpus not present; skipping local oracle test")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

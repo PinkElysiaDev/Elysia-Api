@@ -141,6 +141,9 @@ func newCorpusHarness(t *testing.T, config corpusConfig) corpusHarness {
 func readConversionCorpus(t *testing.T) conversionCorpus {
 	t.Helper()
 	file, err := os.Open(filepath.FromSlash(corpusPath))
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("frozen conversion corpus not present; skipping local oracle test")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

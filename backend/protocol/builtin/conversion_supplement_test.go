@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -138,6 +139,9 @@ func TestGenerateConversionSupplement(t *testing.T) {
 func TestConversionSupplementReplay(t *testing.T) {
 	corpus := supplementReadFrozenCorpus(t)
 	file, err := os.Open(supplementPath)
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("frozen conversion supplement corpus not present; skipping local oracle test")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +169,9 @@ func TestConversionSupplementReplay(t *testing.T) {
 func supplementReadFrozenCorpus(t *testing.T) conversionCorpus {
 	t.Helper()
 	raw, err := os.ReadFile(corpusPath)
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skip("frozen conversion corpus not present; skipping local oracle test")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

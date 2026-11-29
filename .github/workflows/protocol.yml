@@ -37,8 +37,11 @@ jobs:
         env:
           GOFLAGS: -p=1
           GOMEMLIMIT: 1GiB
-      - name: Full non-race suite (bounded independent server shards)
-        run: node scripts/verify-protocol.mjs check --suite=all --jobs=4
+      - id: protocol-check
+        name: Full non-race suite (bounded independent server shards)
+        run: |
+          echo "evidence-dir=$(realpath -m ../.cache)" >> "$GITHUB_OUTPUT"
+          node scripts/verify-protocol.mjs check --suite=all --jobs=4
       - id: protocol-race
         run: |
           echo "evidence-dir=$(realpath -m ../.cache)" >> "$GITHUB_OUTPUT"
@@ -58,10 +61,10 @@ jobs:
         working-directory: backend
       - run: git diff --check
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.protocol-check.outputs.evidence-dir != ''
         with:
           name: protocol-non-race-evidence
-          path: ../.cache/protocol-check-*/
+          path: ${{ steps.protocol-check.outputs.evidence-dir }}/protocol-check-*/
       - uses: actions/upload-artifact@v4
         if: always() && steps.protocol-race.outputs.evidence-dir != ''
         with:
