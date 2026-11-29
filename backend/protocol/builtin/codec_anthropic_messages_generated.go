@@ -8,16 +8,16 @@ import (
 	p "github.com/elysia-api/backend/protocol"
 )
 
-var nativeAnthropicReqCfg = p.NativeRequestCodecConfig{
+var nativeAnthropicMessagesReqCfg = p.NativeRequestCodecConfig{
 	ProtocolID:        "anthropic-messages",
 	RequiresMaxTokens: true,
 }
 
-var nativeAnthropicRespCfg = p.NativeResponseCodecConfig{
+var nativeAnthropicMessagesRespCfg = p.NativeResponseCodecConfig{
 	ProtocolID: "anthropic-messages",
 }
 
-var nativeAnthropicStreamCfg = p.NativeAnthropicStreamConfig{
+var nativeAnthropicMessagesStreamCfg = p.NativeAnthropicStreamConfig{
 	DecodeSlotResponse:  3,
 	DecodeIdxItems:      0,
 	DecodeNSContentBlk:  0,
@@ -36,19 +36,19 @@ func init() {
 		ProtocolID:         "anthropic-messages",
 		ContinuationMarker: "signature",
 		DecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {
-			return p.NativeDecodeAnthropicRequest(ctx, compiled, input, options, nativeAnthropicReqCfg)
+			return p.NativeDecodeAnthropicRequest(ctx, compiled, input, options, nativeAnthropicMessagesReqCfg)
 		},
 		EncodeRequest: func(ctx context.Context, compiled *p.Compiled, request *p.Request, options p.EvaluationContext) (p.Value, bool, error) {
-			return p.NativeEncodeAnthropicRequest(ctx, compiled, request, options, nativeAnthropicReqCfg)
+			return p.NativeEncodeAnthropicRequest(ctx, compiled, request, options, nativeAnthropicMessagesReqCfg)
 		},
 		DecodeResponse: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Response, bool, error) {
-			return p.NativeDecodeAnthropicResponse(ctx, compiled, input, options, nativeAnthropicRespCfg)
+			return p.NativeDecodeAnthropicResponse(ctx, compiled, input, options, nativeAnthropicMessagesRespCfg)
 		},
 		EncodeResponse: func(ctx context.Context, compiled *p.Compiled, response *p.Response, options p.EvaluationContext) (p.Value, bool, error) {
-			return p.NativeEncodeAnthropicResponse(ctx, compiled, response, options, nativeAnthropicRespCfg)
+			return p.NativeEncodeAnthropicResponse(ctx, compiled, response, options, nativeAnthropicMessagesRespCfg)
 		},
 		DecodeStreamFrame: func(ctx context.Context, v *p.WireStreamValidation, frame p.Value, options p.EvaluationContext) (*p.EventFrame, bool, error) {
-			return p.NativeDecodeAnthropicStreamFrame(ctx, v, frame, options, nativeAnthropicStreamCfg)
+			return p.NativeDecodeAnthropicStreamFrame(ctx, v, frame, options, nativeAnthropicMessagesStreamCfg)
 		},
 	})
 }

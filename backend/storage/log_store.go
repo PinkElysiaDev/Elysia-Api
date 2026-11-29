@@ -58,10 +58,19 @@ func OpenLogStore(path string) (*LogStore, error) {
 	}
 	s.usageInsert, err = db.PrepareContext(ctx, insertUsageRecordSQL)
 	if err == nil {
+		s.usageInsertBatch, err = db.PrepareContext(ctx, insertUsageRecordBatchSQL)
+	}
+	if err == nil {
 		s.usageRollup, err = db.PrepareContext(ctx, upsertUsageRollupSQL)
 	}
 	if err != nil {
 		cancel()
+		if s.usageInsert != nil {
+			_ = s.usageInsert.Close()
+		}
+		if s.usageInsertBatch != nil {
+			_ = s.usageInsertBatch.Close()
+		}
 		s.readDB.Close()
 		db.Close()
 		return nil, err
@@ -74,10 +83,10 @@ func logDatabaseDSN(path string, readOnly bool) (string, error) {
 	if readOnly {
 		q.Set("mode", "ro")
 		q.Set("_query_only", "on")
-		q.Add("_pragma", "cache_size(-8192)")
+		q.Add("_pragma", "cache_size(-1024)")
 	} else {
 		q.Set("_synchronous", "FULL")
-		q.Add("_pragma", "cache_size(-32768)")
+		q.Add("_pragma", "cache_size(-2048)")
 	}
 	return sqliteDatabaseDSN(path, q)
 }
@@ -125,7 +134,7 @@ func (s *LogStore) Close() error {
 		// FULL synchronous commits are durable in WAL even if another reader
 		// prevents truncation. Checkpoint is for orderly file reclamation.
 		_, err := s.Checkpoint(ctx, true)
-		s.closeErr = errors.Join(readErr, err, s.usageInsert.Close(), s.usageRollup.Close(), s.db.Close())
+		s.closeErr = errors.Join(readErr, err, s.usageInsert.Close(), s.usageInsertBatch.Close(), s.usageRollup.Close(), s.db.Close())
 	})
 	return s.closeErr
 }

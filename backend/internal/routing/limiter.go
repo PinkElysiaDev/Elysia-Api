@@ -18,17 +18,29 @@ type QuotaUsage struct {
 // Limiter owns daily quotas and concurrent request reservations. Its zero value
 // uses local calendar days, matching usage accounting. All access is synchronized.
 type Limiter struct {
-	mu     sync.Mutex
-	states map[string]*QuotaUsage
-	now    func() time.Time
+	mu           sync.Mutex
+	states       map[string]*QuotaUsage
+	now          func() time.Time
+	cachedDay    string
+	cachedDayEnd time.Time
+}
+
+func (l *Limiter) todayLocked() string {
+	if l.now != nil {
+		return l.now().Format("2006-01-02")
+	}
+	now := time.Now()
+	if l.cachedDay != "" && now.Before(l.cachedDayEnd) {
+		return l.cachedDay
+	}
+	l.cachedDay = now.Format("2006-01-02")
+	y, m, d := now.Date()
+	l.cachedDayEnd = time.Date(y, m, d+1, 0, 0, 0, 0, now.Location())
+	return l.cachedDay
 }
 
 func (l *Limiter) state(id string) *QuotaUsage {
-	now := time.Now()
-	if l.now != nil {
-		now = l.now()
-	}
-	today := now.Format("2006-01-02")
+	today := l.todayLocked()
 	if l.states == nil {
 		l.states = make(map[string]*QuotaUsage)
 	}

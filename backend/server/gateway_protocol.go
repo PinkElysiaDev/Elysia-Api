@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -256,7 +255,7 @@ func (s *Server) forwardGateway(ctx context.Context, c *app.RequestContext, reco
 	setRecordModel(record, candidate.model, builtin.Platform("custom:"+candidate.binding.ProtocolID))
 	record.UpstreamRevision, record.TargetEndpoint, record.TargetFormat = candidate.compiled.Hash(), candidate.operation.Path, candidate.binding.ProtocolID
 	record.OutgoingBody = record.sanitizeBodyText(wireValue.JSONString())
-	candidate.continuation.prepareParentNodes(slices.Values(plan.request.Content))
+	candidate.continuation.prepareParentNodesSlice(plan.request.Content)
 	record.RequestExecution = "vm"
 	candidate.releaseRequestEncoding()
 	candidate.encoding = nil
@@ -350,13 +349,40 @@ type gatewayConversionPlans struct {
 	current atomic.Pointer[gatewayConversionSnapshot]
 }
 
+type gatewayCandidateCacheKey struct {
+	viewSeq     uint64
+	sourceID    string
+	modelID     string
+	baseURL     string
+	apiKey      string
+	transport   protocol.Transport
+	kind        string
+}
+
+type cachedGatewayCandidate struct {
+	candidate gatewayCandidate
+	err       *protocol.ConversionError
+}
+
+type gatewayContextHashKey struct {
+	sourceHash, targetHash, policyHash string
+	model, operation                   string
+	transport                          protocol.Transport
+	interleaved                        bool
+	reasoning                          *protocol.ReasoningCapabilities
+}
+
 type gatewayConversionSnapshot struct {
-	generation int64
-	policies   []storage.ConversionPolicyRecord
-	bindings   []storage.ProtocolBinding
-	mu         sync.Mutex
-	plans      map[gatewayConversionKey]*protocol.CompiledConversion
-	readPlans  atomic.Pointer[map[gatewayConversionKey]*protocol.CompiledConversion]
+	generation        int64
+	policies          []storage.ConversionPolicyRecord
+	bindings          []storage.ProtocolBinding
+	mu                sync.Mutex
+	plans             map[gatewayConversionKey]*protocol.CompiledConversion
+	readPlans         atomic.Pointer[map[gatewayConversionKey]*protocol.CompiledConversion]
+	candidates        map[gatewayCandidateCacheKey]cachedGatewayCandidate
+	readCandidates    atomic.Pointer[map[gatewayCandidateCacheKey]cachedGatewayCandidate]
+	contextHashes     map[gatewayContextHashKey]string
+	readContextHashes atomic.Pointer[map[gatewayContextHashKey]string]
 }
 
 type gatewayConversionKey struct {
@@ -382,10 +408,108 @@ func (s *Server) pinGatewayConversions(ctx context.Context) (*gatewayConversionS
 	if err != nil {
 		return nil, err
 	}
-	snapshot := &gatewayConversionSnapshot{generation: generation, policies: policies, bindings: bindings, plans: map[gatewayConversionKey]*protocol.CompiledConversion{}}
+	snapshot := &gatewayConversionSnapshot{
+		generation:    generation,
+		policies:      policies,
+		bindings:      bindings,
+		plans:         map[gatewayConversionKey]*protocol.CompiledConversion{},
+		candidates:    map[gatewayCandidateCacheKey]cachedGatewayCandidate{},
+		contextHashes: map[gatewayContextHashKey]string{},
+	}
 	snapshot.readPlans.Store(&snapshot.plans)
+	snapshot.readCandidates.Store(&snapshot.candidates)
+	snapshot.readContextHashes.Store(&snapshot.contextHashes)
 	cache.current.Store(snapshot)
 	return snapshot, nil
+}
+
+func (snapshot *gatewayConversionSnapshot) cachedCandidate(view protocol.RegistryView, model config.ModelRef, transport protocol.Transport, kind string) (gatewayCandidate, *protocol.ConversionError) {
+	if snapshot == nil || view.PublicationSequence() == 0 {
+		return makeGatewayCandidate(view, snapshot.bindings, model, transport, kind)
+	}
+	key := gatewayCandidateCacheKey{
+		viewSeq:   view.PublicationSequence(),
+		sourceID:  model.SourceID,
+		modelID:   model.ID,
+		baseURL:   model.BaseURL,
+		apiKey:    model.APIKey,
+		transport: transport,
+		kind:      kind,
+	}
+	if current := snapshot.readCandidates.Load(); current != nil {
+		if entry, ok := (*current)[key]; ok {
+			if entry.err != nil {
+				return entry.candidate, entry.err
+			}
+			cand := entry.candidate
+			cand.model = model
+			cand.registry = view
+			return cand, nil
+		}
+	}
+	cand, err := makeGatewayCandidate(view, snapshot.bindings, model, transport, kind)
+	if err == nil {
+		cand.bindingContractHash = protocol.CapabilityContractHash(cand.binding.Capabilities)
+	}
+	snapshot.mu.Lock()
+	if existing, ok := snapshot.candidates[key]; ok {
+		snapshot.mu.Unlock()
+		if existing.err != nil {
+			return existing.candidate, existing.err
+		}
+		c := existing.candidate
+		c.model = model
+		c.registry = view
+		return c, nil
+	}
+	next := make(map[gatewayCandidateCacheKey]cachedGatewayCandidate, len(snapshot.candidates)+1)
+	for k, v := range snapshot.candidates {
+		next[k] = v
+	}
+	next[key] = cachedGatewayCandidate{candidate: cand, err: err}
+	snapshot.candidates = next
+	snapshot.readCandidates.Store(&next)
+	snapshot.mu.Unlock()
+	return cand, err
+}
+
+func (snapshot *gatewayConversionSnapshot) cachedContextHash(ingress *protocol.Compiled, candidate gatewayCandidate) string {
+	if candidate.conversion == nil || !candidate.conversion.ContextDependent() {
+		return ""
+	}
+	if snapshot == nil {
+		return candidate.conversion.WithVerificationContext(candidate.conversionContext(ingress, false)).ContextHash()
+	}
+	key := gatewayContextHashKey{
+		sourceHash:  ingress.Hash(),
+		targetHash:  candidate.compiled.Hash(),
+		policyHash:  candidate.conversion.Hash,
+		model:       candidate.model.Identifier(),
+		operation:   candidate.operationName,
+		transport:   candidate.operation.Transport,
+		interleaved: candidate.operation.IsInterleavedThinking,
+		reasoning:   candidate.binding.Reasoning,
+	}
+	if current := snapshot.readContextHashes.Load(); current != nil {
+		if h, ok := (*current)[key]; ok {
+			return h
+		}
+	}
+	h := candidate.conversion.WithVerificationContext(candidate.conversionContext(ingress, false)).ContextHash()
+	snapshot.mu.Lock()
+	if existing, ok := snapshot.contextHashes[key]; ok {
+		snapshot.mu.Unlock()
+		return existing
+	}
+	next := make(map[gatewayContextHashKey]string, len(snapshot.contextHashes)+1)
+	for k, v := range snapshot.contextHashes {
+		next[k] = v
+	}
+	next[key] = h
+	snapshot.contextHashes = next
+	snapshot.readContextHashes.Store(&next)
+	snapshot.mu.Unlock()
+	return h
 }
 
 func (snapshot *gatewayConversionSnapshot) resolve(ingress, upstream *protocol.Compiled, model config.ModelRef, operation string, transport protocol.Transport) (*protocol.CompiledConversion, error) {
@@ -558,13 +682,16 @@ func (s *Server) serveGatewayJobControl(ctx context.Context, c *app.RequestConte
 		if len(parts) == 2 && parts[1] == "result" && string(c.Method()) == http.MethodGet {
 			id, purpose = parts[0], "result"
 		}
-	} else {
-		for _, operation := range active.Operations() {
+	} else if active.HasJobControlOperations() {
+		method := string(c.Method())
+		for _, operation := range active.OperationRoutes() {
 			if operation.Kind != "status" && operation.Kind != "result" && operation.Kind != "cancel" {
 				continue
 			}
-			if parameters, matched := protocol.MatchOperationPath(operation.Path, path); matched && operation.Method == string(c.Method()) {
-				id, purpose = parameters["taskId"], operation.Kind
+			if operation.Method == method {
+				if parameters, matched := protocol.MatchOperationPath(operation.Path, path); matched {
+					id, purpose = parameters["taskId"], operation.Kind
+				}
 			}
 		}
 	}
@@ -1015,9 +1142,14 @@ func (sessions *gatewaySessionSet) stop() {
 }
 
 func gatewaySessionOperation(compiled *protocol.Compiled, method, path string) (protocol.Operation, bool) {
-	for _, operation := range compiled.Operations() {
-		if _, isMatch := protocol.MatchOperationPath(operation.Path, path); isMatch && operation.Method == method && operation.Kind == "session" && operation.Transport == protocol.WebSocket {
-			return operation, true
+	if !compiled.HasSessionOperations() {
+		return protocol.Operation{}, false
+	}
+	for name, route := range compiled.OperationRoutes() {
+		if route.Kind == "session" && route.Transport == protocol.WebSocket && route.Method == method {
+			if _, isMatch := protocol.MatchOperationPath(route.Path, path); isMatch {
+				return compiled.OperationReadOnly(name)
+			}
 		}
 	}
 	return protocol.Operation{}, false

@@ -1220,26 +1220,71 @@ func cloneNodes(nodes []Node) []Node {
 
 func (compiled *Compiled) ValidateRequestOutput(ctx context.Context, wire Value, options EvaluationContext) error {
 	ctx = options.withWireValidationContext(ctx)
-	options = options.withInputView(wire)
-	view := options.inputView
 	limits := compiled.RequestLimits(ctx)
-	if !view.hasRootCheck {
-		if checked, _, scopedView := scopedWireValidation(ctx).hasRootProof(spanIdentity(wire.raw), limits); checked {
-			if scopedView != nil && scopedView.owns(wire) {
-				view = scopedView
-				options.inputView = view
-			} else {
-				view.rootLimits, view.hasRootCheck = limits, true
+	mapping := compiled.mappings[EncodeRequest]
+	check := mapping.finalCheck
+	// Zero-allocation fast path when scopedWireValidation already holds both
+	// root and spec proofs (e.g. from strict native encoder/splicer).
+	proved := false
+	if scope := scopedWireValidation(ctx); scope != nil {
+		span := spanIdentity(wire.raw)
+		if validator, ok := compiled.selectFinalWireContract(EncodeRequest).contextValidator.(*specWireValidator); ok {
+			key := wireValidationReceipt{compiled: compiled, span: span, direction: EncodeRequest, limits: limits, validator: validator}
+			scope.mu.Lock()
+			proved = scope.rootChecked && scope.rootSpan == span && scope.rootLimits == limits && scope.spec == key
+			scope.mu.Unlock()
+			if proved {
+				if !check.isBound() {
+					return nil
+				}
+				canSkipCheck := false
+				if mapping.finalCheckEmptyOK {
+					if options.ClientOutput == nil {
+						canSkipCheck = true
+					} else if mapping.finalCheckOnlyStorage {
+						rs := options.ClientOutput.ResponsesStorage
+						if rs == nil {
+							canSkipCheck = true
+						} else if mapping.finalCheckDefaultStorageOK && !rs.Requested && !rs.Effective && !rs.RequestedUnknown && !rs.EffectiveUnknown {
+							canSkipCheck = true
+						}
+					}
+				}
+				if canSkipCheck {
+					absent := true
+					for _, k := range mapping.finalCheckWireKeys {
+						if FastContainsJSONKey(wire.raw, k) {
+							absent = false
+							break
+						}
+					}
+					if absent {
+						return nil
+					}
+				}
 			}
 		}
 	}
-	if err := view.checkResources(ctx, wire, limits, "request_wire"); err != nil {
-		return resourceIssue(err, compiled.identity, EncodeRequest, "encode.request")
+	options = options.withInputView(wire)
+	view := options.inputView
+	if !proved {
+		if !view.hasRootCheck {
+			if checked, _, scopedView := scopedWireValidation(ctx).hasRootProof(spanIdentity(wire.raw), limits); checked {
+				if scopedView != nil && scopedView.owns(wire) {
+					view = scopedView
+					options.inputView = view
+				} else {
+					view.rootLimits, view.hasRootCheck = limits, true
+				}
+			}
+		}
+		if err := view.checkResources(ctx, wire, limits, "request_wire"); err != nil {
+			return resourceIssue(err, compiled.identity, EncodeRequest, "encode.request")
+		}
+		if err := compiled.validateWireInputView(ctx, EncodeRequest, view, limits, compiled.selectFinalWireContract(EncodeRequest)); err != nil {
+			return err
+		}
 	}
-	if err := compiled.validateWireInputView(ctx, EncodeRequest, view, limits, compiled.selectFinalWireContract(EncodeRequest)); err != nil {
-		return err
-	}
-	check := compiled.mappings[EncodeRequest].finalCheck
 	if !check.isBound() {
 		return nil
 	}

@@ -25,7 +25,7 @@ func TestPackageBoundaries(t *testing.T) {
 		"protocol/vm":            {},
 		"protocol/diagnostic":    {},
 		"protocol/stream":        {"protocol/diagnostic"},
-		"protocol/codegen":       {"protocol"},
+		"protocol/codegen":       {"protocol", "protocol/native"},
 		"protocol/builtin":       {"protocol"},
 		"relay":                  {"internal/outbound", "protocol", "protocol/builtin"},
 		"storage":                {"agent", "internal/atomicfile", "internal/dbpath", "internal/storagequery", "logging", "protocol", "protocol/builtin"},

@@ -193,6 +193,10 @@ func (compiler *Compiler) finalizePackage(document ProtocolPackage, compiled *Co
 	if issues := compiler.checkPackagePrograms(document, compiled, "/mapping/directions"); len(issues) != 0 {
 		return issues
 	}
+	compiled.nativeIR = analyzeNativeIR(compiled)
+	if compiled.nativeCodec == nil {
+		compiled.nativeCodec = compileRuntimeNativeCodec(compiled)
+	}
 	compiled.releaseDirectionPlans()
 	for _, name := range sortedKeys(compiled.packagePlan.tokenCounts) {
 		count := compiled.packagePlan.tokenCounts[name]
@@ -292,6 +296,18 @@ func (compiled *Compiled) bindPackageIdentity(document ProtocolPackage) error {
 	if err != nil {
 		return err
 	}
+	compiled.specName = document.Spec.Name
+	for _, op := range compiled.operations {
+		if strings.IndexByte(op.Path, '{') >= 0 {
+			compiled.hasPathParams = true
+		}
+		if op.Kind == "status" || op.Kind == "result" || op.Kind == "cancel" {
+			compiled.hasJobControl = true
+		}
+		if op.Kind == "session" && op.Transport == WebSocket {
+			compiled.hasSessionOp = true
+		}
+	}
 	compiled.hash = packageArchiveHash(value, CompilerVersion)
 	compiled.nativeCodec = lookupNativeCodec(compiled.hash)
 	scopeHashes := make([]string, 0, len(compiled.packagePlan.verificationScopes))
@@ -369,6 +385,10 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 		nativeWhen = predicate
 	}
 	var finalCheck runtimeExpression
+	var finalCheckEmptyOK bool
+	var finalCheckDefaultStorageOK bool
+	var finalCheckOnlyStorage bool
+	var finalCheckWireKeys []string
 	if mapping.FinalCheck != nil {
 		if direction != EncodeRequest {
 			return compiledMapping{}, nil, fmt.Errorf("%s/finalCheck: requires request encoding", path)
@@ -384,6 +404,7 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 		if err != nil {
 			return compiledMapping{}, nil, err
 		}
+		finalCheckWireKeys, finalCheckEmptyOK, finalCheckDefaultStorageOK, finalCheckOnlyStorage = analyzeFinalCheckEmptySkip(check, finalCheck, compiler.limits)
 	}
 	if direction == EncodeEvent && len(mapping.DeliveryRanges) != 0 && finalWire.Stream == nil {
 		return compiledMapping{}, nil, fmt.Errorf("%s/deliveryRanges: requires a final wire stream contract", path)
@@ -667,7 +688,11 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 			!slices.ContainsFunc(effects, func(effect compiledSemanticEffect) bool { return effect.kind == "warn" }),
 		readsResponseIntent: direction == DecodeResponse && runtimeReads&(runtimeReadsClientOutput|runtimeReadsOther) != 0,
 		nativeWhen:          nativePredicate,
-		finalCheck:          finalCheck,
+		finalCheck:                 finalCheck,
+		finalCheckEmptyOK:          finalCheckEmptyOK,
+		finalCheckDefaultStorageOK: finalCheckDefaultStorageOK,
+		finalCheckOnlyStorage:      finalCheckOnlyStorage,
+		finalCheckWireKeys:         finalCheckWireKeys,
 		deliveryRanges:      deliveryRanges,
 		semanticRanges:      semanticRanges,
 		failureObservation:  failureObservation,
@@ -680,6 +705,98 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 		hasCoreOutputPlan: isPackageDecodeDirection(direction),
 		hasCoreInputPlan:  !isPackageDecodeDirection(direction),
 	}, effects, nil
+}
+
+func analyzeFinalCheckEmptySkip(plan *compiledOutputPlan, check runtimeExpression, limits Limits) ([]string, bool, bool, bool) {
+	if plan == nil || !check.isBound() {
+		return nil, false, false, false
+	}
+	seen := map[string]struct{}{}
+	var keys []string
+	ok := true
+	onlyStorage := true
+	var walk func(*compiledOutputPlan)
+	walk = func(p *compiledOutputPlan) {
+		if p == nil || !ok {
+			return
+		}
+		if e := p.expression; e != nil && e.op == "read" {
+			if e.from == "" || e.from == "input" || e.from == "root" {
+				if len(e.pointer) == 0 {
+					ok = false
+					return
+				}
+				k := e.pointer[0]
+				if _, dup := seen[k]; !dup {
+					seen[k] = struct{}{}
+					keys = append(keys, k)
+				}
+			} else if e.from == "runtime" {
+				if len(e.pointer) < 2 || e.pointer[0] != "clientOutput" || e.pointer[1] != "responsesStorage" {
+					onlyStorage = false
+				}
+			}
+		}
+		walk(p.source)
+		walk(p.body)
+		walk(p.when)
+		walk(p.then)
+		walk(p.otherwise)
+		for _, item := range p.items {
+			walk(item)
+		}
+		if p.collections != nil {
+			for _, f := range p.collections.fields {
+				walk(f.expression)
+			}
+			for _, c := range p.collections.cases {
+				walk(c)
+			}
+		}
+	}
+	walk(plan)
+	if !ok || len(keys) > 8 {
+		return nil, false, false, false
+	}
+	evalWith := func(co *ClientOutput) bool {
+		empty := Value{raw: "{}"}
+		opts := (EvaluationContext{}).withInputView(empty)
+		view := opts.inputView
+		state := evaluation{
+			ctx:          context.Background(),
+			input:        empty,
+			root:         empty,
+			inputView:    view,
+			valueReader:  &view.borrowed,
+			objectReader: view.objectReader(),
+			runtime:      evaluationRuntime{isBound: true, clientOutput: co},
+			budget:       &evaluationBudget{limits: limits, stepLimit: limits.Nodes},
+		}
+		val, err := check.evaluate(state)
+		if err != nil {
+			return false
+		}
+		valid, err := readBoolean(val)
+		return err == nil && valid
+	}
+	if !evalWith(nil) {
+		return nil, false, false, false
+	}
+	defaultStorageOK := onlyStorage && evalWith(&ClientOutput{
+		ResponsesStorage: &ResponsesStorageIntent{
+			SourceCodec: "openai-chat",
+			Requested:   false,
+			Effective:   false,
+		},
+	}) && evalWith(&ClientOutput{
+		ResponsesStorage: &ResponsesStorageIntent{
+			SourceCodec: "anthropic",
+			Requested:   false,
+			Effective:   false,
+		},
+	})
+	slices.Sort(keys)
+	return keys, true, defaultStorageOK, onlyStorage
 }
 
 func validateNativeReplayMode(mapping ProtocolDirectionMapping, direction Direction, path string) error {

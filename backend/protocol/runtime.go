@@ -30,6 +30,23 @@ func (compiled *Compiled) decodeRequest(ctx context.Context, body []byte, option
 	return compiled.decodeRequestValue(ctx, input, options, boundScope)
 }
 
+// DecodeRequestText decodes immutable transport text without a redundant
+// jsonutil.ValidString pre-pass when a strict SWAR native decoder handles it.
+func (compiled *Compiled) DecodeRequestText(ctx context.Context, body string, options EvaluationContext) (*Request, Value, error) {
+	if compiled.nativeCodec != nil && compiled.nativeCodec.DecodeRequest != nil && compiled.mappings[DecodeRequest].hasCoreOutputPlan {
+		rawVal := Value{raw: body}
+		if req, handled, err := compiled.nativeCodec.DecodeRequest(ctx, compiled, rawVal, options); handled {
+			return req, rawVal, compiled.runtimeError(DecodeRequest, err)
+		}
+	}
+	input, err := ParseObservedValueText(ctx, DecodeRequest, body)
+	if err != nil {
+		return nil, Value{}, compiled.runtimeError(DecodeRequest, err)
+	}
+	req, err := compiled.decodeRequestValue(ctx, input, options, nil)
+	return req, input, err
+}
+
 // DecodeRequestValue accepts an already validated immutable wire document.
 // Only syntax validation/copying is reused; scopes, semantic/mapping budgets,
 // schemas, capability checks and candidate-owned containers are still evaluated.
@@ -210,6 +227,12 @@ func (compiled *Compiled) DecodeResponse(ctx context.Context, body []byte, optio
 // DecodeResponseText decodes owned immutable transport storage and returns the
 // same wire snapshot for scoped field attribution, including without native replay.
 func (compiled *Compiled) DecodeResponseText(ctx context.Context, body string, options EvaluationContext) (*Response, Value, error) {
+	if compiled.nativeCodec != nil && compiled.nativeCodec.DecodeResponse != nil && compiled.mappings[DecodeResponse].hasCoreOutputPlan {
+		rawVal := Value{raw: body}
+		if resp, handled, err := compiled.nativeCodec.DecodeResponse(ctx, compiled, rawVal, options); handled {
+			return resp, rawVal, compiled.runtimeError(DecodeResponse, err)
+		}
+	}
 	input, err := ParseObservedValueText(ctx, DecodeResponse, body)
 	if err != nil {
 		return nil, Value{}, compiled.runtimeError(DecodeResponse, err)
@@ -1690,7 +1713,52 @@ func CheckClientEvent(event Event, compiled *Compiled, binding Binding, scope Sc
 
 // CheckRoute validates actual input against both model and adapter constraints.
 // It does not change content or return a downgraded request.
+func isCleanDefaultClientOutput(co *ClientOutput) bool {
+	if co == nil {
+		return true
+	}
+	if co.RequireContinuationState || co.IncludeUsage != nil || !co.RawStreamOptions.IsZero() {
+		return false
+	}
+	if rs := co.ResponsesStorage; rs != nil && (rs.Requested || rs.Effective || rs.RequestedUnknown || rs.EffectiveUnknown) {
+		return false
+	}
+	return true
+}
+
 func CheckRoute(request *Request, compiled *Compiled, binding Binding, scope Scope, transport Transport) []ConversionIssue {
+	// Zero-allocation fast path for clean plain-text native requests.
+	if request != nil && request.nativeProof != nil && compiled != nil &&
+		request.SchemaVersion == ProtocolCoreVersion &&
+		binding.ProtocolID == compiled.identity.DefinitionID && binding.RevisionHash == compiled.hash &&
+		slices.Contains(binding.Transports, transport) &&
+		len(request.Tools) == 0 && request.ToolChoice.IsZero() && request.Reasoning == nil &&
+		len(request.Cache) == 0 && len(request.Resources) == 0 && isCleanDefaultClientOutput(request.ClientOutput) {
+		encCaps := compiled.mappings[EncodeRequest].capabilities
+		if encCaps[TextCapability] && binding.Capabilities[TextCapability] {
+			clean := true
+			for i := range request.Content {
+				m := &request.Content[i]
+				if m.Kind != MessageNode || len(m.Attributes) != 0 || len(m.Resources) != 0 || len(m.Children) == 0 {
+					clean = false
+					break
+				}
+				for j := range m.Children {
+					c := &m.Children[j]
+					if c.Kind != TextNode || len(c.Attributes) != 0 || len(c.Resources) != 0 || len(c.Children) != 0 {
+						clean = false
+						break
+					}
+				}
+				if !clean {
+					break
+				}
+			}
+			if clean {
+				return nil
+			}
+		}
+	}
 	if issues := checkRouteBinding(compiled, binding, transport); len(issues) != 0 {
 		return issues
 	}
@@ -1710,6 +1778,43 @@ func checkRouteBinding(compiled *Compiled, binding Binding, transport Transport)
 // CheckModelResponse validates the actual upstream result against its model
 // contract, including features implemented by the adapter but disabled here.
 func CheckModelResponse(response *Response, compiled *Compiled, binding Binding, scope Scope) []ConversionIssue {
+	// Zero-allocation fast path for clean single-text-node native responses
+	// (either direct [TextNode] or [MessageNode{Children: [TextNode]}]).
+	if response != nil && response.nativeProof != nil && response.nativeProof.cleanSameProtoConv &&
+		response.SchemaVersion == ProtocolCoreVersion && len(response.Metadata) == 0 && len(response.Content) == 1 {
+		n := &response.Content[0]
+		isSinglePlainText := false
+		if n.Kind == TextNode && len(n.Attributes) == 0 && len(n.Resources) == 0 && len(n.Children) == 0 {
+			isSinglePlainText = true
+		} else if n.Kind == MessageNode && len(n.Attributes) == 0 && len(n.Resources) == 0 && len(n.Children) == 1 {
+			c := &n.Children[0]
+			if c.Kind == TextNode && len(c.Attributes) == 0 && len(c.Resources) == 0 && len(c.Children) == 0 {
+				isSinglePlainText = true
+			}
+		}
+		if isSinglePlainText {
+			decCaps := compiled.mappings[DecodeResponse].capabilities
+			if decCaps[TextCapability] && binding.Capabilities[TextCapability] {
+				usageOK := true
+				if u := response.Usage; u != nil {
+					if !decCaps[UsageCapability] || !binding.Capabilities[UsageCapability] ||
+						ValidateUsageArithmetic(u) != nil ||
+						(u.Input != nil && u.Output != nil && u.Output.Count >= 0 && u.Input.Count > (1<<63-1)-u.Output.Count) ||
+						(u.Input != nil && u.Input.Origin == PlaceholderCount) ||
+						(u.Output != nil && u.Output.Origin == PlaceholderCount) ||
+						(u.Total != nil && u.Total.Origin == PlaceholderCount) ||
+						(u.CacheRead != nil && u.CacheRead.Origin == PlaceholderCount) ||
+						(u.CacheCreation != nil && u.CacheCreation.Origin == PlaceholderCount) ||
+						len(u.Details) > 0 {
+						usageOK = false
+					}
+				}
+				if usageOK {
+					return nil
+				}
+			}
+		}
+	}
 	target := bindingTarget(compiled, binding, DecodeResponse, scope)
 	target.Direction = EncodeResponse
 	issues := CheckResponse(response, target, compiled.limits)

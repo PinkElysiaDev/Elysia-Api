@@ -195,13 +195,16 @@ func FastContainsJSONKey(raw, key string) bool { return wire.FastContainsJSONKey
 // continuation carrier for this protocol. Returns true conservatively whenever
 // no pinned native codec marker is present or unicode escapes appear in wire.
 func (compiled *Compiled) HasPossibleContinuationCarrier(wireVal Value) bool {
+	return compiled.HasPossibleContinuationCarrierText(wireVal.raw)
+}
+
+func (compiled *Compiled) HasPossibleContinuationCarrierText(raw string) bool {
 	if compiled.packagePlan.continuation == nil || !compiled.packagePlan.continuation.extract.isBound() {
 		return false
 	}
 	if compiled.nativeCodec == nil || compiled.nativeCodec.ContinuationMarker == "" {
 		return true
 	}
-	raw := wireVal.raw
 	marker := compiled.nativeCodec.ContinuationMarker
 	if marker == "signature" || marker == "encrypted_content" {
 		if wire.FastContainsJSONKey(raw, marker) {
@@ -276,16 +279,23 @@ func stampNativeWireProof(ctx context.Context, compiled *Compiled, direction Dir
 		return
 	}
 	span := spanIdentity(val.raw)
+	proofLimits := limits
+	if direction == EncodeRequest {
+		reqLimits := compiled.RequestLimits(ctx)
+		if len(val.raw) <= reqLimits.BufferBytes && limits.Depth <= reqLimits.Depth && limits.Nodes <= reqLimits.Nodes {
+			proofLimits = reqLimits
+		}
+	}
 	scope.mu.Lock()
 	scope.rootSpan = span
-	scope.rootLimits = limits
+	scope.rootLimits = proofLimits
 	scope.rootUTF8 = true
 	scope.rootChecked = true
 	if direction == EncodeResponse {
 		scope.noResponseRanges = true
 	}
 	if validator, ok := compiled.selectFinalWireContract(direction).contextValidator.(*specWireValidator); ok {
-		scope.spec = wireValidationReceipt{compiled: compiled, span: span, direction: direction, limits: limits, validator: validator}
+		scope.spec = wireValidationReceipt{compiled: compiled, span: span, direction: direction, limits: proofLimits, validator: validator}
 	}
 	if opName != "" {
 		if _, exists := compiled.operations[opName]; exists {
@@ -672,15 +682,24 @@ func nativeCanSpliceRequest(req *Request, compiled *Compiled, limits Limits, req
 	if len(req.Tools) != len(p.origTools) || (len(req.Tools) > 0 && &req.Tools[0] != &p.origTools[0]) {
 		return [2]int{}, Value{}, false
 	}
-	if len(req.Parameters) != p.origParams {
-		return [2]int{}, Value{}, false
-	}
-	// Verify stream parameter did not change (gateway may inject stream=false).
+	// Verify stream parameter did not change (or only injected default stream=false).
+	injectStreamFalse := false
 	if p.hasStream {
 		if curStream, ok := req.Parameters["stream"]; !ok || curStream != p.origStream {
 			return [2]int{}, Value{}, false
 		}
-	} else if _, hasNow := req.Parameters["stream"]; hasNow {
+		if len(req.Parameters) != p.origParams {
+			return [2]int{}, Value{}, false
+		}
+	} else if curStream, hasNow := req.Parameters["stream"]; hasNow {
+		if curStream.raw != "false" || len(req.Parameters) != p.origParams+1 {
+			return [2]int{}, Value{}, false
+		}
+		injectStreamFalse = true
+	} else if len(req.Parameters) != p.origParams {
+		return [2]int{}, Value{}, false
+	}
+	if injectStreamFalse {
 		return [2]int{}, Value{}, false
 	}
 	// Verify parameter map pointer or exact equality when tiny.
@@ -692,6 +711,71 @@ func nativeCanSpliceRequest(req *Request, compiled *Compiled, limits Limits, req
 		}
 	}
 	return p.modelSpan, req.Model, true
+}
+
+// nativeCanSpliceRequestWithStreamFalse checks whether only Model changed and
+// gateway injected default stream=false into a request that originally omitted stream.
+func nativeCanSpliceRequestWithStreamFalse(req *Request, compiled *Compiled, limits Limits) ([2]int, Value, bool) {
+	if req == nil || req.nativeProof == nil || req.Native == nil {
+		return [2]int{}, Value{}, false
+	}
+	p := req.nativeProof
+	if p.sourceHash != compiled.hash || !p.noUnknown || p.hasStream || p.modelSpan[1] <= p.modelSpan[0] {
+		return [2]int{}, Value{}, false
+	}
+	if spanIdentity(req.Native.Value.raw) != p.origRaw {
+		return [2]int{}, Value{}, false
+	}
+	if limits.BufferBytes < p.limits.BufferBytes || limits.Nodes < p.limits.Nodes || limits.Depth < p.limits.Depth {
+		return [2]int{}, Value{}, false
+	}
+	if req.Model.IsZero() || !req.Model.IsStringValue() {
+		return [2]int{}, Value{}, false
+	}
+	if _, ok := NativeUnwrapPlainString(req.Model.raw); !ok {
+		return [2]int{}, Value{}, false
+	}
+	if req.SchemaVersion != ProtocolCoreVersion || req.OutputLimitDefault ||
+		len(req.Cache) != p.origCacheLen || len(req.Resources) != p.origResLen ||
+		req.Reasoning != p.origReason || req.ToolChoice != p.origToolCh ||
+		!nativeSameRequestClientOutput(req.ClientOutput, p.origClient) {
+		return [2]int{}, Value{}, false
+	}
+	if len(req.Content) != len(p.origContent) || (len(req.Content) > 0 && &req.Content[0] != &p.origContent[0]) {
+		return [2]int{}, Value{}, false
+	}
+	if len(req.Tools) != len(p.origTools) || (len(req.Tools) > 0 && &req.Tools[0] != &p.origTools[0]) {
+		return [2]int{}, Value{}, false
+	}
+	curStream, hasStream := req.Parameters["stream"]
+	if !hasStream || curStream.raw != "false" || len(req.Parameters) != p.origParams+1 {
+		return [2]int{}, Value{}, false
+	}
+	if p.origParams > 0 {
+		for k, v := range p.origParamMap {
+			if cur, ok := req.Parameters[k]; !ok || cur != v {
+				return [2]int{}, Value{}, false
+			}
+		}
+	}
+	return p.modelSpan, req.Model, true
+}
+
+func nativeSpliceModelAndAppendStreamFalse(origRaw string, span [2]int, newQuoted string) (Value, bool) {
+	end := len(origRaw)
+	for end > 0 && (origRaw[end-1] == ' ' || origRaw[end-1] == '\t' || origRaw[end-1] == '\r' || origRaw[end-1] == '\n') {
+		end--
+	}
+	if end < 2 || origRaw[end-1] != '}' || span[1] >= end {
+		return Value{}, false
+	}
+	const suffix = `,"stream":false}`
+	buf := make([]byte, 0, end-(span[1]-span[0])+len(newQuoted)+len(suffix)-1)
+	buf = append(buf, origRaw[:span[0]]...)
+	buf = append(buf, newQuoted...)
+	buf = append(buf, origRaw[span[1]:end-1]...)
+	buf = append(buf, suffix...)
+	return Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}, true
 }
 
 func nativeSameRequestClientOutput(a, b *ClientOutput) bool {
@@ -1458,6 +1542,13 @@ func NativeEncodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, requ
 	if span, newModel, ok := nativeCanSpliceRequest(request, compiled, limits, false); ok {
 		spliced := NativeSpliceStringField(request.Native.Value.raw, span, newModel.raw)
 		if spliced.Len() <= limits.BufferBytes {
+			stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", spliced, limits, options)
+			return spliced, true, nil
+		}
+	}
+	// Fast Path 2: Same-protocol O(1) model splice + injected default stream=false
+	if span, newModel, ok := nativeCanSpliceRequestWithStreamFalse(request, compiled, limits); ok {
+		if spliced, ok := nativeSpliceModelAndAppendStreamFalse(request.Native.Value.raw, span, newModel.raw); ok && spliced.Len() <= limits.BufferBytes {
 			stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", spliced, limits, options)
 			return spliced, true, nil
 		}

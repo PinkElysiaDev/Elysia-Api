@@ -8,16 +8,16 @@ import (
 	p "github.com/elysia-api/backend/protocol"
 )
 
-var nativeOpenAIChatReqCfg = p.NativeRequestCodecConfig{
+var nativeOpenaiChatCompletionsReqCfg = p.NativeRequestCodecConfig{
 	ProtocolID:        "openai-chat-completions",
 	RequiresMaxTokens: false,
 }
 
-var nativeOpenAIChatRespCfg = p.NativeResponseCodecConfig{
+var nativeOpenaiChatCompletionsRespCfg = p.NativeResponseCodecConfig{
 	ProtocolID: "openai-chat-completions",
 }
 
-var nativeOpenAIChatStreamCfg = p.NativeOpenAIChatStreamConfig{
+var nativeOpenaiChatCompletionsStreamCfg = p.NativeOpenAIChatStreamConfig{
 	DecodeSlotResponse:    2,
 	DecodeSlotModel:       1,
 	DecodeSlotStarted:     3,
@@ -43,25 +43,25 @@ func init() {
 		ProtocolID:         "openai-chat-completions",
 		ContinuationMarker: "elysia_continuation",
 		DecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {
-			return p.NativeDecodeOpenAIChatRequest(ctx, compiled, input, options, nativeOpenAIChatReqCfg)
+			return p.NativeDecodeOpenAIChatRequest(ctx, compiled, input, options, nativeOpenaiChatCompletionsReqCfg)
 		},
 		EncodeRequest: func(ctx context.Context, compiled *p.Compiled, request *p.Request, options p.EvaluationContext) (p.Value, bool, error) {
-			return p.NativeEncodeOpenAIChatRequest(ctx, compiled, request, options, nativeOpenAIChatReqCfg)
+			return p.NativeEncodeOpenAIChatRequest(ctx, compiled, request, options, nativeOpenaiChatCompletionsReqCfg)
 		},
 		DecodeResponse: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Response, bool, error) {
-			return p.NativeDecodeOpenAIChatResponse(ctx, compiled, input, options, nativeOpenAIChatRespCfg)
+			return p.NativeDecodeOpenAIChatResponse(ctx, compiled, input, options, nativeOpenaiChatCompletionsRespCfg)
 		},
 		EncodeResponse: func(ctx context.Context, compiled *p.Compiled, response *p.Response, options p.EvaluationContext) (p.Value, bool, error) {
-			return p.NativeEncodeOpenAIChatResponse(ctx, compiled, response, options, nativeOpenAIChatRespCfg)
+			return p.NativeEncodeOpenAIChatResponse(ctx, compiled, response, options, nativeOpenaiChatCompletionsRespCfg)
 		},
 		DecodeStreamFrame: func(ctx context.Context, v *p.WireStreamValidation, frame p.Value, options p.EvaluationContext) (*p.EventFrame, bool, error) {
-			return p.NativeDecodeOpenAIChatStreamFrame(ctx, v, frame, options, nativeOpenAIChatStreamCfg)
+			return p.NativeDecodeOpenAIChatStreamFrame(ctx, v, frame, options, nativeOpenaiChatCompletionsStreamCfg)
 		},
 		EncodeStreamEvent: func(ctx context.Context, compiled *p.Compiled, event *p.Event, options p.EvaluationContext) ([]p.Value, bool, error) {
-			return p.NativeEncodeOpenAIChatStreamEvent(ctx, compiled, event, options, nativeOpenAIChatStreamCfg)
+			return p.NativeEncodeOpenAIChatStreamEvent(ctx, compiled, event, options, nativeOpenaiChatCompletionsStreamCfg)
 		},
 		ConsumeStreamReceipt: func(v *p.WireStreamValidation, receipt *p.NativeEventDeliveryReceipt) (bool, error) {
-			return p.NativeConsumeOpenAIChatReceipt(v, receipt, nativeOpenAIChatStreamCfg)
+			return p.NativeConsumeOpenAIChatReceipt(v, receipt, nativeOpenaiChatCompletionsStreamCfg)
 		},
 	})
 }

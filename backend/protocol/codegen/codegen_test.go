@@ -5,34 +5,85 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/elysia-api/backend/protocol"
+	"github.com/elysia-api/backend/protocol/native"
 )
 
-func TestGenerateCodecFileFormatsCleanly(t *testing.T) {
-	src, err := GenerateCodecFile(protocol.NativePackageMetadata{
-		PackageHash: "abc123def456",
-		ProtocolID:  "openai-chat-completions",
-		DecodeEventSlots: map[string]int{
-			"response": 0, "model": 1, "started": 2, "created": 3,
+func TestGenerateCodecFromIRForOpenAIChatAndCustomProtocol(t *testing.T) {
+	// 1. OpenAI-Chat structural kernel
+	src, err := GenerateCodecFromIR(native.CompiledIR{
+		Metadata: native.PackageMetadata{
+			PackageHash: "abc123def456",
+			ProtocolID:  "openai-chat-completions",
 		},
-		DecodeEventIndexes:   map[string]int{"items": 0},
-		DecodeStreamNS:       map[string]int{"choice_content": 0},
-		DecodeStreamEntities: map[string]int{"content": 0},
-		EncodeEventSlots: map[string]int{
-			"attributes": 0, "hasFailed": 1, "hasGlobalMetadata": 2, "hasStarted": 3, "model": 4, "response": 5,
+		Kernel:             native.KernelOpenAIChat,
+		ContinuationMarker: "elysia_continuation",
+		OpenAIChatStream: native.OpenAIChatStreamConfig{
+			DecodeSlotResponse: 0, DecodeSlotModel: 1, DecodeSlotStarted: 2, DecodeSlotCreated: 3,
 		},
-		EncodeEventIndexes:   map[string]int{"targetItems": 0},
-		EncodeStreamNS:       map[string]int{"choice_content": 0},
-		EncodeStreamEntities: map[string]int{"content": 0},
-	})
+	}, "builtin")
 	if err != nil {
-		t.Fatalf("GenerateCodecFile failed: %v", err)
+		t.Fatalf("GenerateCodecFromIR(OpenAIChat) failed: %v", err)
 	}
 	formatted, err := format.Source(src)
 	if err != nil {
-		t.Fatalf("generated source failed gofmt: %v", err)
+		t.Fatalf("generated OpenAIChat source failed gofmt: %v", err)
 	}
-	if !strings.Contains(string(formatted), `"abc123def456"`) {
-		t.Fatalf("expected pinned PackageHash in output:\n%s", string(formatted))
+	if !strings.Contains(string(formatted), `"abc123def456"`) || !strings.Contains(string(formatted), `NativeDecodeOpenAIChatRequest`) {
+		t.Fatalf("unexpected OpenAIChat output:\n%s", string(formatted))
+	}
+
+	// 2. Arbitrary user-authored custom protocol via generic IR -> Go emitter!
+	customSrc, err := GenerateCodecFromIR(native.CompiledIR{
+		Metadata: native.PackageMetadata{
+			PackageHash: "custom998877",
+			ProtocolID:  "acme-prompt-v1",
+		},
+		Kernel: native.KernelGeneric,
+		Request: native.RequestIR{
+			Supported:      true,
+			ModelKey:       "model_id",
+			PromptKey:      "prompt",
+			PromptRole:     `"user"`,
+			RequiredKeys:   []string{"model_id", "prompt"},
+			CanSpliceModel: true,
+			PreserveNative: true,
+			Fields: []native.RequestFieldSpec{
+				{WireKey: "model_id", Type: native.FieldString, Required: true, TargetSlot: "model"},
+				{WireKey: "prompt", Type: native.FieldString, Required: true, TargetSlot: "prompt"},
+				{WireKey: "temp", Type: native.FieldNumber, TargetSlot: "param", ParamName: "temperature"},
+			},
+		},
+		Response: native.ResponseIR{
+			Supported:      true,
+			IDKey:          "resp_id",
+			ModelKey:       "model_id",
+			TextKey:        "reply",
+			StatusStatic:   `"completed"`,
+			CanSpliceModel: true,
+			PreserveNative: true,
+		},
+	}, "custompkg")
+	if err != nil {
+		t.Fatalf("GenerateCodecFromIR(custom) failed: %v", err)
+	}
+	customFormatted, err := format.Source(customSrc)
+	if err != nil {
+		t.Fatalf("generated custom source failed gofmt: %v", err)
+	}
+	text := string(customFormatted)
+	for _, want := range []string{
+		`package custompkg`,
+		`"custom998877"`,
+		`NativeDecodeGenericRequest`,
+		`NativeEncodeGenericRequest`,
+		`NativeDecodeGenericResponse`,
+		`NativeEncodeGenericResponse`,
+		`"model_id"`,
+		`"prompt"`,
+		`"reply"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in generated custom codec:\n%s", want, text)
+		}
 	}
 }

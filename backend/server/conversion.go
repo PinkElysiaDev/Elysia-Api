@@ -105,6 +105,7 @@ func (s *Server) prepareBindingUpdate(ctx context.Context, view conversionRegist
 }
 
 func (s *Server) verifyConversionBindings(ctx context.Context, view conversionRegistry, policies []storage.ConversionPolicyRecord, bindings []storage.ProtocolBinding, scopes ...conversionBindingScope) ([]storage.ProtocolBinding, error) {
+	defer tightenSetupGC()()
 	scope := conversionBindingScope{}
 	if len(scopes) > 0 {
 		scope = scopes[0]

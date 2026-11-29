@@ -24,8 +24,9 @@ type Store struct {
 type LogStore struct {
 	db          *sql.DB
 	readDB      *sql.DB
-	usageInsert *sql.Stmt
-	usageRollup *sql.Stmt
+	usageInsert      *sql.Stmt
+	usageInsertBatch *sql.Stmt
+	usageRollup      *sql.Stmt
 	path        string
 	closeOnce   sync.Once
 	closeErr    error

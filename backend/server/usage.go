@@ -168,9 +168,16 @@ type usageBodyOptions struct {
 	externalize bool
 }
 
+var shortTokenHashCache sync.Map
+
 func shortTokenHash(token string) string {
+	if cached, ok := shortTokenHashCache.Load(token); ok {
+		return cached.(string)
+	}
 	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])[:8]
+	h := hex.EncodeToString(sum[:])[:8]
+	shortTokenHashCache.Store(token, h)
+	return h
 }
 
 func (s *Server) initUsageRecord(ctx context.Context, c *app.RequestContext, start time.Time, body []byte, inputFormat builtin.FormatType) *usageRecord {
@@ -1262,7 +1269,7 @@ const (
 )
 
 const (
-	usageBatchCapacity = 64
+	usageBatchCapacity = 256
 	usageFlushInterval = 50 * time.Millisecond
 	usageWriteTimeout  = 5 * time.Second
 	usageWriteAttempts = 3
@@ -1292,6 +1299,7 @@ func (s *Server) startUsageWriter() {
 	}
 	writer := &usageWriterState{queue: make(chan *usageRecord, usageQueueCapacity)}
 	s.usageWriter = writer
+	s.usageWriterPtr.Store(writer)
 	s.usageStatsMu.Lock()
 	s.usageStats.Closed = false
 	s.usageStatsMu.Unlock()
@@ -1335,10 +1343,7 @@ func (writer *usageWriterState) run(persist func([]*usageRecord)) {
 }
 
 func (s *Server) usageWriterSnapshot() *usageWriterState {
-	s.usageWriterMu.Lock()
-	w := s.usageWriter
-	s.usageWriterMu.Unlock()
-	return w
+	return s.usageWriterPtr.Load()
 }
 
 // stopUsageWriter 关闭队列并等待 writer 把剩余记录冲刷落库。幂等；
@@ -1361,6 +1366,7 @@ func (s *Server) stopUsageWriter() {
 	s.usageWriterMu.Lock()
 	if s.usageWriter == w {
 		s.usageWriter = nil
+		s.usageWriterPtr.Store(nil)
 	}
 	s.usageWriterMu.Unlock()
 }
@@ -1497,18 +1503,8 @@ func (s *Server) enqueueUsageRecord(record *usageRecord) bool {
 	if w == nil {
 		return false
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	payloadBytes := usageRetainedPayloadBytes(record)
-	if w.closed || len(w.queue) == cap(w.queue) || payloadBytes > usageQueuePayloadBytes-w.retainedBytes {
-		s.usageStatsMu.Lock()
-		s.usageStats.Synchronous++
-		s.usageStatsMu.Unlock()
-		return false
-	}
-	// 深拷贝：浅拷贝会让 copied 的切片字段与原记录共享底层数组，一旦调用方
-	// 在入队后继续 append（RetryEvents 等）即与 writer goroutine 读取竞争。
-	// downstream 捕获器的内容已在 recordUsage 物化进 DownstreamResponse，置 nil 断开指针别名。
+	// Deep-copy outside w.mu so concurrent workers never stall on allocation while holding the queue lock.
 	copied := *record
 	copied.ProtocolUsage = protocol.CloneUsage(record.ProtocolUsage)
 	if record.Delivery != nil {
@@ -1522,9 +1518,19 @@ func (s *Server) enqueueUsageRecord(record *usageRecord) bool {
 	copied.pendingStreamEvents = cloneSlice(record.pendingStreamEvents)
 	copied.assets = record.assets.snapshotForPersistence()
 	copied.downstream = nil
+
+	w.mu.Lock()
+	if w.closed || len(w.queue) == cap(w.queue) || payloadBytes > usageQueuePayloadBytes-w.retainedBytes {
+		w.mu.Unlock()
+		s.usageStatsMu.Lock()
+		s.usageStats.Synchronous++
+		s.usageStatsMu.Unlock()
+		return false
+	}
 	w.retainedBytes += payloadBytes
 	// All senders and close hold w.mu; the checked slot cannot disappear.
 	w.queue <- &copied
+	w.mu.Unlock()
 	return true
 }
 

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"weak"
+
+	"github.com/elysia-api/backend/protocol/native"
 )
 
 // --- compiler.go ---
@@ -152,7 +154,11 @@ type compiledMapping struct {
 	canReuseResponseReplay bool
 	readsResponseIntent    bool
 	nativeWhen             runtimeExpression
-	finalCheck             runtimeExpression
+	finalCheck                  runtimeExpression
+	finalCheckEmptyOK           bool
+	finalCheckDefaultStorageOK  bool
+	finalCheckOnlyStorage       bool
+	finalCheckWireKeys          []string
 	deliveryRanges         []compiledDeliveryRange
 	semanticRanges         []compiledDeliveryRange
 	streamObserver         runtimeExpression
@@ -180,6 +186,11 @@ type Compiled struct {
 	// stores only reproducible offline evidence, never request/runtime state.
 	verification       *verificationMemo
 	nativeCodec        *NativeProtocolCodec
+	nativeIR           *native.CompiledIR
+	specName           string
+	hasPathParams      bool
+	hasJobControl      bool
+	hasSessionOp       bool
 	identity           Identity
 	definition         *packageArchive
 	hash               string
@@ -344,6 +355,26 @@ func (compiled *Compiled) OperationRoutes() func(func(string, OperationRoute) bo
 			}
 		}
 	}
+}
+
+// SpecName returns the authored display name of the compiled protocol package
+// without decompressing or decoding the archived package JSON.
+func (compiled *Compiled) SpecName() string { return compiled.specName }
+
+// HasPathParams reports whether any compiled operation path uses `{param}` templates.
+func (compiled *Compiled) HasPathParams() bool { return compiled.hasPathParams }
+
+// HasJobControlOperations reports whether any compiled operation handles async job control.
+func (compiled *Compiled) HasJobControlOperations() bool { return compiled.hasJobControl }
+
+// HasSessionOperations reports whether any compiled operation handles WebSocket sessions.
+func (compiled *Compiled) HasSessionOperations() bool { return compiled.hasSessionOp }
+
+// OperationReadOnly returns a shallow read-only copy of the compiled operation
+// without cloning nested maps/schemas. Callers must not mutate nested fields.
+func (compiled *Compiled) OperationReadOnly(name string) (Operation, bool) {
+	operation, exists := compiled.operations[name]
+	return operation, exists
 }
 
 // Operation copies only the selected operation; callers own every mutable field.

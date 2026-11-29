@@ -61,9 +61,7 @@ func (transport *ProtocolTransport) sendProtocolRequest(request *http.Request, o
 		return transport.sendStreamRequest(request, time.Duration(idleMillis)*time.Millisecond)
 	}
 	if operation.Kind == "submit" || operation.Kind == "status" || operation.Kind == "result" || operation.Kind == "cancel" || operation.Kind == "models" || operation.Kind == "count_tokens" {
-		transport.client.mu.RLock()
-		copy := *transport.client.client
-		transport.client.mu.RUnlock()
+		copy := *transport.client.client.Load()
 		copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		client = &copy
 	}

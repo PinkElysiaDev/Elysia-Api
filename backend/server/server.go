@@ -55,6 +55,10 @@ type Server struct {
 	preparationOnce sync.Once
 	preparation     *admission.Limiter
 
+	continuationCodecMu  sync.RWMutex
+	continuationCodecKey string
+	continuationCodec    *protocol.ContinuationCodec
+
 	refreshJobs   sourceRefreshJobs
 	catalog       *modelCatalog
 	healthChecker *healthChecker
@@ -62,6 +66,7 @@ type Server struct {
 	// Request producers stop before usage persistence is canceled and drained.
 	usageWriterMu    sync.Mutex
 	usageWriter      *usageWriterState
+	usageWriterPtr   atomic.Pointer[usageWriterState]
 	usageWriteGen    atomic.Uint64 // Reset discards queued records from old generations.
 	usageSeq         atomic.Uint64
 	usageWriteCtx    context.Context
@@ -194,6 +199,7 @@ func applyAffinity(candidates []config.ModelRef, stickyModel string) []config.Mo
 // --- bootstrap.go ---
 
 func New(cfg *config.Config) *Server {
+	defer tightenSetupGC()()
 
 	engine := newHTTPEngine(cfg)
 	server := &Server{
@@ -638,8 +644,12 @@ func (s *Server) requestLogging() app.HandlerFunc {
 		id := usageRequestID(started)
 		c.Set("requestID", id)
 		c.Header("X-Elysia-Request-Id", id)
-		logger := s.Logger().Component("http").With().Str("request_id", id).Logger()
-		ctx = logger.WithContext(ctx)
+		var logger zerolog.Logger
+		debugEnabled := s.Logger().Enabled(zerolog.DebugLevel)
+		if debugEnabled {
+			logger = s.Logger().Component("http").With().Str("request_id", id).Logger()
+			ctx = logger.WithContext(ctx)
+		}
 		trackHTTPDelivery(ctx, c)
 		// Middleware return only ends application dispatch. Hertz still owns
 		// BodyStream/hijack I/O; log from Finish before the lifecycle lease exits.
@@ -651,7 +661,11 @@ func (s *Server) requestLogging() app.HandlerFunc {
 				level = zerolog.ErrorLevel
 			}
 			if s.Logger().Enabled(level) {
-				logger.WithLevel(level).Err(transportErr).
+				l := logger
+				if !debugEnabled {
+					l = s.Logger().Component("http").With().Str("request_id", id).Logger()
+				}
+				l.WithLevel(level).Err(transportErr).
 					Interface("delivery", delivery.result).
 					Str("method", string(c.Method())).Str("path", string(c.Path())).
 					Int("status_code", c.Response.StatusCode()).Int64("duration_ms", time.Since(started).Milliseconds()).
@@ -664,7 +678,11 @@ func (s *Server) requestLogging() app.HandlerFunc {
 		})
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				logger.Error().Interface("panic", recovered).Bytes("stack", debug.Stack()).Msg("request panic")
+				l := logger
+				if !debugEnabled {
+					l = s.Logger().Component("http").With().Str("request_id", id).Logger()
+				}
+				l.Error().Interface("panic", recovered).Bytes("stack", debug.Stack()).Msg("request panic")
 				recoverHTTPResponse(c)
 			}
 		}()
@@ -911,6 +929,61 @@ func (s *Server) findGroupByName(name string) *config.ModelGroupConfig {
 		}
 	}
 	return nil
+}
+
+var (
+	setupGCTightenMu    sync.Mutex
+	setupGCTightenDepth int
+	setupGCPrevPercent  int
+	setupGCPrevLimit    int64
+)
+
+// tightenSetupGC temporarily tightens GOGC and Go's soft memory limit during
+// heavy cold-boot compilation and admin binding verification so transient
+// compiler/decoder graphs never permanently inflate Windows PeakWorkingSetSize.
+// Nested calls are reentrant and restore the exact prior settings on exit.
+func tightenSetupGC() func() {
+	setupGCTightenMu.Lock()
+	if setupGCTightenDepth == 0 {
+		setupGCPrevPercent = debug.SetGCPercent(10)
+		setupGCPrevLimit = debug.SetMemoryLimit(24 << 20)
+	}
+	setupGCTightenDepth++
+	setupGCTightenMu.Unlock()
+	return func() {
+		setupGCTightenMu.Lock()
+		setupGCTightenDepth--
+		if setupGCTightenDepth == 0 {
+			debug.FreeOSMemory()
+			debug.SetMemoryLimit(setupGCPrevLimit)
+			debug.SetGCPercent(setupGCPrevPercent)
+		}
+		setupGCTightenMu.Unlock()
+	}
+}
+
+func (s *Server) getContinuationCodec() *protocol.ContinuationCodec {
+	key := s.config.GetDBEncryptionKey()
+	if len(key) == 0 {
+		return nil
+	}
+	keyStr := string(key)
+	s.continuationCodecMu.RLock()
+	if s.continuationCodec != nil && s.continuationCodecKey == keyStr {
+		codec := s.continuationCodec
+		s.continuationCodecMu.RUnlock()
+		return codec
+	}
+	s.continuationCodecMu.RUnlock()
+	codec, err := protocol.NewContinuationCodec(key)
+	if err != nil {
+		return nil
+	}
+	s.continuationCodecMu.Lock()
+	s.continuationCodecKey = keyStr
+	s.continuationCodec = codec
+	s.continuationCodecMu.Unlock()
+	return codec
 }
 
 func (s *Server) findAccessToken(token string) (config.AccessToken, bool) {

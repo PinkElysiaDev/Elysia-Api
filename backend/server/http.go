@@ -392,29 +392,30 @@ func newHTTPDisconnectMonitor(probe func(syscall.RawConn) (bool, error)) *httpDi
 	}
 }
 
+type httpSocketInfo struct {
+	conn   net.Conn
+	raw    syscall.RawConn
+	rawErr error
+}
+
 func (monitor *httpDisconnectMonitor) middleware() app.HandlerFunc {
 	return func(ctx context.Context, request *app.RequestContext) {
-		conn, ok := ctx.Value(httpSocketKey{}).(net.Conn)
-		if !ok {
+		info, ok := ctx.Value(httpSocketKey{}).(httpSocketInfo)
+		if !ok || info.conn == nil {
 			// In-memory handler calls have no transport to observe.
 			request.Next(ctx)
 			return
 		}
-		ctx, finish := monitor.watch(ctx, conn)
+		ctx, finish := monitor.watch(ctx, info)
 		onHTTPComplete(request, finish)
 		request.Next(ctx)
 	}
 }
 
-func (monitor *httpDisconnectMonitor) watch(ctx context.Context, conn net.Conn) (context.Context, func()) {
+func (monitor *httpDisconnectMonitor) watch(ctx context.Context, info httpSocketInfo) (context.Context, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
-	watch := &httpDisconnectWatch{cancel: cancel}
-	var err error
-	if socket, ok := conn.(syscall.Conn); ok {
-		watch.raw, err = socket.SyscallConn()
-	} else {
-		err = fmt.Errorf("accepted connection %T does not expose a native socket", conn)
-	}
+	watch := &httpDisconnectWatch{cancel: cancel, raw: info.raw}
+	err := info.rawErr
 	if err != nil {
 		watch.isDisabled = true
 	}
@@ -442,14 +443,7 @@ func (monitor *httpDisconnectMonitor) watch(ctx context.Context, conn net.Conn) 
 		cancel(nil)
 		monitor.mu.Lock()
 		delete(monitor.watches, watch)
-		isIdle := len(monitor.watches) == 0
 		monitor.mu.Unlock()
-		if isIdle {
-			select {
-			case monitor.wake <- struct{}{}:
-			default:
-			}
-		}
 	}
 }
 
@@ -457,15 +451,31 @@ func (monitor *httpDisconnectMonitor) run() {
 	defer monitor.workers.Done()
 	ticker := time.NewTicker(httpDisconnectInterval)
 	defer ticker.Stop()
+	idleTicks := 0
 	for {
 		monitor.mu.Lock()
-		if monitor.isClosed || len(monitor.watches) == 0 {
-			// Registration and idle exit share the lock: a new request either
-			// belongs to this loop or starts its replacement.
+		if monitor.isClosed {
 			monitor.isRunning = false
 			monitor.mu.Unlock()
 			return
 		}
+		if len(monitor.watches) == 0 {
+			idleTicks++
+			if idleTicks >= 3 {
+				// Registration and idle exit share the lock: a new request either
+				// belongs to this loop or starts its replacement.
+				monitor.isRunning = false
+				monitor.mu.Unlock()
+				return
+			}
+			monitor.mu.Unlock()
+			select {
+			case <-ticker.C:
+			case <-monitor.stop:
+			}
+			continue
+		}
+		idleTicks = 0
 		watches := make([]*httpDisconnectWatch, 0, len(monitor.watches))
 		for watch := range monitor.watches {
 			if !watch.isDisabled {
@@ -589,20 +599,32 @@ func (transport *httpDisconnectTransport) Close() error {
 func newHTTPEngine(cfg *config.Config, extra ...hconfig.Option) *route.Engine {
 	hertzLoggingOnce.Do(func() { hlog.SetLogger(&hertzLogger{}) })
 	disconnect := newPlatformDisconnectMonitor()
+	maxPreRead := 64 << 10
+	if cfg != nil {
+		if mb := cfg.GetMaxBodyBytes(); mb > 0 && mb < int64(maxPreRead) {
+			maxPreRead = int(mb)
+		}
+	}
 	options := []hconfig.Option{
 		// Large multimodal bodies need bounded streaming reads. Windows supplies
 		// its own socket observation because connstate does not support it.
 		hserver.WithTransport(disconnect.transport),
 		hserver.WithOnAccept(func(conn net.Conn) context.Context {
-			return context.WithValue(context.Background(), httpSocketKey{}, conn)
+			info := httpSocketInfo{conn: conn}
+			if socket, ok := conn.(syscall.Conn); ok {
+				info.raw, info.rawErr = socket.SyscallConn()
+			} else if conn != nil {
+				info.rawErr = fmt.Errorf("accepted connection %T does not expose a native socket", conn)
+			}
+			return context.WithValue(context.Background(), httpSocketKey{}, info)
 		}),
 		hserver.WithTracer(httpCompletionTracer{}),
 		hserver.WithTraceLevel(stats.LevelDisabled),
 		hserver.WithStreamBody(true),
-		// Enter the handler after a bounded prefix, before buffering full payloads.
-		// The application reserves capacity before reading and enforces its own
-		// hot-reloadable, per-protocol body budgets.
-		hserver.WithMaxRequestBodySize(1),
+		// Enter the handler after a bounded prefix, before buffering large uploads.
+		// Small JSON bodies (<= 64 KiB) avoid streaming-body pool overhead while
+		// still enforcing per-protocol body budgets and preparation admission.
+		hserver.WithMaxRequestBodySize(maxPreRead),
 		hserver.WithMaxKeepBodySize(64 << 10),
 		hserver.WithDisablePreParseMultipartForm(true),
 		hserver.WithSenseClientDisconnection(disconnect == nil),
@@ -1323,7 +1345,12 @@ func (r *httpRequests) wait() { r.workers.Wait() }
 func (s *Server) requestLifecycle() app.HandlerFunc {
 	s.initLifecycle()
 	return func(ctx context.Context, c *app.RequestContext) {
-		conn, _ := ctx.Value(httpSocketKey{}).(net.Conn)
+		var conn net.Conn
+		if info, ok := ctx.Value(httpSocketKey{}).(httpSocketInfo); ok {
+			conn = info.conn
+		} else {
+			conn, _ = ctx.Value(httpSocketKey{}).(net.Conn)
+		}
 		if !s.httpRequests.enter(c, conn) {
 			c.AbortWithMsg("server is shutting down", http.StatusServiceUnavailable)
 			return

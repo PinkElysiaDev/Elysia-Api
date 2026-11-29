@@ -68,7 +68,7 @@ func TestProxyHTTPSConnectPreservesTLSAndHidesProxyCredentialsFromUpstream(t *te
 	response.Body.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(upstream.Certificate())
-	transport.transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	transport.state.Load().transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	response, err = client.Get(upstream.URL)
 	if err != nil {
 		t.Fatal(err)

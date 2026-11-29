@@ -362,6 +362,7 @@ func (s *Server) adminListSources(ctx context.Context, c *app.RequestContext) {
 }
 
 func (s *Server) adminUpsertSource(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	_, okStore := s.requireStore(ctx, c)
 	if !okStore {
 		return
@@ -702,6 +703,7 @@ func (s *Server) adminListGroups(ctx context.Context, c *app.RequestContext) {
 }
 
 func (s *Server) adminUpsertGroup(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	store, okStore := s.requireStore(ctx, c)
 	if !okStore {
 		return
@@ -796,6 +798,7 @@ func (s *Server) adminRevealToken(ctx context.Context, c *app.RequestContext) {
 }
 
 func (s *Server) adminUpsertToken(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	store, okStore := s.requireStore(ctx, c)
 	if !okStore {
 		return

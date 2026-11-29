@@ -12,10 +12,12 @@ import (
 	"iter"
 	"maps"
 	"net/http"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -59,7 +61,7 @@ func (s *Server) resolveBindingConversions(ctx context.Context, view conversionR
 			continue
 		}
 		for _, model := range references {
-			for name, operation := range upstream.Operations() {
+			for name, operation := range upstream.OperationRoutes() {
 				if (operation.Kind != "generate" && operation.Kind != "submit" && operation.Kind != "session") || !slices.Contains(binding.Binding.Transports, operation.Transport) || (binding.Binding.Operation != "" && binding.Binding.Operation != name) {
 					continue
 				}
@@ -71,7 +73,8 @@ func (s *Server) resolveBindingConversions(ctx context.Context, view conversionR
 					return nil, err
 				}
 				if conversion.ContextDependent() {
-					conversion = conversion.WithVerificationContext(protocol.ConversionContext{Source: ingress.Identity(), Target: upstream.Identity(), Model: model.Identifier(), Operation: name, Transport: operation.Transport, Reasoning: binding.Binding.Reasoning, InterleavedThinking: operation.IsInterleavedThinking})
+					fullOp, _ := upstream.OperationReadOnly(name)
+					conversion = conversion.WithVerificationContext(protocol.ConversionContext{Source: ingress.Identity(), Target: upstream.Identity(), Model: model.Identifier(), Operation: name, Transport: operation.Transport, Reasoning: binding.Binding.Reasoning, InterleavedThinking: fullOp.IsInterleavedThinking})
 				}
 				key := bindingConversionKey{ingress.Hash(), upstream.Hash(), conversion.Hash, conversion.ContextHash()}
 				if !seen[key] {
@@ -117,6 +120,7 @@ func hasCurrentBindingRejection(binding storage.ProtocolBinding, err error) bool
 // --- protocol_binding.go ---
 
 func (s *Server) adminProtocolBindings(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	bindings, err := s.store.ListProtocolBindings(ctx)
 	if err != nil {
 		respondProtocolError(ctx, c, err)
@@ -126,6 +130,7 @@ func (s *Server) adminProtocolBindings(ctx context.Context, c *app.RequestContex
 }
 
 func (s *Server) adminSaveProtocolBinding(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if !ok {
 		return
@@ -283,7 +288,7 @@ func makeProtocolBinding(key storage.BindingKey, compiled *protocol.Compiled) st
 	capabilities := compiled.DeclaredCapabilities()
 	transports := []protocol.Transport{}
 	hasTransport := map[protocol.Transport]bool{}
-	for _, operation := range compiled.Operations() {
+	for _, operation := range compiled.OperationRoutes() {
 		if operation.Kind != "generate" || hasTransport[operation.Transport] {
 			continue
 		}
@@ -317,15 +322,13 @@ func (s *Server) adminEnabledProtocols(ctx context.Context, c *app.RequestContex
 	items := make([]enabledProtocol, 0, len(view.IDs()))
 	for _, id := range view.IDs() {
 		compiled, _ := view.Pin(id)
-		item := enabledProtocol{ID: id, Revision: compiled.Hash(), Preset: protocol.IsPresetProtocolID(id), Capabilities: compiled.DeclaredCapabilities(), HasAgentPolicy: compiled.HasAgentPolicy(), Directions: []protocol.Direction{}}
-		document, _ := compiled.Package()
-		item.Name = document.Spec.Name
+		item := enabledProtocol{ID: id, Name: compiled.SpecName(), Revision: compiled.Hash(), Preset: protocol.IsPresetProtocolID(id), Capabilities: compiled.DeclaredCapabilities(), HasAgentPolicy: compiled.HasAgentPolicy(), Directions: []protocol.Direction{}}
 		for _, direction := range protocol.DirectionCatalog() {
 			if compiled.Supports(direction) {
 				item.Directions = append(item.Directions, direction)
 			}
 		}
-		for _, operation := range compiled.Operations() {
+		for _, operation := range compiled.OperationRoutes() {
 			item.CanGenerate = item.CanGenerate || ((operation.Kind == "generate" || operation.Kind == "submit" || operation.Kind == "session") && compiled.Supports(protocol.EncodeRequest))
 			item.HasModelDiscovery = item.HasModelDiscovery || operation.Kind == "models"
 		}
@@ -1076,10 +1079,6 @@ func (s *Server) refreshAndPublishProtocols(ctx context.Context, service *protoc
 
 func (s *Server) refreshProtocolCompilation(ctx context.Context, compilation *protocol.CompilationSession, isPresetOnly bool) error {
 	started := time.Now()
-	_, _, changed, err := s.prepareProtocolRefresh(ctx, compilation, isPresetOnly)
-	if err != nil || !changed {
-		return err
-	}
 	baseline, err := s.store.ProtocolUpgradeBaseline(ctx)
 	if err != nil {
 		return err
@@ -1340,6 +1339,7 @@ func (s *Server) prepareProtocolRefresh(ctx context.Context, compilation *protoc
 		if err := plan.ensureProtocol(identity.Spec.ID, value, true); err != nil {
 			return fail(fmt.Errorf("preset %s recovery: %w", identity.Spec.ID, err))
 		}
+		runtime.GC()
 	}
 	for _, id := range requiredPresetIDs {
 		if plan.definitions[id] == nil {
@@ -1628,6 +1628,7 @@ func respondProtocolError(ctx context.Context, c *app.RequestContext, err error)
 }
 
 func (s *Server) adminProtocolDrafts(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if !ok {
 		return
@@ -1665,6 +1666,7 @@ func (s *Server) adminProtocolDrafts(ctx context.Context, c *app.RequestContext)
 }
 
 func (s *Server) adminProtocolSchemaV2(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if ok {
 		respondOK(ctx, c, service.Schema())
@@ -1785,6 +1787,7 @@ func (s *Server) adminProtocolRevisions(ctx context.Context, c *app.RequestConte
 }
 
 func (s *Server) adminProtocolRevision(ctx context.Context, c *app.RequestContext) {
+	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if !ok {
 		return
@@ -1929,40 +1932,49 @@ func (s *Server) adminProtocolCombination(ctx context.Context, c *app.RequestCon
 // --- protocol_revision_uses.go ---
 
 type protocolRevisionUses struct {
-	mu     sync.Mutex
-	counts map[string]int
+	mu     sync.RWMutex
+	counts map[string]*atomic.Int64
 }
 
 func (uses *protocolRevisionUses) acquire(id, hash string) func() {
+	key := id + "/" + hash
+	uses.mu.RLock()
+	counter := uses.counts[key]
+	if counter != nil {
+		counter.Add(1)
+		uses.mu.RUnlock()
+		return func() { counter.Add(-1) }
+	}
+	uses.mu.RUnlock()
+
 	uses.mu.Lock()
 	if uses.counts == nil {
-		uses.counts = map[string]int{}
+		uses.counts = map[string]*atomic.Int64{}
 	}
-	key := id + "/" + hash
-	uses.counts[key]++
+	counter = uses.counts[key]
+	if counter == nil {
+		counter = &atomic.Int64{}
+		uses.counts[key] = counter
+	}
+	counter.Add(1)
 	uses.mu.Unlock()
-	return func() {
-		uses.mu.Lock()
-		defer uses.mu.Unlock()
-		uses.counts[key]--
-		if uses.counts[key] == 0 {
-			delete(uses.counts, key)
-		}
-	}
+	return func() { counter.Add(-1) }
 }
 func (uses *protocolRevisionUses) references(id, hash string) []storage.ProtocolReference {
-	uses.mu.Lock()
-	defer uses.mu.Unlock()
+	uses.mu.RLock()
+	defer uses.mu.RUnlock()
 	items := []storage.ProtocolReference{}
-	if count := uses.counts[id+"/"+hash]; count > 0 {
-		items = append(items, storage.ProtocolReference{Kind: "in_flight", ID: fmt.Sprint(count), Name: "进行中的请求或会话"})
+	if counter := uses.counts[id+"/"+hash]; counter != nil {
+		if count := counter.Load(); count > 0 {
+			items = append(items, storage.ProtocolReference{Kind: "in_flight", ID: fmt.Sprint(count), Name: "进行中的请求或会话"})
+		}
 	}
 	return items
 }
 func (uses *protocolRevisionUses) exclusive(id, hash string, commit func() error) error {
 	uses.mu.Lock()
 	defer uses.mu.Unlock()
-	if uses.counts[id+"/"+hash] > 0 {
+	if counter := uses.counts[id+"/"+hash]; counter != nil && counter.Load() > 0 {
 		return protocol.ErrRevisionConflict
 	}
 	return commit()

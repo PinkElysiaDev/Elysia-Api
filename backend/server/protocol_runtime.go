@@ -23,6 +23,7 @@ import (
 func (s *Server) initializeProtocolRuntime(ctx context.Context) (err error) {
 	s.protocolStartupMu.Lock()
 	defer s.protocolStartupMu.Unlock()
+	defer tightenSetupGC()()
 	defer func() { s.recordProtocolRuntimeFailure(err) }()
 	started := time.Now()
 	s.isProtocolRuntimeRequired.Store(true)
@@ -179,16 +180,37 @@ func (s *Server) readGatewayRequest(ctx context.Context, c *app.RequestContext, 
 	if !budgetOK {
 		return "", false
 	}
-	reader, limit, declared, err := s.preparedProtocolBody(ctx, c, compiled)
 	var body string
-	if err == nil {
-		body, err = protocol.ReadBoundedBodyText(reader, limit, declared)
-		if err == nil {
-			err = checkProtocolBodyLength(len(body), declared)
+	var err error
+	if !c.Request.IsBodyStream() {
+		limit := compiled.RequestLimits(ctx).BufferBytes
+		raw := c.Request.Body()
+		declared := int64(c.Request.Header.ContentLength())
+		reservation := int64(limit)
+		if declared >= 0 {
+			reservation = min(reservation, max(1, declared))
 		}
-	}
-	if err == nil {
-		return body, true
+		if err = s.acquireGatewayPreparation(ctx, c, reservation); err != nil {
+			err = &gatewayFailure{preparationStatus(err), err}
+		} else if len(raw) > limit {
+			err = &protocol.ResourceLimitError{Metric: "bytes", Limit: limit, Observed: len(raw)}
+		} else if err = checkProtocolBodyLength(len(raw), declared); err == nil {
+			return string(raw), true
+		}
+	} else {
+		var reader io.Reader
+		var limit int
+		var declared int64
+		reader, limit, declared, err = s.preparedProtocolBody(ctx, c, compiled)
+		if err == nil {
+			body, err = protocol.ReadBoundedBodyText(reader, limit, declared)
+			if err == nil {
+				err = checkProtocolBodyLength(len(body), declared)
+			}
+		}
+		if err == nil {
+			return body, true
+		}
 	}
 	var preparation *gatewayFailure
 	if errors.As(err, &preparation) {
@@ -731,7 +753,7 @@ func (s *Server) prepareTokenCountPlan(ctx context.Context, c *app.RequestContex
 	if err != nil {
 		return nil, err
 	}
-	plan.request, err = s.decodeGatewayRequest(ctx, c, selection.view, conversions, plan, selection.path, decoder, input, options, record)
+	plan.request, _, err = s.decodeGatewayRequest(ctx, c, selection.view, conversions, plan, selection.path, decoder, "", input, options, record)
 	if err == nil {
 		err = plan.ingress.CheckOperationValueInput(ctx, plan.operationName, input)
 	}

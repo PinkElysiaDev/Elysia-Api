@@ -244,12 +244,12 @@ var (
 	gatewayStreamFalseVal = func() protocol.Value { v, _ := protocol.ParseValueText("false"); return v }()
 )
 
-func (s *Server) prepareGatewayRequest(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, path string, input protocol.Value, decodeOptions, operationOptions protocol.EvaluationContext, record *usageRecord) error {
-	request, err := s.decodeGatewayRequest(ctx, c, view, conversions, plan, path, plan.ingress, input, decodeOptions, record)
+func (s *Server) prepareGatewayRequest(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, path string, body string, input protocol.Value, decodeOptions, operationOptions protocol.EvaluationContext, record *usageRecord) error {
+	request, resolvedInput, err := s.decodeGatewayRequest(ctx, c, view, conversions, plan, path, plan.ingress, body, input, decodeOptions, record)
 	if err != nil {
 		return err
 	}
-	if err := plan.ingress.CheckScopedOperationValueInput(ctx, plan.operationName, input, decodeOptions); err != nil {
+	if err := plan.ingress.CheckScopedOperationValueInput(ctx, plan.operationName, resolvedInput, decodeOptions); err != nil {
 		return err
 	}
 	plan.request = request
@@ -305,21 +305,25 @@ func (s *Server) prepareGatewayRequest(ctx context.Context, c *app.RequestContex
 	return nil
 }
 
-func (s *Server) decodeGatewayRequest(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, path string, decoder *protocol.Compiled, input protocol.Value, options protocol.EvaluationContext, record *usageRecord) (*protocol.Request, error) {
+func (s *Server) decodeGatewayRequest(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, path string, decoder *protocol.Compiled, body string, input protocol.Value, options protocol.EvaluationContext, record *usageRecord) (*protocol.Request, protocol.Value, error) {
 	if err := view.CheckDocumentRevision(ctx, decoder, protocol.DecodeRequest); err != nil {
-		return nil, err
+		return nil, protocol.Value{}, err
 	}
 	options = options.WithReadOnlyScopeResolver()
 	options.ResolveRequestScope = func(request *protocol.Request) (protocol.Scope, error) {
 		if err := s.bindGatewayRoute(ctx, c, conversions.bindings, plan, path, request.Model, request.Parameters["stream"], record); err != nil {
 			return protocol.Scope{}, err
 		}
-		if err := s.collectGatewayCandidates(view, conversions.bindings, plan, record); err != nil {
+		if err := s.collectGatewayCandidates(view, conversions, plan, record); err != nil {
 			return protocol.Scope{}, err
 		}
 		return gatewayRequestScope(plan, protocol.HasScopedResources(request))
 	}
-	return decoder.DecodeRequestValue(ctx, input, options)
+	if input.IsZero() {
+		return decoder.DecodeRequestText(ctx, body, options)
+	}
+	req, err := decoder.DecodeRequestValue(ctx, input, options)
+	return req, input, err
 }
 
 func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, candidate gatewayCandidate, operationOptions protocol.EvaluationContext, history *continuationHistory) (_ gatewayCandidate, _ []protocol.ConversionIssue, err error) {
@@ -391,7 +395,7 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 	options := operationOptions
 	options.Scope, options.InterleavedThinking = candidate.scope, candidate.operation.IsInterleavedThinking
 	options.ClientOutput, options.Diagnostics = projected.ClientOutput, &protocol.DiagnosticSink{}
-	matched, err := matchGatewayCombinationChecked(ctx, plan.ingress, candidate, projected, constrained)
+	matched, err := matchGatewayCombinationChecked(ctx, plan.ingress, candidate, projected, constrained, conversions)
 	projected.Model = protocol.StringValue(candidate.model.Identifier())
 	if err != nil {
 		var failure *protocol.ConversionError
@@ -471,10 +475,38 @@ func gatewayMappingRejection(target protocol.Identity, issues []protocol.Convers
 
 // --- gateway_request_metadata.go ---
 
+var continuationSessionHeaders = [...]string{
+	"x-elysia-session-id",
+	"x-claude-code-session-id",
+	"claude-code-session-id",
+	"x-session-id",
+	"session_id",
+}
+
+func continuationSessionText(c *app.RequestContext, raw string) string {
+	for _, name := range continuationSessionHeaders {
+		if b := c.Request.Header.Peek(name); len(b) > 0 {
+			if value := strings.TrimSpace(string(b)); value != "" && len(value) <= 512 {
+				return value
+			}
+		}
+	}
+	if !protocol.FastContainsJSONKey(raw, "metadata") {
+		return ""
+	}
+	v, err := protocol.ParseValueText(raw)
+	if err != nil {
+		return ""
+	}
+	return continuationSession(c, v)
+}
+
 func continuationSession(c *app.RequestContext, v protocol.Value) string {
-	for _, name := range []string{"x-elysia-session-id", "x-claude-code-session-id", "claude-code-session-id", "x-session-id", "session_id"} {
-		if value := strings.TrimSpace(string(c.GetHeader(name))); value != "" && len(value) <= 512 {
-			return value
+	for _, name := range continuationSessionHeaders {
+		if raw := c.Request.Header.Peek(name); len(raw) > 0 {
+			if value := strings.TrimSpace(string(raw)); value != "" && len(value) <= 512 {
+				return value
+			}
 		}
 	}
 	if !protocol.FastContainsJSONKey(v.JSONString(), "metadata") {
@@ -687,10 +719,11 @@ type gatewayCandidate struct {
 	model         config.ModelRef
 	compiled      *protocol.Compiled
 	binding       protocol.Binding
-	operation     protocol.Operation
-	operationName string
-	scope         protocol.Scope
-	combinations  []protocol.CombinationReport
+	operation           protocol.Operation
+	operationName       string
+	scope               protocol.Scope
+	combinations        []protocol.CombinationReport
+	bindingContractHash string
 }
 
 type gatewayPlan struct {
@@ -716,12 +749,22 @@ func (s *Server) prepareGatewayPlan(ctx context.Context, c *app.RequestContext, 
 	if err != nil {
 		return nil, err
 	}
-	input, err := protocol.ParseObservedValueText(ctx, protocol.DecodeRequest, body)
-	if err != nil {
-		return nil, err
+	var input protocol.Value
+	hasPossibleCarrier := ingress.HasPossibleContinuationCarrierText(body)
+	if !ingress.HasNativeCodec() || hasPossibleCarrier {
+		input, err = protocol.ParseObservedValueText(ctx, protocol.DecodeRequest, body)
+		if err != nil {
+			return nil, err
+		}
 	}
 	ctx = protocol.WithDocumentMetrics(ctx, len(body))
-	plan := &gatewayPlan{ingress: ingress, session: continuationSession(c, input), bodyBytes: len(body)}
+	var session string
+	if !input.IsZero() {
+		session = continuationSession(c, input)
+	} else {
+		session = continuationSessionText(c, body)
+	}
+	plan := &gatewayPlan{ingress: ingress, session: session, bodyBytes: len(body)}
 	operationOptions, err := (protocol.EvaluationContext{}).WithOperation(record.RequestID, record.StartedAt.Unix())
 	if err != nil {
 		return nil, err
@@ -733,21 +776,23 @@ func (s *Server) prepareGatewayPlan(ctx context.Context, c *app.RequestContext, 
 	}
 	options.InterleavedThinking = headerControls.IsInterleavedThinking
 	options.Values = protocol.Object{"path": protocol.StringValue(path)}
-	for _, operation := range ingress.OperationRoutes() {
-		if parameters, matches := protocol.MatchOperationPath(operation.Path, path); matches {
-			for name, value := range parameters {
-				options.Values[name] = protocol.StringValue(value)
+	if ingress.HasPathParams() {
+		for _, operation := range ingress.OperationRoutes() {
+			if parameters, matches := protocol.MatchOperationPath(operation.Path, path); matches {
+				for name, value := range parameters {
+					options.Values[name] = protocol.StringValue(value)
+				}
 			}
 		}
 	}
 	decodeOptions := options.WithDocumentInstructions().WithWireValidationScope()
-	if ingress.HasPossibleContinuationCarrier(input) {
+	if hasPossibleCarrier {
 		decodeOptions, plan.carriers, err = ingress.ExtractContinuations(ctx, input, decodeOptions)
 		if err != nil {
 			return nil, err
 		}
 	}
-	return plan, s.prepareGatewayRequest(ctx, c, view, conversions, plan, path, input, decodeOptions, operationOptions, record)
+	return plan, s.prepareGatewayRequest(ctx, c, view, conversions, plan, path, body, input, decodeOptions, operationOptions, record)
 }
 
 func makeGatewayCandidate(view protocol.RegistryView, bindings []storage.ProtocolBinding, model config.ModelRef, transport protocol.Transport, kind string) (gatewayCandidate, *protocol.ConversionError) {
@@ -775,7 +820,7 @@ func makeGatewayCandidate(view protocol.RegistryView, bindings []storage.Protoco
 	}
 	selectedOperation := binding.Operation
 	if kind == "count_tokens" {
-		selected, _ := compiled.Operation(selectedOperation)
+		selected, _ := compiled.OperationReadOnly(selectedOperation)
 		if selected.Kind != kind {
 			selectedOperation = ""
 		}
@@ -798,7 +843,7 @@ func makeGatewayCandidate(view protocol.RegistryView, bindings []storage.Protoco
 			return candidate, &protocol.ConversionError{Issues: issues}
 		}
 	}
-	operation, _ := compiled.Operation(candidate.operationName)
+	operation, _ := compiled.OperationReadOnly(candidate.operationName)
 	candidate.binding, candidate.compiled, candidate.operation, candidate.scope = binding, compiled, operation, modelProtocolScope(model)
 	candidate.combinations = entry.Combinations
 	return candidate, nil
@@ -857,7 +902,7 @@ func matchGatewayCombination(ctx context.Context, ingress *protocol.Compiled, ca
 	if issues := protocol.CheckRoute(request, candidate.compiled, constrained, candidate.scope, candidate.operation.Transport); len(issues) > 0 {
 		return protocol.Binding{}, &protocol.ConversionError{Issues: issues}
 	}
-	return matchGatewayCombinationChecked(ctx, ingress, candidate, request, constrained)
+	return matchGatewayCombinationChecked(ctx, ingress, candidate, request, constrained, nil)
 }
 
 func sameCapabilitySet(a, b protocol.CapabilitySet) bool {
@@ -872,7 +917,7 @@ func sameCapabilitySet(a, b protocol.CapabilitySet) bool {
 	return true
 }
 
-func matchGatewayCombinationChecked(ctx context.Context, ingress *protocol.Compiled, candidate gatewayCandidate, request *protocol.Request, constrained protocol.Binding) (protocol.Binding, error) {
+func matchGatewayCombinationChecked(ctx context.Context, ingress *protocol.Compiled, candidate gatewayCandidate, request *protocol.Request, constrained protocol.Binding, conversions *gatewayConversionSnapshot) (protocol.Binding, error) {
 	profileRequest := request
 	if candidate.continuation != nil && len(candidate.continuation.restored) > 0 {
 		profileRequest = request.Clone()
@@ -888,7 +933,7 @@ func matchGatewayCombinationChecked(ctx context.Context, ingress *protocol.Compi
 		}
 		strip(profileRequest.Content)
 	}
-	return matchGatewayCombinationEvidence(ingress, candidate, constrained, func(report protocol.CombinationReport) error {
+	return matchGatewayCombinationEvidence(ingress, candidate, constrained, conversions, func(report protocol.CombinationReport) error {
 		return candidate.compiled.CheckRequestScope(ctx, request, report.RequestScope, candidate.operation.Transport)
 	}, func(report protocol.CombinationReport) []protocol.ConversionIssue {
 		return protocol.CheckCombinationRequest(profileRequest, report, candidate.compiled.Identity())
@@ -900,15 +945,15 @@ func matchGatewayCombinationChecked(ctx context.Context, ingress *protocol.Compi
 	})
 }
 
-func matchGatewayCombinationEvidence(ingress *protocol.Compiled, candidate gatewayCandidate, constrained protocol.Binding, checkScope func(protocol.CombinationReport) error, checkProfile func(protocol.CombinationReport) []protocol.ConversionIssue, checkRoute func(protocol.Binding) []protocol.ConversionIssue) (protocol.Binding, error) {
+func matchGatewayCombinationEvidence(ingress *protocol.Compiled, candidate gatewayCandidate, constrained protocol.Binding, conversions *gatewayConversionSnapshot, checkScope func(protocol.CombinationReport) error, checkProfile func(protocol.CombinationReport) []protocol.ConversionIssue, checkRoute func(protocol.Binding) []protocol.ConversionIssue) (protocol.Binding, error) {
 	var verificationDiagnostics []protocol.ConversionIssue
 	var scopeDiagnostics, profileDiagnostics, deliveryDiagnostics []protocol.ConversionIssue
-	contractHash := protocol.CapabilityContractHash(candidate.binding.Capabilities)
-	policyHash := protocol.ConversionHash(candidate.conversion)
-	expectedContext := ""
-	if candidate.conversion != nil && candidate.conversion.ContextDependent() {
-		expectedContext = candidate.conversion.WithVerificationContext(candidate.conversionContext(ingress, false)).ContextHash()
+	contractHash := candidate.bindingContractHash
+	if contractHash == "" {
+		contractHash = protocol.CapabilityContractHash(candidate.binding.Capabilities)
 	}
+	policyHash := protocol.ConversionHash(candidate.conversion)
+	expectedContext := conversions.cachedContextHash(ingress, candidate)
 	for _, report := range candidate.combinations {
 		if report.Transport != "" && report.Transport != candidate.operation.Transport {
 			continue
@@ -936,9 +981,18 @@ func matchGatewayCombinationEvidence(ingress *protocol.Compiled, candidate gatew
 			}
 		}
 		matched := constrained
-		matched.Capabilities = protocol.CapabilitySet{}
+		sameCaps := true
 		for capability, supported := range constrained.Capabilities {
-			matched.Capabilities[capability] = supported && report.Capabilities[capability]
+			if supported && !report.Capabilities[capability] {
+				sameCaps = false
+				break
+			}
+		}
+		if !sameCaps {
+			matched.Capabilities = make(protocol.CapabilitySet, len(constrained.Capabilities))
+			for capability, supported := range constrained.Capabilities {
+				matched.Capabilities[capability] = supported && report.Capabilities[capability]
+			}
 		}
 		if issues := checkRoute(matched); len(issues) > 0 {
 			if report.Passed {
@@ -1019,20 +1073,32 @@ func modelProtocolScope(model config.ModelRef) protocol.Scope {
 }
 
 func constrainGatewayCapabilities(binding protocol.Binding, model config.ModelRef, group *config.ModelGroupConfig, bindings []storage.ProtocolBinding) protocol.Binding {
-	capabilities := protocol.CapabilitySet{}
+	toolsAllowed := model.ToolsCapable && (group.ToolsCapable == nil || *group.ToolsCapable)
+	mediaAllowed := model.VisionCapable && (group.VisionCapable == nil || *group.VisionCapable)
+	hasGroupOverride := false
+	for _, entry := range bindings {
+		if entry.Kind == "group" && entry.GroupID == group.ID {
+			hasGroupOverride = true
+			break
+		}
+	}
+	if !hasGroupOverride && toolsAllowed && mediaAllowed {
+		return binding
+	}
+	capabilities := make(protocol.CapabilitySet, len(binding.Capabilities))
 	for capability, supported := range binding.Capabilities {
 		capabilities[capability] = supported
 	}
-	for _, entry := range bindings {
-		if entry.Kind != "group" || entry.GroupID != group.ID {
-			continue
-		}
-		for capability := range capabilities {
-			capabilities[capability] = capabilities[capability] && entry.Binding.Capabilities[capability]
+	if hasGroupOverride {
+		for _, entry := range bindings {
+			if entry.Kind != "group" || entry.GroupID != group.ID {
+				continue
+			}
+			for capability := range capabilities {
+				capabilities[capability] = capabilities[capability] && entry.Binding.Capabilities[capability]
+			}
 		}
 	}
-	toolsAllowed := model.ToolsCapable && (group.ToolsCapable == nil || *group.ToolsCapable)
-	mediaAllowed := model.VisionCapable && (group.VisionCapable == nil || *group.VisionCapable)
 	if !toolsAllowed {
 		for _, capability := range toolCapabilityFamily {
 			capabilities[capability] = false
@@ -1072,7 +1138,7 @@ func selectGatewayIngressOperation(compiled *protocol.Compiled, method, path str
 		return "", protocol.Operation{}, gatewayIssue(compiled.Identity(), protocol.InvalidDefinition, "/operations", "client path/method does not select one generation operation")
 	}
 	name := choices[0].name
-	operation, _ := compiled.Operation(name)
+	operation, _ := compiled.OperationReadOnly(name)
 	if operation.Transport == protocol.HTTPJSON && !compiled.Supports(protocol.EncodeResponse) {
 		return "", protocol.Operation{}, gatewayIssue(compiled.Identity(), protocol.UnsupportedCapability, "/directions/encode_response", "HTTP ingress requires a response encoder")
 	}
@@ -1146,7 +1212,7 @@ func (s *Server) bindGatewayRoute(ctx context.Context, c *app.RequestContext, bi
 	return nil
 }
 
-func (s *Server) collectGatewayCandidates(view protocol.RegistryView, bindings []storage.ProtocolBinding, plan *gatewayPlan, record *usageRecord) error {
+func (s *Server) collectGatewayCandidates(view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, record *usageRecord) error {
 	models := s.scheduler.Candidates(plan.group)
 	if sticky := s.affinity.get(record.KeyHash, plan.group.ID); sticky != "" {
 		models = applyAffinity(models, sticky)
@@ -1154,7 +1220,7 @@ func (s *Server) collectGatewayCandidates(view protocol.RegistryView, bindings [
 	models = s.scheduler.ExpandKeys(models)
 	var diagnostics []protocol.ConversionIssue
 	for _, model := range models {
-		candidate, err := makeGatewayCandidate(view, bindings, model, plan.operation.Transport, plan.operation.Kind)
+		candidate, err := conversions.cachedCandidate(view, model, plan.operation.Transport, plan.operation.Kind)
 		if err != nil {
 			diagnostics = append(diagnostics, err.Issues...)
 			continue

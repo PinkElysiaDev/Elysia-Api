@@ -62,6 +62,7 @@ type modelCatalog struct {
 	origin string
 	// sourceURL 记录最近一次在线更新命中的数据源。
 	sourceURL string
+	loadOnce  sync.Once
 }
 
 type catalogEntry struct {
@@ -100,10 +101,17 @@ func (m *modelCatalog) currentConfig() config.ModelCatalogConfig {
 
 func newModelCatalog(getter func() config.ModelCatalogConfig, cachePathGetter func() string) *modelCatalog {
 	ctx, cancel := context.WithCancel(context.Background())
-	catalog := &modelCatalog{getter: getter, cachePathGetter: cachePathGetter, entries: map[string]*catalogEntry{}, origin: "empty", done: make(chan struct{}), ctx: ctx, cancel: cancel}
-	catalog.loadFromSnapshot()
-	catalog.loadFromCache()
-	return catalog
+	return &modelCatalog{getter: getter, cachePathGetter: cachePathGetter, entries: map[string]*catalogEntry{}, origin: "empty", done: make(chan struct{}), ctx: ctx, cancel: cancel}
+}
+
+func (m *modelCatalog) ensureLoaded() {
+	if m == nil {
+		return
+	}
+	m.loadOnce.Do(func() {
+		m.loadFromSnapshot()
+		m.loadFromCache()
+	})
 }
 
 // loadFromSnapshot 恢复内置快照（快照生成时间作为 lastSync，供与缓存比新旧）。
@@ -278,6 +286,7 @@ func (m *modelCatalog) Refresh() (map[string]any, bool) {
 
 // The same lock owns admission and shutdown, including WaitGroup.Add.
 func (m *modelCatalog) beginRefresh(cfg config.ModelCatalogConfig, force bool) bool {
+	m.ensureLoaded()
 	interval, isPeriodicEnabled := cfg.ModelCatalogSyncInterval()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -587,6 +596,7 @@ func catalogLookupVariants(id string) []string {
 
 // lookup 按模型 id 查目录条目，支持精确/去前缀/去日期后缀的渐进匹配。
 func (m *modelCatalog) lookup(modelID string) (*catalogEntry, bool) {
+	m.ensureLoaded()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, variant := range catalogLookupVariants(modelID) {
@@ -633,6 +643,7 @@ func (m *modelCatalog) Status() map[string]any {
 	if m == nil {
 		return map[string]any{"enabled": false}
 	}
+	m.ensureLoaded()
 	cfg := m.currentConfig()
 	enabled := modelCatalogEnabled(cfg)
 	interval, syncEnabled := cfg.ModelCatalogSyncInterval()

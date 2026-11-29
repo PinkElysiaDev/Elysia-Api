@@ -53,6 +53,8 @@ type Config struct {
 	OpenBrowserOnStart *bool `json:"openBrowserOnStart,omitempty"`
 	mu                 sync.RWMutex
 	path               string
+	cachedDBKeyPath    string
+	cachedDBKey        []byte
 }
 
 // ModelCatalogConfig 控制模型能力元数据目录：模型刷新时按模型 id 匹配目录条目，
@@ -725,6 +727,11 @@ func (c *Config) GetDBEncryptionKey() []byte {
 	c.mu.RLock()
 	dbPath := c.DatabasePath
 	keyPath := c.SecretKeyPath
+	if keyPath != "" && c.cachedDBKeyPath == keyPath && len(c.cachedDBKey) > 0 {
+		cached := c.cachedDBKey
+		c.mu.RUnlock()
+		return cached
+	}
 	c.mu.RUnlock()
 
 	// 优先使用配置的 SecretKeyPath（默认 <configDir>/.master-key）。运维显式
@@ -732,7 +739,14 @@ func (c *Config) GetDBEncryptionKey() []byte {
 	if keyPath != "" {
 		if data, err := os.ReadFile(keyPath); err == nil {
 			if key := strings.TrimSpace(string(data)); key != "" {
-				return []byte(key)
+				keyBytes := []byte(key)
+				c.mu.Lock()
+				if c.SecretKeyPath == keyPath {
+					c.cachedDBKeyPath = keyPath
+					c.cachedDBKey = keyBytes
+				}
+				c.mu.Unlock()
+				return keyBytes
 			}
 		}
 	}
@@ -757,7 +771,14 @@ func (c *Config) GetDBEncryptionKey() []byte {
 	if dbPath != "" && filepath.Dir(target) == filepath.Dir(dbPath) {
 		log.Warn().Str("component", "config").Str("path", target).Msg("db encryption key sits in the SAME directory as the database; a backup/snapshot exposes both ciphertext and key. Prefer ELYSIA_API_MASTER_KEY or a separately-secured secretKeyPath.")
 	}
-	return []byte(key)
+	keyBytes := []byte(key)
+	c.mu.Lock()
+	if c.SecretKeyPath == target {
+		c.cachedDBKeyPath = target
+		c.cachedDBKey = keyBytes
+	}
+	c.mu.Unlock()
+	return keyBytes
 }
 
 func (c *Config) IsValidPanelAccessToken(token string) bool {

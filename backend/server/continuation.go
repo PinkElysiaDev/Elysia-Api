@@ -19,7 +19,10 @@ type gatewayContinuation struct {
 	binding                          *protocol.ContinuationBinding
 	phase                            protocol.ConversionPhase
 	codec                            *protocol.ContinuationCodec
+	token                            string
+	ownerReady                       bool
 	owner, session, parent, scopeKey string
+	parentNodes                      []protocol.Node
 	scope                            protocol.Scope
 	identity                         protocol.Identity
 	settings                         protocol.ContinuationSettings
@@ -32,14 +35,27 @@ type gatewayContinuation struct {
 }
 
 func newContinuationOwner(codec *protocol.ContinuationCodec, token string, plan *gatewayPlan, candidate gatewayCandidate, sink *protocol.DiagnosticSink) *gatewayContinuation {
-	g := &gatewayContinuation{codec: codec, session: plan.session, scope: candidate.scope, identity: candidate.compiled.Identity(), settings: *candidate.conversion.Policy.Continuation, strict: candidate.conversion.Policy.Mode == "strict", restored: map[string]bool{}, sink: sink}
-	if codec != nil {
-		sum := sha256.Sum256([]byte(token))
-		g.owner = codec.Digest(hex.EncodeToString(sum[:]))
-		scopeValue, _ := protocol.EncodeValue(candidate.scope)
-		g.scopeKey = codec.Digest(scopeValue.JSONString())
+	return &gatewayContinuation{
+		codec:    codec,
+		token:    token,
+		session:  plan.session,
+		scope:    candidate.scope,
+		identity: candidate.compiled.Identity(),
+		settings: *candidate.conversion.Policy.Continuation,
+		strict:   candidate.conversion.Policy.Mode == "strict",
+		sink:     sink,
 	}
-	return g
+}
+
+func (g *gatewayContinuation) ensureOwnerScope() {
+	if g.ownerReady || g.codec == nil {
+		return
+	}
+	sum := sha256.Sum256([]byte(g.token))
+	g.owner = g.codec.Digest(hex.EncodeToString(sum[:]))
+	scopeValue, _ := protocol.EncodeValue(g.scope)
+	g.scopeKey = g.codec.Digest(scopeValue.JSONString())
+	g.ownerReady = true
 }
 
 func (g *gatewayContinuation) needsRecovery(tokens []string) bool {
@@ -56,6 +72,27 @@ func (g *gatewayContinuation) prepareParentNodes(nodes iter.Seq[protocol.Node]) 
 	if g.parent == "" {
 		g.parent = g.historyDigestNodes(nodes)
 	}
+}
+
+func (g *gatewayContinuation) prepareParentNodesSlice(nodes []protocol.Node) {
+	if g == nil || g.codec == nil || !g.settings.ClientCarrier && !(g.settings.Persist && g.session != "") {
+		return
+	}
+	if g.parent == "" && len(nodes) > 0 {
+		g.parentNodes = nodes
+	}
+}
+
+func (g *gatewayContinuation) ensureParent() {
+	if g == nil || g.parent != "" || len(g.parentNodes) == 0 {
+		return
+	}
+	if !g.conversion.HasContinuationRecovery(g.phase, g.route) {
+		g.parentNodes = nil
+		return
+	}
+	g.parent = g.historyDigestNodes(slices.Values(g.parentNodes))
+	g.parentNodes = nil
 }
 
 func (g *gatewayContinuation) warning(reason string) error {
@@ -120,6 +157,10 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 	}
 	if g.codec == nil {
 		return g.recoveryFailure("continuation recovery requires the configured master key")
+	}
+	g.ensureOwnerScope()
+	if g.restored == nil {
+		g.restored = map[string]bool{}
 	}
 	var records []protocol.ContinuationRecord
 	used := map[string]bool{}
@@ -356,7 +397,7 @@ func (s *Server) newGatewayContinuation(token string, plan *gatewayPlan, candida
 	if conversion.Policy.Continuation == nil || !hasInput && !conversion.HasContinuationRecovery(phase, route) {
 		return nil, nil
 	}
-	codec, _ := protocol.NewContinuationCodec(s.config.GetDBEncryptionKey())
+	codec := s.getContinuationCodec()
 	g := newContinuationOwner(codec, token, plan, candidate, sink)
 	g.phase, g.conversion, g.route = phase, conversion, route
 	output := plan.clientOutput()
@@ -382,6 +423,8 @@ func (s *Server) captureContinuationNode(ctx context.Context, g *gatewayContinua
 	if g.codec == nil {
 		return g.warning("signature recovery requires the configured master key")
 	}
+	g.ensureOwnerScope()
+	g.ensureParent()
 	if !g.settings.ClientCarrier && !g.settings.Persist {
 		return g.warning("signature recovery is disabled")
 	}

@@ -44,13 +44,17 @@ func ParseProxyURL(raw string) (*url.URL, error) {
 // SetOutboundProxyURL publishes a validated setting; existing calls keep their transport.
 func SetOutboundProxyURL(raw string) { raw = strings.TrimSpace(raw); outboundProxyURL.Store(&raw) }
 
-// Each client retains one pool; configuration changes replace it without mutating live requests.
-type outboundTransport struct {
-	mu        sync.Mutex
-	override  string
+type outboundTransportState struct {
 	current   string
 	transport *http.Transport
 	proxy     *url.URL
+}
+
+// Each client retains one pool; configuration changes replace it without mutating live requests.
+type outboundTransport struct {
+	mu       sync.Mutex
+	override string
+	state    atomic.Pointer[outboundTransportState]
 }
 
 func (t *outboundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -60,26 +64,31 @@ func (t *outboundTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			raw = *current
 		}
 	}
-	t.mu.Lock()
-	if t.transport == nil || raw != t.current {
-		proxy, err := ParseProxyURL(raw)
-		if err != nil {
-			t.mu.Unlock()
-			return nil, err
+	st := t.state.Load()
+	if st == nil || raw != st.current {
+		t.mu.Lock()
+		st = t.state.Load()
+		if st == nil || raw != st.current {
+			proxy, err := ParseProxyURL(raw)
+			if err != nil {
+				t.mu.Unlock()
+				return nil, err
+			}
+			transport := newDirectTransport()
+			if proxy != nil {
+				transport.Proxy = http.ProxyURL(proxy)
+				// Only the explicitly configured proxy is trusted to be local; targets are checked below.
+				transport.DialContext = (&net.Dialer{Timeout: secureDialTimeout, KeepAlive: secureDialKeepAlive}).DialContext
+			}
+			if st != nil && st.transport != nil {
+				st.transport.CloseIdleConnections()
+			}
+			st = &outboundTransportState{current: raw, transport: transport, proxy: proxy}
+			t.state.Store(st)
 		}
-		transport := newDirectTransport()
-		if proxy != nil {
-			transport.Proxy = http.ProxyURL(proxy)
-			// Only the explicitly configured proxy is trusted to be local; targets are checked below.
-			transport.DialContext = (&net.Dialer{Timeout: secureDialTimeout, KeepAlive: secureDialKeepAlive}).DialContext
-		}
-		if t.transport != nil {
-			t.transport.CloseIdleConnections()
-		}
-		t.transport, t.proxy, t.current = transport, proxy, raw
+		t.mu.Unlock()
 	}
-	transport, proxy := t.transport, t.proxy
-	t.mu.Unlock()
+	transport, proxy := st.transport, st.proxy
 	if proxy != nil {
 		if err := checkProxyTarget(req); err != nil {
 			return nil, err
@@ -94,10 +103,8 @@ func (t *outboundTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func (t *outboundTransport) CloseIdleConnections() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.transport != nil {
-		t.transport.CloseIdleConnections()
+	if st := t.state.Load(); st != nil && st.transport != nil {
+		st.transport.CloseIdleConnections()
 	}
 }
 
