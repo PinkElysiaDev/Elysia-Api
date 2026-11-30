@@ -44,7 +44,7 @@ race 需要受支持的 Go 平台和 C 工具链。浏览器集成使用隔离�
 
 测试范围由入口选项控制，执行时清空继承的 `GOFLAGS`，避免外部 `-run`／`-skip` 过滤器把完整检查缩成少量用例后误报通过。
 
-CI 每次只执行完整 race 正确性检查及 vet；20次重复压力、定时 fuzz 和基准通过手动工作流的 `deep_checks` 开启。本地可执行 `node scripts/verify-protocol.mjs race --stress-only --seed=123`。这些深度检查没有被当作普通通过项，也不与正式性能测量同时运行。测试或文档改动通常只需相关验证，不自动触发六平台发行构建。
+CI 每次执行完整普通层与 race 正确性检查、vet 和生成代码一致性检查；定时 fuzz 与基准不再由工作流触发。本地可执行 `node scripts/verify-protocol.mjs race --stress-only --seed=123` 做重复并发压力。压力检查没有被当作普通通过项，也不与正式性能测量同时运行。测试或文档改动通常只需相关验证，不自动触发六平台发行构建。
 
 | 改动 | 重点回归 |
 | --- | --- |
@@ -72,7 +72,7 @@ CI 每次只执行完整 race 正确性检查及 vet；20次重复压力、定�
 在同一主机、相同输入和并发下比较基准，保留 CPU、内存、分配量、延迟与版本信息。示例：
 
 ```bash
-go -C backend test ./protocol/builtin -run '^$' -bench 'BenchmarkCacheConversion|BenchmarkStreamTextDecode' -benchmem -count=3
+go -C backend test ./protocol -run '^$' -bench 'BenchmarkNestedJSONOutput|BenchmarkVerificationSampleGetters' -benchmem -count=3
 ```
 
 容量目标必须在目标硬件和实际负载下测量。旧版本的一次性能报告不能作为当前版本结论。

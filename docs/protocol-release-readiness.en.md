@@ -40,7 +40,7 @@ Evidence is retained in the parent workspace's `.cache/protocol-check-*` directo
 
 Runner options control test selection. Inherited `GOFLAGS` are cleared so external `-run` or `-skip` filters cannot silently reduce a full check to a few passing tests.
 
-CI runs one complete race pass and vet. Repeated stress, timed fuzzing and benchmarks are available through the manual workflow's `deep_checks` option. Locally, use `node scripts/verify-protocol.mjs race --stress-only --seed=123`. These checks remain separate from performance measurement. Test or documentation edits need relevant validation, without automatically repeating six-platform release builds.
+CI runs the full ordinary and race passes, vet and the generated-code checks; timed fuzzing and benchmarks are no longer triggered by the workflow. Locally, use `node scripts/verify-protocol.mjs race --stress-only --seed=123` for repeated concurrency stress. Stress stays separate from performance measurement. Test or documentation edits need relevant validation, without automatically repeating six-platform release builds.
 
 | Change | Focused regression coverage |
 | --- | --- |
@@ -68,7 +68,7 @@ Unknown native extensions, cross-protocol resource references, signature recover
 Compare identical inputs and concurrency on the same host. Record CPU, memory, allocations, latency and versions. For example:
 
 ```bash
-go -C backend test ./protocol/builtin -run '^$' -bench 'BenchmarkCacheConversion|BenchmarkStreamTextDecode' -benchmem -count=3
+go -C backend test ./protocol -run '^$' -bench 'BenchmarkNestedJSONOutput|BenchmarkVerificationSampleGetters' -benchmem -count=3
 ```
 
 Measure capacity targets on intended hardware and workloads. A historical benchmark is not a result for the current version.

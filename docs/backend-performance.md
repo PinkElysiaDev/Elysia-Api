@@ -9,19 +9,19 @@
 ```sh
 # 先记录一份固定模拟上游；各对照共用它的二进制和源码快照。
 refactor_commit=$(git rev-parse HEAD)
-node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$refactor_commit" \
+node scripts/benchmark-performance.mjs --execution=production --expect-commit="$refactor_commit" \
   --mode=measure --cases=chat-short --requests=1 --repeats=1 \
   --output=.tmp-dev/performance-provider
 
 # 常用 HTTP 路径；输出目录必须新建且为空。
-node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$refactor_commit" \
+node scripts/benchmark-performance.mjs --execution=production --expect-commit="$refactor_commit" \
   --provider-build=.tmp-dev/performance-provider --mode=measure \
   --cases=chat-short,burst4,stream256,stream256-cross,image2 \
   --requests=128 --repeats=3 --idle-ms=1000 \
   --output=.tmp-dev/performance-measure
 
 # CPU 与分配归因独立采集，避免影响正式计数。
-node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$refactor_commit" \
+node scripts/benchmark-performance.mjs --execution=production --expect-commit="$refactor_commit" \
   --provider-build=.tmp-dev/performance-provider --mode=profile \
   --profiles=chat-short,stream256-cross,image2 --seconds=15 \
   --output=.tmp-dev/performance-profiles
@@ -29,9 +29,8 @@ node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$re
 
 支持 `--source=/path/to/worktree` 指定对照源码。Hertz 默认使用 Sonic；
 采集器为 Gin 自动添加 `-tags=sonic`。所有构建关闭 PGO，默认
-`GOMAXPROCS=4`、`GOGC=100`、`GOMEMLIMIT=2GiB`，可用环境变量覆盖。
-必须显式选择执行方式及完整源码提交：`packages` 使用隔离新数据库装载当前包，`production`
-只验证实际默认入口，默认仍为旧定义时会失败。`legacy` 仅允许固定 A `b2844846ca111492972264c508825e2f56cc4ff1`，
+`GOGC=100`、`GOMEMLIMIT=2GiB`，`GOMAXPROCS` 不设默认值，均可用环境变量覆盖。
+必须显式选择执行方式及完整源码提交：`production` 走当前包的默认入口。`legacy` 仅允许固定 A `b2844846ca111492972264c508825e2f56cc4ff1`，
 其身份记录和固定模拟上游接线通过测试 overlay 注入，不改历史源码。`all`/`micro` 中的旧微基准
 只用于 legacy，不能作为当前包证据。
 

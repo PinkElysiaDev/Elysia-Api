@@ -143,7 +143,7 @@ docker compose logs elysia-api
 | `memoryLimitBytes` | 进程启动时设置的 Go 运行时软内存上限（字节），修改需重启；正数精确覆盖 `GOMEMLIMIT`，缺省或 `0` 不改动运行时上限，因此显式 `GOMEMLIMIT`（包括 `off`）生效，两者都未设置时不施加任何上限；负数拒绝加载 |
 | `debugMode` / `verboseLog` | 默认关闭；详细日志要求两者同时开启 |
 
-此限制是 Go 的**受管内存软预算**，不是 RSS 或容器硬上限；较大的存活图／请求及非 Go 分配仍可超出。低于存活集的预算可能提高 GC CPU 与延迟。进程入口在协议初始化前应用限制；嵌入使用 `server.New` 不会改变宿主的全局限制。启动仍在成功初始化协议后清理一次。后台采样器仅在至少连续空闲五秒（无活动 HTTP、Agent 轮次、网关会话、源／目录刷新、健康探测、用量保留清理或任务传输）且自采样基线／上次清理以来累计分配至少 32 MiB，或未归还空闲堆跨度至少 32 MiB 且不小于在用堆的一半时，才尝试归还内存；冷却期 30 秒。不会逐请求强制 GC，也不阻止新请求准入；刚好在空闲检查后到达的请求仍可能遇到 GC 暂停。
+此限制是 Go 的**受管内存软预算**，不是 RSS 或容器硬上限；较大的存活图／请求及非 Go 分配仍可超出。低于存活集的预算可能提高 GC CPU 与延迟。进程入口在协议初始化前应用限制；嵌入使用 `server.New` 不会改变宿主的全局限制。启动仍在成功初始化协议后清理一次。启动期间（`server.New` 与协议运行时初始化）会把 GOGC 降到 10 并设置 24 MiB 的软内存上限，结束后恢复原设置；这是进程级设置，在线管理接口不使用它。后台采样器仅在至少连续空闲五秒（无活动 HTTP、Agent 轮次、网关会话、源／目录刷新、健康探测、用量保留清理或任务传输）且自采样基线／上次清理以来累计分配至少 32 MiB，或未归还空闲堆跨度至少 32 MiB 且不小于在用堆的一半时，才尝试归还内存；冷却期 30 秒。不会逐请求强制 GC，也不阻止新请求准入；刚好在空闲检查后到达的请求仍可能遇到 GC 暂停。
 
 `databasePath`、`logDatabasePath`、`secretKeyPath`、`webuiDir` 的相对路径按配置文件目录解析。业务库与日志库必须是不同文件（包括软／硬链接）。模型源、模型组和访问令牌通过管理 API 保存在 SQLite，不写入此文件。
 
@@ -239,7 +239,7 @@ WantedBy=multi-user.target
 
 ## 升级、备份与恢复
 
-两个 SQLite 库均使用 WAL、5000 ms busy timeout 和外键。业务库使用 `synchronous=NORMAL`，日志库使用 `synchronous=FULL`。业务 schema 版本为 2，日志 schema 版本为 1；旧业务 schema 直接拒绝，不自动迁移。
+两个 SQLite 库均使用 WAL、5000 ms busy timeout 和外键。业务库使用 `synchronous=NORMAL`，日志库使用 `synchronous=FULL`。业务 schema 版本为 3，日志 schema 版本为 1；旧业务 schema 直接拒绝，不自动迁移。
 
 1. 升级前停止服务，备份 `config.json`、业务库、日志库及仍存在的 `-wal` / `-shm` 文件、`<logDatabasePath>-assets/`。
 2. 单独保护并备份实际使用的加密密钥；若来自环境变量，记录其安全恢复方式。数据库和密钥一同泄漏会使静态加密失去保护。
@@ -261,13 +261,15 @@ WantedBy=multi-user.target
 
 ## 当前格式要求
 
-后端不保留向后兼容或自动迁移路径。使用当前格式的新数据库和配置；已有数据请先独立备份，必要内容通过当前管理接口重建，服务不会替你删除旧文件。
+除协议包的启动迁移外，后端不保留向后兼容或自动迁移路径。使用当前格式的新数据库和配置；已有数据请先独立备份，必要内容通过当前管理接口重建，服务不会替你删除旧文件。
 
 - 监听设置只读取顶层 `host` / `port`，不再读取 `server.host` / `server.port`。
 - API Key、模型和分组只存 SQLite；不读取或导入 `tokens`、`modelGroups`、`customProtocols`。
 - 协议只使用当前定义与显式绑定，平台为 `custom:<协议 ID>`；模型引用必须为 `sourceId:modelId`。
-- 已删除旧协议迁移接口、历史预置改名/路径修补和旧日志布局回填。
-- 协议执行 `schemaVersion: 5` 的 Spec／Mapping 包，Mapping 使用 DSL 3／Core2。预置加载随程序发布的两份源。启动时[迁移](protocol-dsl3.md)可升级的 schema 4／DSL 2 自定义包，备份替换前的状态，隔离失败。旧验证证据不授权执行。
+- 历史预置改名/路径修补和旧日志布局回填已删除；`POST /api/admin/protocols/migrate` 只预检包的迁移，不保存。
+- 协议执行 `schemaVersion: 5` 的 Spec／Mapping 包，Mapping 使用 DSL 3／Core2。预置加载随程序发布的两份源。启动时[迁移](protocol-dsl3.md)可升级的 schema 4／DSL 2 自定义包，备份替换前的状态，隔离失败。旧验证证据不授权执行。回滚到保留的 schema 4 修订会先迁移并重新验证；回到旧版本二进制需要升级前的数据库、配置和密钥。迁移不了的旧草稿在面板上只读跳过。
+- 用量记录新增 `requestExecution`／`responseExecution`（值为 `vm` 或缺省）；日志库的 SQLite 页缓存为读 1 MiB、写 2 MiB。
+- 已知行为变化：Chat／Messages 入口的畸形 JSON 错误文本为 `invalid_input at /: invalid JSON value`。
 - API 对象存储意图使用 `clientOutput.responsesStorage`；来源与目标 Mapping 分别声明解码和目标处理。配置方式见[三分契约](protocol-three-part-contract.md)，旧 `requires` 字段与 `responses_storage` 动作不再支持。
 - 用量筛选使用 `keyName`、`groupName`、`modelName`、`sourceId` 的重复参数；删除 `modelGroup` 别名和 `keyHash` 筛选。
 - 全局和目录专用代理统一使用 `http://` 代理地址（HTTPS 目标经 CONNECT 访问）；目录代理不再接受旧 `https://` / SOCKS 地址例外。

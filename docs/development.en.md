@@ -37,8 +37,11 @@ docs/          # Documentation
 ```
 
 `main.go` owns CLI parsing, configuration bootstrap, signals and process exit.
-`server/bootstrap.go` composes services; `server/lifecycle.go` drains requests and
-closes owned resources. HTTP authentication lives in `server/http_auth.go`.
+`New` in `server/server.go` composes services; the `// --- lifecycle.go ---` section of the
+same file drains requests and closes owned resources. `server` and `protocol` sources are
+consolidated into large files, and a former file name survives only as a `// --- <name>.go ---`
+marker, so search for the marker rather than the file. HTTP authentication lives in the
+`// --- http_auth.go ---` section of `server/http.go`.
 Routing components own their locks and state; configuration shares filesystem
 and network rules through `internal/dbpath` and `internal/outbound` rather than
 depending on storage or relay implementations. Package-boundary tests run with
@@ -100,7 +103,7 @@ Use `npm run test:macos-app` for native tests and `npm run test:macos-app -- --p
 npm run build
 ```
 
-The build script compiles the frontend, copies assets into the backend embed directory, then cross-compiles six targets with `CGO_ENABLED=0`. Outputs go to `dist/standalone/`; each build recreates that directory.
+The build script compiles the frontend, copies assets into the backend embed directory, then cross-compiles six targets with `CGO_ENABLED=0`. Outputs go to `dist/standalone/`; each build recreates that directory. The build also refreshes the embedded source snapshot from `scripts/source-snapshot.json`: adding, removing or renaming a `backend/**/*.go` file (tests included) fails with `Source snapshot manifest is stale` until `node scripts/source-snapshot.mjs --update` is run and the manifest is committed.
 
 | Platform | Outputs |
 | --- | --- |
@@ -144,7 +147,7 @@ The generation template in `agent_cli_contract_test.go` controls the introductio
 
 ## Backend verification
 
-`npm run test:protocol -- --suite=all` runs every package and fuzz seed once. The ordinary tier uses `GOMEMLIMIT=1GiB GOMAXPROCS=2 GOFLAGS=-p=1`, schedules each non-server package and eight disjoint server shards independently with four shared task slots by default; a free slot need not wait for the entire non-server tier. `--jobs=1..4` adjusts process concurrency; `go test ./server` still runs the full package unchanged. `--race` keeps its separate serialized heavy-shard policy and 2 GiB process budget. No suite flag still means the focused conversion tier, not the full suite. Set `ELYSIA_VERIFICATION_DIR=.tmp-dev/check` to retain reports and logs in the worktree. See `backend/TESTING.md` for targeted groups.
+`npm run test:protocol -- --suite=all` runs every package and fuzz seed once. The ordinary tier uses `GOMEMLIMIT=1GiB GOMAXPROCS=2 GOFLAGS=-p=1`, schedules each non-server package and seven disjoint server shards independently with four shared task slots by default; a free slot need not wait for the entire non-server tier. `--jobs=1..4` adjusts process concurrency; `go test ./server` still runs the full package unchanged. `--race` keeps its separate serialized heavy-shard policy and 2 GiB process budget. No suite flag still means the focused conversion tier, not the full suite. Set `ELYSIA_VERIFICATION_DIR=.tmp-dev/check` to retain reports and logs in the worktree. See `backend/TESTING.md` for targeted groups.
 
 ## Contribution checks
 

@@ -95,7 +95,7 @@ npm run test:e2e --workspace @root/webui
 npm run build
 ```
 
-构建脚本先编译前端，将资源复制至后端嵌入目录，再以 `CGO_ENABLED=0` 交叉编译六种目标。输出目录为 `dist/standalone/`，每次构建会重新创建此目录。
+构建脚本先编译前端，将资源复制至后端嵌入目录，再以 `CGO_ENABLED=0` 交叉编译六种目标。输出目录为 `dist/standalone/`，每次构建会重新创建此目录。构建同时按 `scripts/source-snapshot.json` 刷新内嵌的源码快照：新增、删除或改名 `backend/**/*.go`（含测试）后，构建会以 `Source snapshot manifest is stale` 失败，直到执行 `node scripts/source-snapshot.mjs --update` 并提交清单。
 
 | 平台 | 输出 |
 | --- | --- |
@@ -139,7 +139,7 @@ UPDATE_AGENT_CLI_DOCS=1 go test ./server -run '^TestCLIReferenceUpToDate$' -coun
 
 ## 后端验证
 
-`npm run test:protocol -- --suite=all` 对全部包及 fuzz 种子各执行一次。普通层使用 `GOMEMLIMIT=1GiB GOMAXPROCS=2 GOFLAGS=-p=1`，将每个非 server 包与八个互斥分区的 server 分片独立调度，共享默认四个任务槽位；空闲槽位不再等待整个非 server 层结束。`--jobs=1..4` 调整进程并发；裸 `go test ./server` 仍完整运行该包。`--race` 保留独立的重分片串行策略及每进程 2 GiB 预算。不传 suite 仍为定向 conversion 层而非完整层。设置 `ELYSIA_VERIFICATION_DIR=.tmp-dev/check` 可把报告和日志留在工作树内；定向分组见 `backend/TESTING.md`。
+`npm run test:protocol -- --suite=all` 对全部包及 fuzz 种子各执行一次。普通层使用 `GOMEMLIMIT=1GiB GOMAXPROCS=2 GOFLAGS=-p=1`，将每个非 server 包与七个互斥分区的 server 分片独立调度，共享默认四个任务槽位；空闲槽位不再等待整个非 server 层结束。`--jobs=1..4` 调整进程并发；裸 `go test ./server` 仍完整运行该包。`--race` 保留独立的重分片串行策略及每进程 2 GiB 预算。不传 suite 仍为定向 conversion 层而非完整层。设置 `ELYSIA_VERIFICATION_DIR=.tmp-dev/check` 可把报告和日志留在工作树内；定向分组见 `backend/TESTING.md`。
 
 ## 提交检查
 

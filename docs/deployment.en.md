@@ -143,7 +143,7 @@ These are the main fields written on first launch. Replace the example token; do
 | `memoryLimitBytes` | Startup-only Go runtime soft memory limit in bytes; restart after changes. A positive value overrides `GOMEMLIMIT` exactly. Omitted or `0` leaves the runtime's limit untouched, so an explicit `GOMEMLIMIT` (including `off`) applies and, with neither set, no limit is imposed. Negative values are rejected. |
 | `debugMode` / `verboseLog` | Disabled by default; verbose logging requires both |
 
-The memory limit is Go's **soft managed-memory budget**, not a hard RSS or container limit. Large live graphs/requests and non-Go allocations can exceed it; setting it below the live set can increase GC CPU and latency. The process entry point applies it before protocol initialization; embedding `server.New` does not change a host's global limit. Startup still scavenges once after successful protocol initialization. A background sampler may scavenge excess unreleased heap spans after at least five quiet seconds (no active HTTP, Agent turn, gateway session, source/catalog refresh, health probe, usage-retention pass or job transport), with a 30-second cooldown, when at least 32 MiB has been allocated since its previous sample baseline/reclaim or at least 32 MiB of idle spans remain unreleased and are at least half the in-use heap. It does not force GC per request or block new admissions; a request arriving just after the idle check can still overlap a GC pause.
+The memory limit is Go's **soft managed-memory budget**, not a hard RSS or container limit. Large live graphs/requests and non-Go allocations can exceed it; setting it below the live set can increase GC CPU and latency. The process entry point applies it before protocol initialization; embedding `server.New` does not change a host's global limit. Startup still scavenges once after successful protocol initialization. While `server.New` and protocol runtime initialization run, GOGC is lowered to 10 and a 24 MiB soft memory limit is set, then both are restored; the settings are process-wide, and online admin handlers do not use them. A background sampler may scavenge excess unreleased heap spans after at least five quiet seconds (no active HTTP, Agent turn, gateway session, source/catalog refresh, health probe, usage-retention pass or job transport), with a 30-second cooldown, when at least 32 MiB has been allocated since its previous sample baseline/reclaim or at least 32 MiB of idle spans remain unreleased and are at least half the in-use heap. It does not force GC per request or block new admissions; a request arriving just after the idle check can still overlap a GC pause.
 
 Relative `databasePath`, `logDatabasePath`, `secretKeyPath`, and `webuiDir` values resolve against the configuration directory. The databases must be different files, including symlink and hard-link aliases. Model sources, groups, and API tokens are stored in SQLite through management APIs.
 
@@ -239,7 +239,7 @@ Save it as `/etc/systemd/system/elysia-api.service`, then run `sudo systemctl da
 
 ## Upgrades, backup, and restore
 
-Both databases use WAL, a 5000 ms busy timeout and foreign keys. Business data uses `synchronous=NORMAL`; logs use `synchronous=FULL`. Business schema version is 2 and log schema version is 1. Old business schemas are rejected without migration.
+Both databases use WAL, a 5000 ms busy timeout and foreign keys. Business data uses `synchronous=NORMAL`; logs use `synchronous=FULL`. Business schema version is 3 and log schema version is 1. Old business schemas are rejected without migration.
 
 1. Stop the service before upgrading. Back up `config.json`, both databases and any remaining `-wal` / `-shm` files, and `<logDatabasePath>-assets/`.
 2. Protect and back up the active encryption key separately. If supplied by an environment variable, preserve its secure recovery procedure. Leaking both database and key defeats encryption at rest.
@@ -261,13 +261,15 @@ If the panel token is lost, stop the service, set `panelAccessToken` to a new ra
 
 ## Current format requirements
 
-The backend provides no backward compatibility or automatic migration. Use a new database and current configuration. Back up existing data separately and recreate required records through current management APIs; the service never deletes old files for you.
+Apart from the startup migration of protocol packages, the backend provides no backward compatibility or automatic migration. Use a new database and current configuration. Back up existing data separately and recreate required records through current management APIs; the service never deletes old files for you.
 
 - Listener settings use top-level `host` / `port`, not `server.host` / `server.port`.
 - API keys, models and groups live only in SQLite; `tokens`, `modelGroups` and `customProtocols` are not read or imported.
 - Protocols use current definitions and explicit bindings with `custom:<protocol ID>` platforms. Model references must be `sourceId:modelId`.
-- Legacy protocol migration endpoints, preset rename/path repairs and historical log-layout backfills have been removed.
-- Protocols execute `schemaVersion: 5` Spec/Mapping packages with DSL 3 / Core2. Presets load their two bundled sources. Startup [migrates](protocol-dsl3.en.md) eligible schema 4 / DSL 2 custom packages, backs up replaced state, and isolates failures. Old evidence never authorizes current execution.
+- Preset rename/path repairs and historical log-layout backfills have been removed; `POST /api/admin/protocols/migrate` only pre-checks a package migration and saves nothing.
+- Protocols execute `schemaVersion: 5` Spec/Mapping packages with DSL 3 / Core2. Presets load their two bundled sources. Startup [migrates](protocol-dsl3.en.md) eligible schema 4 / DSL 2 custom packages, backs up replaced state, and isolates failures. Old evidence never authorizes current execution. Rolling back to a retained schema 4 revision migrates and re-verifies it first; returning to an older binary needs the pre-upgrade database, configuration and key. Legacy drafts that cannot migrate open read-only and skipped in the panel.
+- Usage records carry `requestExecution` / `responseExecution` (`vm`, or absent); the log database uses a 1 MiB read and 2 MiB write SQLite page cache.
+- Known behaviour change: malformed JSON on the Chat / Messages ingress reports `invalid_input at /: invalid JSON value`.
 - API object-storage intent belongs to `clientOutput.responsesStorage`; source and target Mappings declare decoding and target handling. See the [three-part contract (Chinese)](protocol-three-part-contract.md). The old `requires` field and `responses_storage` action are no longer supported.
 - Usage filters use repeated `keyName`, `groupName`, `modelName` and `sourceId` parameters. The `modelGroup` alias and `keyHash` filter are removed.
 - Global and catalog-specific proxy URLs use the same `http://` contract (HTTPS targets use CONNECT); catalog overrides no longer accept historical HTTPS/SOCKS proxy exceptions.

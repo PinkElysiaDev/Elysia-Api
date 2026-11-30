@@ -10,19 +10,19 @@ Earlier algorithm reports remain available in [Git history](https://github.com/P
 ```sh
 # Record one simulator build; every comparison uses this binary and snapshot.
 refactor_commit=$(git rev-parse HEAD)
-node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$refactor_commit" \
+node scripts/benchmark-performance.mjs --execution=production --expect-commit="$refactor_commit" \
   --mode=measure --cases=chat-short --requests=1 --repeats=1 \
   --output=.tmp-dev/performance-provider
 
 # Common HTTP paths; use a new, empty output directory.
-node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$refactor_commit" \
+node scripts/benchmark-performance.mjs --execution=production --expect-commit="$refactor_commit" \
   --provider-build=.tmp-dev/performance-provider --mode=measure \
   --cases=chat-short,burst4,stream256,stream256-cross,image2 \
   --requests=128 --repeats=3 --idle-ms=1000 \
   --output=.tmp-dev/performance-measure
 
 # Attribution runs are separate from formal measurements.
-node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$refactor_commit" \
+node scripts/benchmark-performance.mjs --execution=production --expect-commit="$refactor_commit" \
   --provider-build=.tmp-dev/performance-provider --mode=profile \
   --profiles=chat-short,stream256-cross,image2 --seconds=15 \
   --output=.tmp-dev/performance-profiles
@@ -30,10 +30,9 @@ node scripts/benchmark-performance.mjs --execution=packages --expect-commit="$re
 
 Use `--source=/path/to/worktree` for a comparison source. Hertz uses Sonic by
 default; the collector adds `-tags=sonic` for Gin. PGO is disabled. Runtime
-defaults are `GOMAXPROCS=4`, `GOGC=100`, `GOMEMLIMIT=2GiB`, overridable via env.
-Execution and the full source commit are required: `packages` installs current packages in an
-isolated database; `production` checks actual defaults and fails while those still use legacy
-definitions. `legacy` only accepts reference A, `b2844846ca111492972264c508825e2f56cc4ff1`.
+defaults are `GOGC=100`, `GOMEMLIMIT=2GiB`; `GOMAXPROCS` has no default. All overridable via env.
+Execution and the full source commit are required: `production` runs the current packages
+through their default entry points. `legacy` only accepts reference A, `b2844846ca111492972264c508825e2f56cc4ff1`.
 Its identity and fixed provider wiring use a test overlay without modifying archived sources.
 The old microbenchmarks in `all`/`micro` are restricted to legacy and are not package evidence.
 
