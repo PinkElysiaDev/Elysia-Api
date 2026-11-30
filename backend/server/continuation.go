@@ -83,6 +83,12 @@ func (g *gatewayContinuation) prepareParentNodesSlice(nodes []protocol.Node) {
 	}
 }
 
+// retainsParentNodes reports whether the client's request history is still held
+// for a later parent digest. An owned conversion would rewrite that history.
+func (g *gatewayContinuation) retainsParentNodes() bool {
+	return g != nil && len(g.parentNodes) != 0
+}
+
 func (g *gatewayContinuation) ensureParent() {
 	if g == nil || g.parent != "" || len(g.parentNodes) == 0 {
 		return

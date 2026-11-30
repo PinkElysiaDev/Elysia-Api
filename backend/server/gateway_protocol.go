@@ -201,7 +201,7 @@ func (s *Server) forwardGateway(ctx context.Context, c *app.RequestContext, reco
 	record.RequestExecution, record.ResponseExecution = "", ""
 	defer s.protocolUses.acquire(candidate.binding.ProtocolID, candidate.compiled.Hash())()
 	defer s.protocolUses.acquire(record.SourceFormat, record.IngressRevision)()
-	prepareCandidateRecord(record, candidate, plan.request)
+	prepareCandidateRecord(record, candidate, plan.clientStructure)
 	if err := candidate.registry.CheckDocumentRevision(ctx, candidate.compiled, protocol.EncodeRequest); err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func (s *Server) forwardGateway(ctx context.Context, c *app.RequestContext, reco
 	if *s.config.GetUsageConfig().EstimateWhenMissing {
 		record.Usage.Estimated, record.Usage.EstimatedTokens, record.UsageSource = true, s.estimateProtocolTokens(encoding.request), "protocol_estimate"
 	}
-	record.SystemStructure.Before = systemStructure(plan.request)
+	record.SystemStructure.Before = plan.clientStructure
 	record.SystemStructure.After = systemStructure(encoding.request)
 	wireValue := encoding.value
 	if wireValue.IsZero() {
@@ -255,7 +255,6 @@ func (s *Server) forwardGateway(ctx context.Context, c *app.RequestContext, reco
 	setRecordModel(record, candidate.model, builtin.Platform("custom:"+candidate.binding.ProtocolID))
 	record.UpstreamRevision, record.TargetEndpoint, record.TargetFormat = candidate.compiled.Hash(), candidate.operation.Path, candidate.binding.ProtocolID
 	record.OutgoingBody = record.sanitizeBodyText(wireValue.JSONString())
-	candidate.continuation.prepareParentNodesSlice(plan.request.Content)
 	record.RequestExecution = "vm"
 	candidate.releaseRequestEncoding()
 	candidate.encoding = nil
@@ -1200,7 +1199,7 @@ func (s *Server) serveGatewaySession(ctx context.Context, c *app.RequestContext,
 	}
 	plan.operation, candidate.operation = clientOperation, upstreamOperation
 	releases = append(releases, s.protocolUses.acquire(candidate.binding.ProtocolID, candidate.compiled.Hash()), s.protocolUses.acquire(ingress.Identity().DefinitionID, ingress.Hash()))
-	prepareCandidateRecord(record, candidate, plan.request)
+	prepareCandidateRecord(record, candidate, plan.clientStructure)
 	if err := s.validateOutbound(candidate.model.BaseURL); err != nil {
 		s.failGateway(ctx, c, record, http.StatusForbidden, err)
 		return
@@ -1221,7 +1220,7 @@ func (s *Server) serveGatewaySession(ctx context.Context, c *app.RequestContext,
 	if *s.config.GetUsageConfig().EstimateWhenMissing {
 		record.Usage.Estimated, record.Usage.EstimatedTokens, record.UsageSource = true, s.estimateProtocolTokens(prepared), "protocol_estimate"
 	}
-	record.SystemStructure.Before = systemStructure(plan.request)
+	record.SystemStructure.Before = plan.clientStructure
 	record.SystemStructure.After = systemStructure(prepared)
 	wire := encoding.value
 	if candidate.model.CacheSynthesis || wire.IsZero() {

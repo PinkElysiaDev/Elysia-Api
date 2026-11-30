@@ -171,7 +171,7 @@ type gatewayResponsePlan struct {
 }
 
 func (plan *gatewayPlan) responsePlan(output *protocol.ClientOutput) *gatewayResponsePlan {
-	return &gatewayResponsePlan{ingress: plan.ingress, operation: plan.operation, clientModel: plan.request.Model, clientOutput: output}
+	return &gatewayResponsePlan{ingress: plan.ingress, operation: plan.operation, clientModel: plan.clientModel, clientOutput: output}
 }
 
 func (plan *gatewayPlan) clientOutput() *protocol.ClientOutput {
@@ -253,6 +253,10 @@ func (s *Server) prepareGatewayRequest(ctx context.Context, c *app.RequestContex
 		return err
 	}
 	plan.request = request
+	plan.clientStructure = systemStructure(request)
+	if request != nil {
+		plan.clientModel = request.Model
+	}
 	prepared := make([]gatewayCandidate, 0, len(plan.candidates))
 	committed := false
 	defer func() {
@@ -359,6 +363,9 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 			}
 		}()
 	}
+	if plan.operation.Transport != protocol.WebSocket && plan.request != nil {
+		candidate.continuation.prepareParentNodesSlice(plan.request.Content)
+	}
 	restored := plan.request
 	if candidate.continuation.needsRecovery(plan.carriers) {
 		restored = restored.Clone()
@@ -367,7 +374,7 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 		}
 	}
 	route := candidate.conversionContext(plan.ingress, false).WithOperation(operationOptions)
-	if len(plan.candidates) == 1 && !candidate.continuation.needsRecovery(plan.carriers) && !candidate.model.CacheSynthesis {
+	if len(plan.candidates) == 1 && !candidate.continuation.retainsParentNodes() && !candidate.continuation.needsRecovery(plan.carriers) && !candidate.model.CacheSynthesis {
 		route = route.WithOwnedInput()
 	}
 	if plan.operation.Transport != protocol.WebSocket {
@@ -736,6 +743,11 @@ type gatewayPlan struct {
 	ingress       *protocol.Compiled
 	operation     protocol.Operation
 	operationName string
+
+	// clientModel and clientStructure describe the request as the client sent
+	// it. A single-candidate conversion may rewrite plan.request in place.
+	clientModel     protocol.Value
+	clientStructure []systemNodeStructure
 }
 
 func (s *Server) prepareGatewayPlan(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, ingress *protocol.Compiled, path string, body string, record *usageRecord) (*gatewayPlan, error) {

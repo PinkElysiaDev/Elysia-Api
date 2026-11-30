@@ -480,12 +480,12 @@ func systemContentStructure(nodes iter.Seq[protocol.Node]) []systemNodeStructure
 	return result
 }
 
-func prepareCandidateRecord(record *usageRecord, candidate gatewayCandidate, request *protocol.Request) {
+func prepareCandidateRecord(record *usageRecord, candidate gatewayCandidate, clientStructure []systemNodeStructure) {
 	setRecordModel(record, candidate.model, builtin.Platform("custom:"+candidate.binding.ProtocolID))
 	record.UpstreamRevision, record.TargetEndpoint, record.TargetFormat = candidate.compiled.Hash(), candidate.operation.Path, candidate.binding.ProtocolID
 	record.ConversionPolicyHash = protocol.ConversionHash(candidate.conversion)
 	record.CacheSynthesis = candidate.model.CacheSynthesis
-	record.SystemStructure = &systemStructureDiagnostic{Before: systemStructure(request)}
+	record.SystemStructure = &systemStructureDiagnostic{Before: clientStructure}
 }
 
 // --- protocol_history_admin.go ---

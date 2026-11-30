@@ -270,6 +270,7 @@
     "backend/server/conversion_provider_command_test.go",
     "backend/server/conversion_provider_test.go",
     "backend/server/custom_protocol_admin_test.go",
+    "backend/server/gateway_client_request_test.go",
     "backend/server/gateway_conversion_test.go",
     "backend/server/gateway_core.go",
     "backend/server/gateway_output_constraint_test.go",
