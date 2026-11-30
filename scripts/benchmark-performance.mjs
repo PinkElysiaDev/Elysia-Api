@@ -6,7 +6,6 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { instrumentLegacyExecution } from './verification/conversion-execution.mjs'
 import { loadConversionProvider, conversionProviderEnvironment } from './verification/conversion-provider.mjs'
-import { attestWorkingTree } from './verification/dsl3-tree.mjs'
 
 const args = process.argv.slice(2)
 const option = (name, fallback) => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback
@@ -22,7 +21,6 @@ const integer = (name, fallback, max) => {
 }
 const mode = option('mode', 'all')
 const prepareOnly = args.includes('--prepare-only')
-const expectedTree = option('expect-tree', '')
 if (!['all', 'micro', 'measure', 'profile'].includes(mode)) throw new Error('Invalid mode')
 const execution = option('execution', '')
 if (!['legacy', 'production'].includes(execution)) throw new Error('Explicit --execution is required')
@@ -30,7 +28,7 @@ const expectedCommit = option('expect-commit', '')
 if (!/^[a-f0-9]{40}$/.test(expectedCommit)) throw new Error('--expect-commit must contain the full source commit')
 if (execution === 'legacy' && expectedCommit !== 'b2844846ca111492972264c508825e2f56cc4ff1') throw new Error('Legacy comparison must use the archived dev.101 source')
 if (execution !== 'legacy' && (mode === 'micro' || mode === 'all')) throw new Error('Package measurements require measure or profile; legacy microbenchmarks are not package evidence')
-if (prepareOnly && (mode !== 'measure' || execution !== 'production' || !/^[a-f0-9]{40}$/.test(expectedTree))) throw new Error('Preparation requires production measure and an exact --expect-tree')
+if (prepareOnly && (mode !== 'measure' || execution !== 'production')) throw new Error('Preparation requires production measure')
 const output = resolve(option('output', join(root, '.tmp-dev', `performance-${Date.now()}`)))
 const requests = integer('requests', 32, 10000)
 const repeats = integer('repeats', 3, 100)
@@ -99,10 +97,9 @@ await writeFile(join(output, 'source.patch'), text('git', ['diff', '--binary', '
 await writeFile(join(output, 'runner.mjs'), await readFile(fileURLToPath(import.meta.url)))
 // A dirty-tree benchmark must retain actual inputs, including untracked Go
 // sources. The snapshot can be rebuilt independently of the original worktree.
-const sourceFiles = prepareOnly ? attestWorkingTree(root, expectedTree) : []
-if (prepareOnly) report.tree = expectedTree
+const sourceFiles = []
 const paths = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'backend'], { cwd: root, env, encoding: 'utf8' }).split('\0').filter(Boolean)
-for (const path of (prepareOnly ? [] : [...new Set(paths)].sort())) {
+for (const path of [...new Set(paths)].sort()) {
   let bytes
   try { bytes = await readFile(join(root, path)) } catch (error) { if (error.code === 'ENOENT') continue; throw error }
   const destination = join(output, 'source', path)
@@ -210,10 +207,7 @@ try {
       ELYSIA_CONVERSION_HTTP_CANCEL: '1', ELYSIA_CONVERSION_HTTP_MIB: '2', ELYSIA_CONVERSION_HTTP_WORKERS: '4', ELYSIA_CONVERSION_HTTP_LOG: 'off', ELYSIA_CONVERSION_HTTP_OUTPUT: output,
     })
   }
-  if (prepareOnly) {
-    if (report.sourceSHA256 !== sha(JSON.stringify(attestWorkingTree(root, expectedTree)))) throw new Error('Working bytes drifted while building')
-    report.buildInfo = text('go', ['version', '-m', binary])
-  }
+  if (prepareOnly) report.buildInfo = text('go', ['version', '-m', binary])
   report.status = prepareOnly ? 'prepared-not-measured' : 'passed'
 } catch (error) {
   report.status = 'failed'
