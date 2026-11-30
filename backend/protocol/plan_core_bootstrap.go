@@ -55,10 +55,12 @@ func normalizeCoreMediaPointer(**Media, *semanticCache)               { panic("c
 func normalizeCoreNativePointer(**Native, *semanticCache)             { panic("coreplan generation") }
 func normalizeCoreNodePointer(**Node, *semanticCache)                 { panic("coreplan generation") }
 func normalizeCoreRequestPointer(**Request, *semanticCache)           { panic("coreplan generation") }
+func normalizeCoreRequest(*Request, *semanticCache)                   { panic("coreplan generation") }
 func normalizeCoreResponseMetadataSlice(*[]ResponseMetadata, *semanticCache) {
 	panic("coreplan generation")
 }
 func normalizeCoreResponsePointer(**Response, *semanticCache) { panic("coreplan generation") }
+func normalizeCoreResponse(*Response, *semanticCache)        { panic("coreplan generation") }
 func normalizeCoreString(*string, *semanticCache)             { panic("coreplan generation") }
 func normalizeCoreStringSlice(*[]string, *semanticCache)      { panic("coreplan generation") }
 func normalizeCoreUsagePointer(**Usage, *semanticCache)       { panic("coreplan generation") }

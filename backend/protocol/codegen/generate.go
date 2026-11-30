@@ -60,6 +60,33 @@ func Generate(packages []protocol.Value, outDir string) ([]string, error) {
 	return written, nil
 }
 
+// StaleCodecs reports the codecs in dir whose bytes differ from what Generate
+// would write for packages now. A stale codec still runs; it only loses the
+// build-time fast path, so nothing else fails when it drifts.
+func StaleCodecs(packages []protocol.Value, dir string) ([]string, error) {
+	staging, err := os.MkdirTemp("", "protocolgen")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(staging)
+	written, err := Generate(packages, staging)
+	if err != nil {
+		return nil, err
+	}
+	var stale []string
+	for _, file := range written {
+		generated, err := os.ReadFile(file)
+		if err != nil {
+			return nil, err
+		}
+		current, err := os.ReadFile(filepath.Join(dir, filepath.Base(file)))
+		if err != nil || !bytes.Equal(current, generated) {
+			stale = append(stale, filepath.Base(file))
+		}
+	}
+	return stale, nil
+}
+
 // GenerateCodecFromIR renders Go source code directly from a protocol-agnostic
 // native.CompiledIR (zero ProtocolID hardcoding — works for any custom protocol!).
 func GenerateCodecFromIR(ir native.CompiledIR, pkgName string) ([]byte, error) {

@@ -1,12 +1,14 @@
 // Command protocolgen compiles shipped declarative protocol packages
 // (spec.json + mapping.json) into hash-pinned native Go codecs under
 // backend/protocol/builtin/codec_<name>_generated.go.
+//
+// It runs from backend/protocol/builtin through go generate and writes into the
+// current directory. With --check it reports stale codecs instead of writing.
 package main
 
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/elysia-api/backend/protocol/builtin"
 	"github.com/elysia-api/backend/protocol/codegen"
@@ -19,15 +21,29 @@ func main() {
 }
 
 func run() error {
+	check := false
+	for _, arg := range os.Args[1:] {
+		if arg != "--check" {
+			return fmt.Errorf("unknown argument %q", arg)
+		}
+		check = true
+	}
 	packages, err := builtin.Packages()
 	if err != nil {
 		return fmt.Errorf("load builtin packages: %w", err)
 	}
-	outDir := filepath.Join("protocol", "builtin")
-	if _, err := os.Stat(outDir); err != nil {
-		outDir = filepath.Join("backend", "protocol", "builtin")
+	if check {
+		stale, err := codegen.StaleCodecs(packages, ".")
+		if err != nil {
+			return err
+		}
+		if len(stale) != 0 {
+			return fmt.Errorf("stale codecs %v; run go generate ./protocol/builtin", stale)
+		}
+		fmt.Println("native codecs are up to date")
+		return nil
 	}
-	written, err := codegen.Generate(packages, outDir)
+	written, err := codegen.Generate(packages, ".")
 	if err != nil {
 		return err
 	}

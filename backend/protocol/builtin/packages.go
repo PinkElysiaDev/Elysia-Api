@@ -13,6 +13,7 @@ import (
 
 const mappingSeparator = `,"mapping":`
 
+//go:generate go run ../../internal/protocolgen
 //go:embed packages/*/spec.json packages/*/mapping.json
 var packagesFS embed.FS
 

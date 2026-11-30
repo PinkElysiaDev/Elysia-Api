@@ -84,6 +84,7 @@
     "backend/protocol/authoring.go",
     "backend/protocol/builtin/agent_test.go",
     "backend/protocol/builtin/codec_anthropic_messages_generated.go",
+    "backend/protocol/builtin/codec_generated_test.go",
     "backend/protocol/builtin/codec_google_generate_content_generated.go",
     "backend/protocol/builtin/codec_openai_chat_completions_generated.go",
     "backend/protocol/builtin/codec_openai_responses_generated.go",

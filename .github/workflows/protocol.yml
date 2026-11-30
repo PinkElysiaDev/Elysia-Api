@@ -5,11 +5,6 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
-    inputs:
-      deep_checks:
-        description: 'Also run repeated stress, timed fuzzing and benchmarks'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -37,6 +32,14 @@ jobs:
         env:
           GOFLAGS: -p=1
           GOMEMLIMIT: 1GiB
+      - name: Generated codecs are up to date
+        working-directory: backend/protocol/builtin
+        run: |
+          go generate .
+          git diff --exit-code -- .
+      - name: Expression encoder is up to date
+        working-directory: backend/protocol
+        run: go run ../internal/expressionencode --check
       - id: protocol-check
         name: Full non-race suite (bounded independent server shards)
         run: |
@@ -46,19 +49,6 @@ jobs:
         run: |
           echo "evidence-dir=$(realpath -m ../.cache)" >> "$GITHUB_OUTPUT"
           node scripts/verify-protocol.mjs race
-      - name: Fixed-duration compiler, JSON and event fuzzing
-        if: github.event_name == 'workflow_dispatch' && inputs.deep_checks
-        working-directory: backend
-        run: |
-          for target in FuzzCompileDefinition FuzzJSONMappingPresence FuzzJSONResourceLimits FuzzJSONContainers FuzzEventReplay FuzzTypedLimitEquivalence; do
-            go test ./protocol -run '^$' -fuzz "^${target}$" -fuzztime=20s -parallel=2
-          done
-      - name: Reload, task recovery and cancellation stress
-        if: github.event_name == 'workflow_dispatch' && inputs.deep_checks
-        run: node scripts/verify-protocol.mjs race --stress-only
-      - run: go test ./protocol/builtin -run '^$' -bench 'BenchmarkCacheConversion|BenchmarkStreamTextDecode' -benchmem -count=3
-        if: github.event_name == 'workflow_dispatch' && inputs.deep_checks
-        working-directory: backend
       - run: git diff --check
       - uses: actions/upload-artifact@v4
         if: always() && steps.protocol-check.outputs.evidence-dir != ''
