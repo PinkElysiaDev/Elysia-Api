@@ -1,5 +1,7 @@
 /** 协议 Agent 的前端类型（与后端 backend/agent 包及 /api/admin/agent/* 对齐）。 */
 
+import type { PackageMigration } from "@/lib/protocol-v2";
+
 export type AgentSessionMode = "create" | "edit";
 export type AgentSessionStatus = "idle" | "running" | "waiting_approval";
 export type AgentPermission = "ask" | "always" | "never";
@@ -286,6 +288,47 @@ export function cliCommandOf(
   if (name !== "elysia_cli") return undefined;
   const parsed = input as { command?: unknown } | null | undefined;
   return typeof parsed?.command === "string" ? parsed.command : undefined;
+}
+
+/** `elysia protocol draft` 的迁移回执（工具行「已迁移」标记）：结果数据带非空
+ *  migration 对象，即这份草稿由 schema 4 迁移而来；null 或缺省返回 undefined。
+ *  批量 CLI 把逐命令的结构化数据渲染进 output 文本，每条命令的结果独占一行 JSON，
+ *  同样识别——只有 draft 的结果带 valid 字段，read 返回的已迁移草稿不算。 */
+export function draftMigrationOf(
+  result: unknown,
+): PackageMigration | undefined {
+  const migrationOf = (
+    value: Record<string, unknown>,
+  ): PackageMigration | undefined => {
+    const migration = value.migration;
+    return typeof migration === "object" && migration != null && !Array.isArray(migration)
+      ? (migration as PackageMigration)
+      : undefined;
+  };
+  if (typeof result !== "object" || result == null || Array.isArray(result)) {
+    return undefined;
+  }
+  const data = result as Record<string, unknown>;
+  const direct = migrationOf(data);
+  if (direct) return direct;
+  if (typeof data.output !== "string") return undefined;
+  for (const line of data.output.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (
+      typeof parsed === "object" && parsed != null && !Array.isArray(parsed) &&
+      "valid" in parsed
+    ) {
+      const migration = migrationOf(parsed as Record<string, unknown>);
+      if (migration) return migration;
+    }
+  }
+  return undefined;
 }
 
 /** Normalize current and historical usage without treating missing counters as zero. */

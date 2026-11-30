@@ -450,6 +450,9 @@ export interface UsageDelivery {
 export interface UsageLogDetail {
   ingressRevision?: string
   upstreamRevision?: string
+  /** 执行路径：vm=该段由协议虚拟机执行；缺省即未经 VM（后端 omitempty）。 */
+  requestExecution?: string
+  responseExecution?: string
   cacheSynthesis?: boolean
   systemStructure?: {
     before: { path: string; kind: string; metadata?: string[]; cacheCount: number }[]

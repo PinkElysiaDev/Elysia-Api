@@ -9,10 +9,13 @@ export function ProtocolProbe({
   source,
   id,
   hash,
+  disabled,
 }: {
   source: string
   id: string
   hash?: string
+  /** 旧版草稿只读：不发送目标验证。 */
+  disabled?: boolean
 }) {
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setAPIKey] = useState('')
@@ -85,7 +88,7 @@ export function ProtocolProbe({
       </label>
       <div className="flex flex-wrap gap-2">
         <Button
-          disabled={isBusy || !operation || !baseUrl}
+          disabled={disabled || isBusy || !operation || !baseUrl}
           onClick={() =>
             void run(async () => {
               new ProtocolDocument(request)

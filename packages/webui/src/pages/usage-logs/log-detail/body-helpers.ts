@@ -49,6 +49,8 @@ export function buildExportPayload(detail: UsageLogDetail) {
       sourceId: detail.sourceId,
       ingressRevision: detail.ingressRevision,
       upstreamRevision: detail.upstreamRevision,
+      requestExecution: detail.requestExecution,
+      responseExecution: detail.responseExecution,
       cacheSynthesis: detail.cacheSynthesis,
       systemStructure: detail.systemStructure,
       conversion: {
@@ -120,6 +122,44 @@ export function errorKindLabel(kind: string): string {
       return '上游失败'
     case 'server':
       return '服务内部错误'
+    case 'invalid_definition':
+      return '协议定义无效'
+    case 'unsupported_native':
+      return '原生保留不支持'
+    case 'resource_scope_mismatch':
+      return '资源范围不匹配'
+    case 'invalid_association':
+      return '调用关联无效'
+    case 'invalid_mutation':
+      return '原生变更无效'
+    case 'verification_required':
+      return '需要重新验证'
+    case 'verification_mismatch':
+      return '验证版本不匹配'
+    case 'incomplete_coverage':
+      return '能力覆盖不全'
+    case 'upstream_contract_violation':
+      return '上游契约不符'
+    case 'conversion_normalized':
+      return '转换已规范化'
+    case 'conversion_degraded':
+      return '转换降级'
+    case 'conversion_rejected':
+      return '转换拒绝'
+    case 'continuation_unavailable':
+      return '续传不可用'
+    case 'task_operation_failed':
+      return '任务操作失败'
+    case 'task_submission_uncertain':
+      return '任务提交结果未明'
+    case 'operation_cancelled':
+      return '操作已取消'
+    case 'operation_timeout':
+      return '操作超时'
+    case 'upstream_idle_timeout':
+      return '上游空闲超时'
+    case 'preparation_overloaded':
+      return '准备阶段过载'
     default:
       return kind
   }

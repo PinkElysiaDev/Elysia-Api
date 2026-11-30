@@ -233,6 +233,10 @@ export function ProtocolHistoryPage() {
                 label: '已删除',
                 value: items.filter((item) => item.reason === 'custom_deleted').length,
               },
+              {
+                label: '迁移原文',
+                value: items.filter((item) => item.reason === 'dsl3_migrated').length,
+              },
             ]}
             total={items.length}
             unit="个归档版本"
@@ -352,6 +356,12 @@ export function ProtocolHistoryPage() {
                 : '暂无验证记录'}
               。恢复时会重新验证。
             </p>
+
+            {detail.reportError && (
+              <p role="alert" className="text-sm text-destructive">
+                验证记录无法读取：{detail.reportError}
+              </p>
+            )}
 
             {(detail.report?.issues?.length ?? 0) > 0 && (
               <ul className="space-y-1 text-xs text-destructive">

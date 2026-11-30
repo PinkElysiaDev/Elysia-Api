@@ -42,6 +42,21 @@ function extractDraftName(draft: ProtocolDraft, protocols: readonly EnabledProto
   return ''
 }
 
+/** 启动迁移改写过该协议的草稿或启用修订（listing.migrated）。 */
+function MigratedPill({ show }: { show: boolean }) {
+  if (!show) return null
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-medium',
+        STATUS_PILL_STYLE.muted,
+      )}
+    >
+      已迁移
+    </span>
+  )
+}
+
 /** Versioned definitions are saved as drafts and activated only with evidence. */
 export function ProtocolDesignerPage() {
   const navigate = useNavigate()
@@ -261,6 +276,7 @@ export function ProtocolDesignerPage() {
                                 <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
                                   {id}
                                 </span>
+                                <MigratedPill show={listing.migrated?.includes(id) ?? false} />
                               </div>
                             </TableCell>
                             <TableCell className="py-3.5 whitespace-nowrap text-center font-mono text-xs text-muted-foreground">
@@ -369,6 +385,7 @@ export function ProtocolDesignerPage() {
                                     {draft.protocolId}
                                   </span>
                                 )}
+                                <MigratedPill show={listing.migrated?.includes(draft.protocolId) ?? false} />
                                 {draft.updatedAt && (
                                   <span className="text-2xs text-muted-foreground/70">
                                     · {formatRelative(draft.updatedAt)}

@@ -218,50 +218,82 @@ test('package sources share one save and evidence, preserve exact JSON, and loca
   await expect(page.getByLabel('转换链路结果')).toContainText('"inputTokens":9007199254740993')
 })
 
-test('legacy import preflights without writing and saves the returned DSL 3 draft', async ({ page }) => {
+test('legacy import is refused and a skipped legacy draft stays read-only', async ({ page }) => {
   const id = 'legacy-dsl-browser'
-  const legacy = `{"schemaVersion":4,"spec":{"id":"${id}"},"mapping":{"dslVersion":2,"capabilities":{},"exact":900719925474099312345}}`
-  const current = legacy.replace('"schemaVersion":4', '"schemaVersion":5').replace('"dslVersion":2', '"dslVersion":3')
-  const migration = { sourceDigest: 'a'.repeat(64), targetDigest: 'b'.repeat(64) }
+  const legacy = `{"schemaVersion":4,"spec":{"id":"${id}"},"mapping":{"dslVersion":2,"capabilities":{},"directions":{}}}`
+  const legacyMapping = '{"coreVersion":2,"dslVersion":2,"capabilities":{},"directions":{}}'
+  const compilerVersion = 'legacy-browser-compiler'
   let writes = 0
-  let preflight = 0
+  let migrations = 0
   await page.addInitScript(() => localStorage.setItem('elysia-webui.panel-token', 'test-only'))
   await page.route('**/api/admin/**', async (route) => {
     const path = new URL(route.request().url()).pathname
-    if (path.endsWith('/protocols/migrate')) {
-      preflight++
-      expect(route.request().postData()).toBe(legacy)
-      await route.fulfill({ json: { ok: true, data: { valid: true, migration, issues: [] } } })
+    if (path.endsWith('/protocols/migrate')) migrations++
+    if (path.endsWith(`/${id}/draft`) && route.request().method() === 'PUT') writes++
+    if (path.endsWith('/schema')) {
+      await route.fulfill({ json: { ok: true, data: { compilerVersion, packageVersion: 5, dslVersion: 3, directions: [], capabilities: [], mappingOperations: [] } } })
       return
     }
-    if (path.endsWith(`/${id}/draft`) && route.request().method() === 'PUT') {
-      writes++
-      expect(route.request().postData()).toBe(legacy)
-      const data = `{"draft":{"protocolId":"${id}","hash":"new-draft","definition":${current},"migration":${JSON.stringify(migration)}},"issues":[]}`
-      await route.fulfill({ contentType: 'application/json', body: `{"ok":true,"data":${data}}` })
+    if (path.endsWith('/protocols')) {
+      const draft = `{"protocolId":"${id}","hash":"${'d'.repeat(64)}","definition":${legacy},"updatedAt":"2026-10-08T00:00:00Z"}`
+      await route.fulfill({ contentType: 'application/json', body: `{"ok":true,"data":{"drafts":[${draft}],"active":[],"loaded":{},"presets":[],"migrated":["${id}"]}}` })
       return
     }
-    const data = path.endsWith('/schema')
-      ? { packageVersion: 5, dslVersion: 3, directions: [], capabilities: [], mappingOperations: [] }
-      : { items: [], drafts: [], active: [], loaded: {} }
-    await route.fulfill({ json: { ok: true, data } })
+    if (path.endsWith('/revisions')) {
+      const revision = (hash: string, createdAt: string, compiler?: string, definition = '{}') => `{"protocolId":"${id}","hash":"${hash}","definition":${definition},"createdAt":"${createdAt}"${compiler ? `,"compilerVersion":"${compiler}"` : ''}}`
+      const items = [
+        revision('a'.repeat(64), '2026-10-08T00:00:00Z', 'old-compiler', legacy),
+        revision('b'.repeat(64), '2026-10-07T00:00:00Z', compilerVersion),
+        revision('c'.repeat(64), '2026-10-06T00:00:00Z'),
+      ]
+      await route.fulfill({ contentType: 'application/json', body: `{"ok":true,"data":{"items":[${items.join(',')}]}}` })
+      return
+    }
+    await route.fulfill({ json: { ok: true, data: { items: [], seq: 1 } } })
   })
   await page.goto('/#/protocols')
-  await page.locator('section').getByRole('button', { name: '新建协议', exact: true }).click()
+  await expect(page.getByRole('row').filter({ hasText: id })).toContainText('已迁移')
+  await page.getByRole('button', { name: '新建协议', exact: true }).click()
+  await page.getByRole('tab', { name: '核心映射 mapping.json', exact: true }).click()
+  const mappingEditor = page.getByRole('textbox', { name: '核心映射 mapping.json JSON', exact: true })
+  const templateMapping = await mappingEditor.inputValue()
+  await page.getByLabel('导入 mapping.json', { exact: true }).setInputFiles({ name: 'mapping.json', mimeType: 'application/json', buffer: Buffer.from(legacyMapping) })
+  await expect(page.getByRole('alert')).toContainText('已跳过')
+  await expect(mappingEditor).toHaveValue(templateMapping)
+  await page.getByRole('button', { name: '关闭编辑器', exact: true }).click()
+  await page.getByRole('button', { name: '新建协议', exact: true }).click()
   await page.getByRole('tab', { name: '完整 JSON', exact: true }).click()
+  const completeEditor = page.getByRole('textbox', { name: '完整协议 JSON', exact: true })
+  const template = await completeEditor.inputValue()
   await page.getByLabel('导入完整协议 JSON', { exact: true }).setInputFiles({ name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(legacy) })
-  const editor = page.getByRole('textbox', { name: '完整协议 JSON', exact: true })
-  await expect(editor).toHaveValue(legacy)
-  await page.getByRole('button', { name: '检查定义', exact: true }).click()
-  await expect(page.getByText('迁移检查通过', { exact: false })).toBeVisible()
-  expect(preflight).toBe(1)
+  await expect(page.getByRole('alert')).toContainText('已跳过')
+  await expect(completeEditor).toHaveValue(template)
+  await expect(page.getByText('旧版草稿（schema 4 / DSL 2），已跳过', { exact: false })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: '关闭编辑器', exact: true }).click()
+  await page.getByRole('button', { name: `编辑 ${id}`, exact: true }).click()
+  await expect(page.getByText('旧版草稿（schema 4 / DSL 2），已跳过：不再支持编辑、保存与迁移')).toBeVisible()
+  await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '检查定义', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '离线验证', exact: true })).toBeDisabled()
+  await page.getByRole('tab', { name: '转换预览', exact: true }).click()
+  await expect(page.getByRole('button', { name: '运行转换预览', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: '验证协议组合', exact: true })).toBeDisabled()
+  await page.getByRole('tab', { name: '能力与验证', exact: true }).click()
+  await expect(page.getByText('该修订由旧编译器（vold-compiler）验证，启用前需要重新验证。')).toBeVisible()
+  await page.getByText('真实上游验证：', { exact: false }).click()
+  await page.getByLabel('上游 Base URL', { exact: true }).fill('https://example.invalid')
+  await page.getByLabel('操作 ID', { exact: true }).fill('generate')
+  await expect(page.getByRole('button', { name: '发送目标验证', exact: true })).toBeDisabled()
+  await page.getByRole('tab', { name: '版本与回滚', exact: true }).click()
+  await expect(page.getByRole('combobox', { name: '选择修订', exact: true }).locator('option')).toHaveText([
+    '请选择',
+    `${'a'.repeat(16)} · 2026-10-08T00:00:00Z · vold-compiler（需重新验证）`,
+    `${'b'.repeat(16)} · 2026-10-07T00:00:00Z · v${compilerVersion}`,
+    `${'c'.repeat(16)} · 2026-10-06T00:00:00Z`,
+  ])
   expect(writes).toBe(0)
-  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
-  await expect(editor).toHaveValue(current)
-  await expect(page.getByText('已迁移到 DSL 3', { exact: false })).toBeVisible()
-  await expect(page.getByRole('button', { name: '离线验证', exact: true })).toBeEnabled()
-  await expect(page.getByRole('button', { name: '启用版本', exact: true })).toBeDisabled()
-  expect(writes).toBe(1)
+  expect(migrations).toBe(0)
 })
 
 test('browser creates, verifies, previews, activates and rolls back through the real protocol service', async ({ page, request }) => {
@@ -330,7 +362,7 @@ test('browser creates, verifies, previews, activates and rolls back through the 
   await expect(page.getByText(new RegExp(`启用版本 ${first.hash.slice(0, 12)}`))).toBeVisible()
 })
 
-test('real browser imports a legacy protocol and activates the migrated revision', async ({ page, request }) => {
+test('real browser refuses a legacy protocol import without writing a draft', async ({ page, request }) => {
   test.skip(!process.env.PROTOCOL_E2E_URL, 'requires an isolated real backend')
   const id = `legacy-real-${Date.now()}`
   const token = process.env.PROTOCOL_E2E_TOKEN!
@@ -342,20 +374,14 @@ test('real browser imports a legacy protocol and activates the migrated revision
   await page.goto(protocolEditorURL)
   await page.getByRole('button', { name: '新建协议', exact: true }).click()
   await page.getByRole('tab', { name: '完整 JSON', exact: true }).click()
-  await page.getByLabel('导入完整协议 JSON', { exact: true }).setInputFiles({ name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(legacy) })
-  await page.getByRole('button', { name: '检查定义', exact: true }).click()
-  await expect(page.getByText('迁移检查通过', { exact: false })).toBeVisible()
-  expect((await request.get(draft, { headers })).ok()).toBe(false)
-  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
-  await expect(page.getByText('已迁移到 DSL 3', { exact: false })).toBeVisible()
   const editor = page.getByRole('textbox', { name: '完整协议 JSON', exact: true })
-  const migrated = JSON.parse(await editor.inputValue())
-  expect(migrated.schemaVersion).toBe(5)
-  expect(migrated.mapping.dslVersion).toBe(3)
-  await page.getByRole('button', { name: '离线验证', exact: true }).click()
-  await expect(page.getByRole('button', { name: '启用版本', exact: true })).toBeEnabled()
-  await page.getByRole('button', { name: '启用版本', exact: true }).click()
-  await expect(page.getByText(/启用版本 [a-f0-9]{12}/)).toBeVisible()
+  const template = await editor.inputValue()
+  await page.getByLabel('导入完整协议 JSON', { exact: true }).setInputFiles({ name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(legacy) })
+  await expect(page.getByRole('alert')).toContainText('已跳过')
+  await expect(editor).toHaveValue(template)
+  await expect(page.getByText('旧版草稿（schema 4 / DSL 2），已跳过', { exact: false })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeEnabled()
+  expect((await request.get(draft, { headers })).ok()).toBe(false)
 })
 
 for (const provider of [

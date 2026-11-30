@@ -3,9 +3,9 @@ import type { ConversionRegistry, ConversionSelection } from './conversion-polic
 import { ProtocolDocument } from './protocol-document'
 
 export interface ConversionIssue { code: string; severity: string; direction?: string; stage?: string; path: string; capability?: string; reason: string; suggestion: string; evidence?: string; ruleId?: string; policyHash?: string; policyRevision?: string; fidelity?: string; protocol?: { definitionId: string; revision: string; family: string; wireVersion: string } }
-export interface ProtocolSchema { packageVersion: number; dslVersion: number; packageSchema: unknown; specSchema: unknown; mappingSchema: unknown; conversion: ConversionRegistry; compilerVersion: string; transports: string[]; operationKinds: string[]; directions: string[]; capabilities: string[]; engineFeatures: string[]; events: string[]; semanticSchema: unknown; mappingOperations: { name: string; description: string }[] }
+export interface ProtocolSchema { packageVersion: number; dslVersion: number; packageSchema: unknown; specSchema: unknown; mappingSchema: unknown; conversion: ConversionRegistry; compilerVersion: string; transports: string[]; operationKinds: string[]; directions: string[]; capabilities: string[]; engineFeatures: string[]; events: string[]; semanticSchema: unknown; mappingOperations: { name: string; description: string; fields: string[] | null; required?: string[]; result: string }[] }
 export interface PackageMigration { sourceDigest: string; targetDigest: string }
-export interface ProtocolDraft { protocolId: string; hash: string; definition: string; updatedAt: string; migration?: PackageMigration }
+export interface ProtocolDraft { protocolId: string; hash: string; definition: string; updatedAt: string }
 
 export const PROTOCOL_PACKAGE_VERSION = 5
 export const PROTOCOL_DSL_VERSION = 3
@@ -17,14 +17,18 @@ export function parseProtocolPackage(source: string): ProtocolDocument {
   const document = new ProtocolDocument(source)
   const version: unknown = JSON.parse(document.read('/schemaVersion') ?? 'null')
   if (version !== PROTOCOL_PACKAGE_VERSION && version !== LEGACY_PROTOCOL_PACKAGE_VERSION) {
-    throw new Error(`仅支持版本 ${PROTOCOL_PACKAGE_VERSION} 的协议包，或导入需迁移的版本 ${LEGACY_PROTOCOL_PACKAGE_VERSION}`)
+    throw new Error(`仅支持版本 ${PROTOCOL_PACKAGE_VERSION} 的协议包；旧版（${LEGACY_PROTOCOL_PACKAGE_VERSION} / DSL 2）草稿只读，不再迁移`)
   }
   if (document.locate('/spec')?.kind !== 'object' || document.locate('/mapping')?.kind !== 'object') {
     throw new Error('协议包必须包含 spec 和 mapping 对象')
   }
   return document
 }
-export interface ProtocolRevision { protocolId: string; hash: string; definition: string; createdAt: string }
+/** Skipped schema 4 / DSL 2 packages stay readable but are no longer edited, saved or migrated. */
+export function isLegacyProtocolPackage(document: ProtocolDocument | undefined): boolean {
+  return JSON.parse(document?.read('/schemaVersion') ?? 'null') === LEGACY_PROTOCOL_PACKAGE_VERSION
+}
+export interface ProtocolRevision { protocolId: string; hash: string; definition: string; createdAt: string; compilerVersion?: string }
 export interface Activation { protocolId: string; revisionHash: string }
 export interface ProtocolHistoryItem { id: string; protocolId: string; hash: string; name: string; version: string; reason: 'preset_replaced' | 'custom_deleted' | 'identity_recovered' | 'preset_repaired' | 'preset_draft_replaced' | 'dsl3_migrated'; isDraft: boolean; createdAt: string; archivedAt: string; definition?: string; rawDefinition?: string; readError?: string }
 export interface ProtocolReference { kind: string; id: string; sourceId?: string; name?: string }
@@ -32,10 +36,10 @@ export interface ReasoningCapabilities { kind: 'unknown' | 'none' | 'budget' | '
 export interface CombinationReport { passed: boolean; transport?: string; capabilities?: Record<string, boolean>; requestScope?: { id: string; hash: string; ownerRevision: string; boundary: string }; checks: unknown[]; issues: ConversionIssue[] }
 export interface ProtocolBindingEntry { conversion?: ConversionSelection; combinations?: CombinationReport[]; kind: 'source' | 'model' | 'group'; sourceId: string; modelId?: string; groupId?: string; unbound?: boolean; binding: { protocolId?: string; revisionHash?: string; capabilities?: Record<string, boolean>; transports?: string[]; operation?: string; reasoning?: ReasoningCapabilities } }
 export interface ProtocolReferences { baseline: string; references: ProtocolReference[]; affectedModels: ProtocolReference[] }
-export interface ProtocolHistoryDetail { item: ProtocolHistoryItem & { definition: string }; report?: VerificationReport; references: ProtocolReference[]; currentHash?: string; changes?: unknown[] }
+export interface ProtocolHistoryDetail { item: ProtocolHistoryItem & { definition: string }; report?: VerificationReport; reportError?: string; references: ProtocolReference[]; currentHash?: string; changes?: unknown[] }
 export interface VerificationReport { definitionHash: string; compilerVersion: string; samplesHash: string; kind: string; passed: boolean; covered: string[]; checks: { sampleId: string; direction?: string; passed: boolean; capabilities?: string[] }[]; issues: ConversionIssue[] }
 export interface Preview { exactJSON: string; issues: ConversionIssue[] }
-export interface ProtocolListing { drafts: ProtocolDraft[]; active: Activation[]; loaded: Record<string, string>; presets?: string[]; runtimeFailures?: Record<string, string>; runtimeError?: string; runtimeReady?: boolean; startupFailure?: { stage: string; code: string; message: string } }
+export interface ProtocolListing { drafts: ProtocolDraft[]; active: Activation[]; loaded: Record<string, string>; presets?: string[]; runtimeFailures?: Record<string, string>; runtimeError?: string; runtimeReady?: boolean; startupFailure?: { stage: string; code: string; message: string }; migrated?: string[] }
 /** Capabilities of an enabled, compiled revision; drafts are excluded. */
 export interface EnabledProtocol { id: string; name: string; revision: string; preset?: boolean; directions: string[]; capabilities: Record<string, boolean>; canGenerate: boolean; hasModelDiscovery: boolean; hasAgentPolicy: boolean }
 const base = '/protocols'
@@ -86,7 +90,6 @@ export const protocolAPI = {
     return { ...data, draft: preserveDefinition(data.draft, document, '/data/draft/definition') }
   },
   validate: (definition: string) => request<{ valid: boolean; hash?: string; issues: ConversionIssue[] }>(`${base}/validate`, { method: 'POST', rawBody: definition }),
-  validateMigration: (definition: string) => request<{ valid: boolean; migration?: PackageMigration; issues: ConversionIssue[] }>(`${base}/migrate`, { method: 'POST', rawBody: definition }),
   verify: (id: string, draftHash: string) => request<{ revision: { hash: string }; report: VerificationReport }>(`${base}/${identifier(id)}/verify`, { method: 'POST', body: { draftHash } }),
   activate: (id: string, revisionHash: string, expectedActive: string, isRollback = false) => request<Activation>(`${base}/${identifier(id)}/${isRollback ? 'rollback' : 'activate'}`, { method: 'POST', body: { revisionHash, expectedActive } }),
   async revisions(id: string): Promise<ProtocolRevision[]> {

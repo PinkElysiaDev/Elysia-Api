@@ -138,6 +138,12 @@ export function LogDetailSheet({ id, onClose }: { id: string | null; onClose: ()
                   <dd className="min-w-0 break-all">{sourceName || '—'}</dd>
                   <dt className="whitespace-nowrap text-muted-foreground">传输方式</dt>
                   <dd className="tnum">{detail.stream ? '流式' : '缓冲'}</dd>
+                  {(detail.requestExecution || detail.responseExecution) && (
+                    <>
+                      <dt className="whitespace-nowrap text-muted-foreground">执行路径</dt>
+                      <dd className="tnum">{[detail.requestExecution && `请求 ${detail.requestExecution}`, detail.responseExecution && `响应 ${detail.responseExecution}`].filter(Boolean).join(' · ')}</dd>
+                    </>
+                  )}
                   <dt className="whitespace-nowrap text-muted-foreground">用量来源</dt>
                   <dd className="min-w-0 break-all font-mono text-xs">{detail.usageSource || '—'}</dd>
                   <dt className="whitespace-nowrap text-muted-foreground">重试次数</dt>

@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapse, JsonBlock } from "./ui-blocks";
 import type { AgentSession } from "@/lib/agent/types";
-import { parseProtocolPackage } from "@/lib/protocol-v2";
+import { isLegacyProtocolPackage, parseProtocolPackage } from "@/lib/protocol-v2";
 import type { ProtocolDocument } from "@/lib/protocol-document";
 
 const DRAFT_SECTIONS: { key: string; label: string }[] = [
@@ -43,6 +43,8 @@ export function DraftView({
   };
   const protocolId = readIdentity("id");
   const protocolName = readIdentity("name");
+  // schema 4 / DSL 2 草稿已被设计器跳过（只读、不再迁移），这里只做标示。
+  const legacy = isLegacyProtocolPackage(document);
   const restoreText = session.restoreJSON ?? (
     session.draftRestore == null ? "" : JSON.stringify(session.draftRestore));
   const canRestore =
@@ -59,6 +61,11 @@ export function DraftView({
         {protocolId ? (
           <Badge variant="outline" className="max-w-full shrink-0 truncate font-mono text-2xs">
             {protocolId}
+          </Badge>
+        ) : null}
+        {legacy ? (
+          <Badge variant="outline" className="shrink-0 text-2xs">
+            DSL 2 草稿
           </Badge>
         ) : null}
         {protocolName ? (

@@ -24,8 +24,8 @@ import { ApiError } from '@/lib/api'
 import {
   protocolAPI,
   parseProtocolPackage,
+  isLegacyProtocolPackage,
   LEGACY_PROTOCOL_DSL_VERSION,
-  LEGACY_PROTOCOL_PACKAGE_VERSION,
   PROTOCOL_DSL_VERSION,
   PROTOCOL_PACKAGE_VERSION,
   type ConversionIssue,
@@ -41,6 +41,8 @@ const sectionNames = [
   ['spec', '外部协议 spec.json', '协议定义'],
   ['mapping', '核心映射 mapping.json', '核心映射'],
 ] as const
+
+const LEGACY_IMPORT_ERROR = '旧版协议包（schema 4 / DSL 2）已跳过：不再支持导入、编辑与迁移'
 
 const EMPTY_DEFINITION = JSON.stringify(
   {
@@ -94,7 +96,6 @@ export function ProtocolV2Editor({
   const [tab, setTab] = useState('basic')
   const [isBusy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [migrationNotice, setMigrationNotice] = useState('')
   const [issues, setIssues] = useState<ConversionIssue[]>([])
   const [report, setReport] = useState<VerificationReport>()
   const [verifiedSource, setVerifiedSource] = useState('')
@@ -115,7 +116,7 @@ export function ProtocolV2Editor({
   }, [source])
 
   const document = parsed.document
-  const isLegacy = JSON.parse(document?.read('/schemaVersion') ?? 'null') === LEGACY_PROTOCOL_PACKAGE_VERSION
+  const isLegacy = isLegacyProtocolPackage(document)
   const scalar = (path: string): string => {
     const raw = document?.read(path)
     const value: unknown = raw ? JSON.parse(raw) : ''
@@ -131,13 +132,17 @@ export function ProtocolV2Editor({
     source === verifiedSource &&
     report?.passed &&
     report.compilerVersion === schema.compilerVersion
+  // 与当前草稿完全一致的已保存修订：它的编译器版本即验证这份定义的编译器。
+  const sourceRevision = useMemo(
+    () => revisions.find((revision) => revision.definition === source),
+    [revisions, source],
+  )
 
   const change = (path: string, value: string) => {
     if (document) {
       setSource(document.set(path, value))
       setFocusPath('')
       setError('')
-      setMigrationNotice('')
     }
   }
 
@@ -183,10 +188,7 @@ export function ProtocolV2Editor({
     }
     const result = await protocolAPI.save(id, source, draftHash)
     setDraftHash(result.draft.hash)
-    const nextSource = result.draft.migration ? result.draft.definition : source
-    setSource(nextSource)
-    setSavedSource(nextSource)
-    setMigrationNotice(result.draft.migration ? '已迁移到 DSL 3。原始协议包可在协议历史中查阅；启用前仍需离线验证。' : '')
+    setSavedSource(source)
     setIssues(result.issues ?? [])
     await onSaved(id)
     setRevisions(await protocolAPI.revisions(id))
@@ -270,17 +272,16 @@ export function ProtocolV2Editor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button disabled={isBusy || !document || hasPendingSections} onClick={() => void run(save)}>
+          <Button disabled={isBusy || !document || hasPendingSections || isLegacy} onClick={() => void run(save)}>
             <Save className="h-3.5 w-3.5" aria-hidden />
             保存草稿
           </Button>
           <Button
-            disabled={isBusy || !document || hasPendingSections}
+            disabled={isBusy || !document || hasPendingSections || isLegacy}
             onClick={() =>
               void run(async () => {
-                const result = await (isLegacy ? protocolAPI.validateMigration(source) : protocolAPI.validate(source))
+                const result = await protocolAPI.validate(source)
                 setIssues(result.issues ?? [])
-                if (isLegacy && result.valid) setMigrationNotice('迁移检查通过，保存草稿时才会写入并归档原始协议包。')
               })
             }
           >
@@ -348,9 +349,9 @@ export function ProtocolV2Editor({
         </div>
       )}
 
-      {(migrationNotice || isLegacy) && (
+      {isLegacy && (
         <p role="status" className="text-sm text-muted-foreground">
-          {migrationNotice || '这是 DSL 2 协议包。检查定义可预检迁移；保存后才能验证并启用。'}
+          旧版草稿（schema 4 / DSL 2），已跳过：不再支持编辑、保存与迁移
         </p>
       )}
 
@@ -475,11 +476,10 @@ export function ProtocolV2Editor({
                           }
                           const mapping = new ProtocolDocument(text)
                           const dslVersion: unknown = JSON.parse(mapping.read('/dslVersion') ?? 'null')
-                          const version = dslVersion === LEGACY_PROTOCOL_DSL_VERSION ? LEGACY_PROTOCOL_PACKAGE_VERSION : PROTOCOL_PACKAGE_VERSION
+                          if (dslVersion === LEGACY_PROTOCOL_DSL_VERSION) throw new Error(LEGACY_IMPORT_ERROR)
                           const updated = new ProtocolDocument(document.set('/mapping', text))
-                          setSource(updated.set('/schemaVersion', String(version)))
+                          setSource(updated.set('/schemaVersion', String(PROTOCOL_PACKAGE_VERSION)))
                           setPendingSections((current) => Object.fromEntries(Object.entries(current).filter(([section]) => section !== key)))
-                          setMigrationNotice('')
                         })
                       }} />
                   </label>
@@ -491,6 +491,11 @@ export function ProtocolV2Editor({
                 {key === 'mapping' && (
                   <p className="text-xs text-muted-foreground">
                     visit、walk、recur 必须声明 region；capture_native、capture_source 只能捕获 wire 区域。node／metadata 拒绝通过 regions 明确选择 Core2 区域。
+                    visit 必须声明 domain: "item"，绑定的选中值不带数组下标。
+                    reject 的 scope: "node" 需要 region: "core"，并位于外层已证明的 Core2 节点 visit 或 walk 内。
+                    encode 效果的 kind: "reject" 必须声明 scope（node 或 metadata），scope 必须列出 regions。
+                    from_entries 用 policy 声明重复键策略：first | last | reject | identical。
+                    flatmap 把每个元素映射为数组并展平一层，用于嵌套遍历结果。
                     conversionDefaults 使用 use: request_projection 或 model_policy 绑定已声明程序；ID、顺序和启用状态由本规则指定。
                     metadata 处置由配置声明字段与形状；enum 的 otherwise 只处理未映射的字符串。
                     each.select: error 可读取当前错误并更新 message、code、param、details、providerType；分类和终态不可写。
@@ -534,7 +539,8 @@ export function ProtocolV2Editor({
             <ul className="mt-3 space-y-1 text-muted-foreground">
               {schema.mappingOperations.map((operation) => (
                 <li key={operation.name}>
-                  <code className="font-mono text-foreground">{operation.name}</code>：{operation.description}
+                  <code className="font-mono text-foreground">{operation.name}</code>
+                  {operation.required?.length ? `（必填 ${operation.required.join('、')}）` : ''}：{operation.description}
                 </li>
               ))}
             </ul>
@@ -551,10 +557,9 @@ export function ProtocolV2Editor({
                   event.target.value = ''
                   if (file) void run(async () => {
                     const imported = await file.text()
-                    parseProtocolPackage(imported)
+                    if (isLegacyProtocolPackage(parseProtocolPackage(imported))) throw new Error(LEGACY_IMPORT_ERROR)
                     setSource(imported)
                     setPendingSections({})
-                    setMigrationNotice('')
                   })
                 }} />
             </label>
@@ -568,7 +573,6 @@ export function ProtocolV2Editor({
                 value={source}
                 onChange={(event) => {
                   setFocusPath('')
-                  setMigrationNotice('')
                   setSource(event.target.value)
                 }}
               />
@@ -584,10 +588,10 @@ export function ProtocolV2Editor({
 
         {tab === 'verification' && (
           <ProtocolVerification source={source} id={id} schema={schema} document={document}
-            report={report} verifiedSource={verifiedSource} />
+            report={report} verifiedSource={verifiedSource} revisionCompilerVersion={sourceRevision?.compilerVersion} />
         )}
 
-        <ProtocolRevisions id={id} revisions={revisions} activeHash={activeHash}
+        <ProtocolRevisions id={id} revisions={revisions} activeHash={activeHash} compilerVersion={schema.compilerVersion}
           isActive={tab === 'revisions'} isDirty={isDirty} run={run} onIssues={setIssues}
           onLoad={(revision) => { setSource(revision); setTab('json') }} onSaved={onSaved} />
       </fieldset>

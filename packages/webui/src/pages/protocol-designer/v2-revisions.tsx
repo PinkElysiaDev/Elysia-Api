@@ -9,10 +9,12 @@ const selectClass =
   'h-[34px] rounded-md border border-input bg-card px-2.5 text-sm text-foreground transition-[border-color,box-shadow] duration-200 focus-visible:outline-none focus-visible:border-rose focus-visible:ring-[3px] focus-visible:ring-wash disabled:cursor-not-allowed disabled:opacity-50'
 
 /** Review and activate immutable revisions independently of preview inputs. */
-export function ProtocolRevisions({ id, revisions, activeHash, isActive, isDirty, run, onIssues, onLoad, onSaved }: {
+export function ProtocolRevisions({ id, revisions, activeHash, compilerVersion, isActive, isDirty, run, onIssues, onLoad, onSaved }: {
   id: string
   revisions: ProtocolRevision[]
   activeHash: string
+  /** Current compiler; revisions verified by another one need re-verification before use. */
+  compilerVersion: string
   isActive: boolean
   isDirty: boolean
   run: (work: () => Promise<void>) => Promise<void>
@@ -39,6 +41,8 @@ export function ProtocolRevisions({ id, revisions, activeHash, isActive, isDirty
             {revisions.map((revision) => (
               <option key={revision.hash} value={revision.hash}>
                 {revision.hash.slice(0, 16)} · {revision.createdAt}
+                {revision.compilerVersion && ` · v${revision.compilerVersion}`}
+                {revision.compilerVersion && revision.compilerVersion !== compilerVersion && '（需重新验证）'}
               </option>
             ))}
           </select>

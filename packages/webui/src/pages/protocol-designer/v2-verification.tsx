@@ -1,17 +1,19 @@
 import { ProtocolProbe } from './v2-probe'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import type { ProtocolDocument } from '@/lib/protocol-document'
-import type { ProtocolSchema, VerificationReport } from '@/lib/protocol-v2'
+import { isLegacyProtocolPackage, type ProtocolSchema, type VerificationReport } from '@/lib/protocol-v2'
 import { cn } from '@/lib/utils'
 
 /** Show evidence for the exact source and compiler revision. */
-export function ProtocolVerification({ source, id, schema, document, report, verifiedSource }: {
+export function ProtocolVerification({ source, id, schema, document, report, verifiedSource, revisionCompilerVersion }: {
   source: string
   id: string
   schema: ProtocolSchema
   document?: ProtocolDocument
   report?: VerificationReport
   verifiedSource: string
+  /** Compiler that verified the saved revision identical to this source; absent when unknown. */
+  revisionCompilerVersion?: string
 }) {
   const mappings = document?.locate(`/mapping/directions`)
   const directionKeys = [...(mappings?.children.keys() ?? [])]
@@ -44,11 +46,17 @@ export function ProtocolVerification({ source, id, schema, document, report, ver
         source={source}
         id={id}
         hash={verifiedSource === source ? report?.definitionHash : undefined}
+        disabled={isLegacyProtocolPackage(document)}
       />
 
       <p className="text-xs text-muted-foreground">
         离线报告绑定定义、样例和编译器版本；修改内容后需要重新验证。真实上游验证是独立证据。
       </p>
+      {revisionCompilerVersion && revisionCompilerVersion !== schema.compilerVersion && (
+        <p className="text-xs text-muted-foreground">
+          该修订由旧编译器（v{revisionCompilerVersion}）验证，启用前需要重新验证。
+        </p>
+      )}
 
       <div className="overflow-x-auto">
         <table className="w-full text-xs">

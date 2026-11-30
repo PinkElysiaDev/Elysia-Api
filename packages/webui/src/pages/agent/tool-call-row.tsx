@@ -1,4 +1,4 @@
-import { cliCommandOf } from "@/lib/agent/types";
+import { cliCommandOf, draftMigrationOf } from "@/lib/agent/types";
 import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
@@ -31,6 +31,8 @@ export function ToolCallRow({ call }: { call: ToolCallEntry }) {
     ? "执行中"
     : call.status === "denied" ? "已拒绝" : failed ? "失败" : "";
   const duration = call.durationMs ?? call.elapsedMs;
+  // elysia protocol draft 迁移了 schema 4 草稿时，在工具名旁标示；其余行保持原样。
+  const migrated = draftMigrationOf(call.result) != null;
 
   return (
     <div data-seq={call.seq} className="min-w-0 text-xs text-muted-foreground">
@@ -46,6 +48,11 @@ export function ToolCallRow({ call }: { call: ToolCallEntry }) {
           className={cn("mt-1 h-3 w-3 shrink-0 transition-transform", expanded && "rotate-90")}
         />
         <span className="mt-px shrink-0 text-2xs">{call.name}</span>
+        {migrated ? (
+          <span className="mt-px shrink-0 rounded-full border border-border px-1.5 text-2xs text-muted-foreground">
+            已迁移
+          </span>
+        ) : null}
         <span
           className={cn(
             "min-w-0 flex-1 font-mono leading-relaxed text-foreground/85",
