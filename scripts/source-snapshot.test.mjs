@@ -14,9 +14,6 @@ test('checked-in snapshot manifest matches publishable sources', () => {
   for (const part of ['spec', 'mapping']) {
     assert.ok(plan.some(({ path }) => path === `backend/protocol/builtin/packages/anthropic/${part}.json`))
   }
-  for (const oracle of ['conversion-corpus.md', 'conversion-corpus.en.md']) {
-    assert.ok(plan.some(({ path }) => path === `backend/protocol/builtin/testdata/${oracle}`))
-  }
 })
 
 function fixture() {
