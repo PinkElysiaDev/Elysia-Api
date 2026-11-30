@@ -168,15 +168,29 @@ type usageBodyOptions struct {
 	externalize bool
 }
 
-var shortTokenHashCache sync.Map
+const shortTokenHashCacheCapacity = 4096
+
+var (
+	shortTokenHashMu    sync.RWMutex
+	shortTokenHashCache = map[string]string{}
+)
 
 func shortTokenHash(token string) string {
-	if cached, ok := shortTokenHashCache.Load(token); ok {
-		return cached.(string)
+	shortTokenHashMu.RLock()
+	h, cached := shortTokenHashCache[token]
+	shortTokenHashMu.RUnlock()
+	if cached {
+		return h
 	}
 	sum := sha256.Sum256([]byte(token))
-	h := hex.EncodeToString(sum[:])[:8]
-	shortTokenHashCache.Store(token, h)
+	h = hex.EncodeToString(sum[:])[:8]
+	shortTokenHashMu.Lock()
+	if len(shortTokenHashCache) >= shortTokenHashCacheCapacity {
+		// An entry only saves one digest, so dropping the table beats tracking age.
+		shortTokenHashCache = map[string]string{}
+	}
+	shortTokenHashCache[token] = h
+	shortTokenHashMu.Unlock()
 	return h
 }
 

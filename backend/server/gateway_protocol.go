@@ -353,9 +353,24 @@ type gatewayCandidateCacheKey struct {
 	sourceID    string
 	modelID     string
 	baseURL     string
-	apiKey      string
+	apiKey      [16]byte
 	transport   protocol.Transport
 	kind        string
+}
+
+// Candidate and context entries are keyed per registry publication. Cap them so
+// a conversion generation that outlives many publications stays bounded.
+const (
+	gatewayCandidateCacheCapacity   = 1024
+	gatewayContextHashCacheCapacity = 1024
+)
+
+// credentialDigest keeps raw provider keys out of long-lived cache keys.
+func credentialDigest(secret string) [16]byte {
+	sum := sha256.Sum256([]byte(secret))
+	var digest [16]byte
+	copy(digest[:], sum[:16])
+	return digest
 }
 
 type cachedGatewayCandidate struct {
@@ -431,7 +446,7 @@ func (snapshot *gatewayConversionSnapshot) cachedCandidate(view protocol.Registr
 		sourceID:  model.SourceID,
 		modelID:   model.ID,
 		baseURL:   model.BaseURL,
-		apiKey:    model.APIKey,
+		apiKey:    credentialDigest(model.APIKey),
 		transport: transport,
 		kind:      kind,
 	}
@@ -462,8 +477,10 @@ func (snapshot *gatewayConversionSnapshot) cachedCandidate(view protocol.Registr
 		return c, nil
 	}
 	next := make(map[gatewayCandidateCacheKey]cachedGatewayCandidate, len(snapshot.candidates)+1)
-	for k, v := range snapshot.candidates {
-		next[k] = v
+	if len(snapshot.candidates) < gatewayCandidateCacheCapacity {
+		for k, v := range snapshot.candidates {
+			next[k] = v
+		}
 	}
 	next[key] = cachedGatewayCandidate{candidate: cand, err: err}
 	snapshot.candidates = next
@@ -501,8 +518,10 @@ func (snapshot *gatewayConversionSnapshot) cachedContextHash(ingress *protocol.C
 		return existing
 	}
 	next := make(map[gatewayContextHashKey]string, len(snapshot.contextHashes)+1)
-	for k, v := range snapshot.contextHashes {
-		next[k] = v
+	if len(snapshot.contextHashes) < gatewayContextHashCacheCapacity {
+		for k, v := range snapshot.contextHashes {
+			next[k] = v
+		}
 	}
 	next[key] = h
 	snapshot.contextHashes = next
