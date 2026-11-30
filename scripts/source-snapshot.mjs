@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 const manifestPath = 'scripts/source-snapshot.json'
 const formatVersion = 1
 const documentation = /^docs\/(?:(?:protocol|conversion)-.*|(?:agent-cli|webui-api|webui-data-model|deployment)(?:\.en)?)\.md$/
+// Dated records describe superseded engines; only current guides ship.
+const datedRecord = /-\d{4}-\d{2}-\d{2}(?:\.en)?\.md$/
 
 function isSnapshotSource(path) {
   if (path.startsWith('backend/server/_snapshot/') || path.startsWith('backend/webui/')) return false
@@ -16,7 +18,7 @@ function isSnapshotSource(path) {
     || /^backend\/.*\/testdata\/.*\.sse$/.test(path)
     || /^backend\/protocol\/builtin\/packages\/.*\.json$/.test(path)
     || /^packages\/webui\/src\/.*\.(?:ts|tsx|css|json)$/.test(path)
-    || documentation.test(path)
+    || (documentation.test(path) && !datedRecord.test(path))
     || /^docs\/examples\/.*\.(?:md|json|go|ts)$/.test(path)
 }
 

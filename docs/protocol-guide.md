@@ -2,7 +2,7 @@
 
 [文档索引](README.md) · [English](protocol-guide.en.md) · [定义参考](protocol-definition-reference.md) · [验证方法](protocol-release-readiness.md)
 
-网关通过一套 `backend/protocol` 引擎运行内置协议和自定义协议。大自在天 Core2 是协议转换网络的中心：每个协议的 Mapping 只负责自己的 wire 与大自在天双向转换。Spec 描述外部协议合同，DSL 提供通用执行机制。编辑器、Agent、预览、离线验证和真实转发共用编译器与不可变修订；relay 负责传输和路由装配。当前只执行 v5／DSL 3；旧的 v4／DSL 2 可[迁移](protocol-dsl3.md)，不能直接执行。此前切换验收见[实施记录](protocol-three-part-cutover-2026-11-14.md)。
+网关通过一套 `backend/protocol` 引擎运行内置协议和自定义协议。大自在天 Core2 是协议转换网络的中心：每个协议的 Mapping 只负责自己的 wire 与大自在天双向转换。Spec 描述外部协议合同，DSL 提供通用执行机制。编辑器、Agent、预览、离线验证和真实转发共用编译器与不可变修订；relay 负责传输和路由装配。当前只执行 v5／DSL 3；旧的 v4／DSL 2 可[迁移](protocol-dsl3.md)，不能直接执行。
 
 ## “无损”的范围
 
@@ -65,11 +65,11 @@ flowchart LR
 
 修改 `ttl` 会修改目标字段；省略表示删除，显式 null 保持 null。不要在 `value.ttl` 再保存一份。Chat 自定义副本携带块断点时须声明并用样例证明 `cache.breakpoints`，内置 Chat 默认不替请求开启此能力。缓存 key/retention 与 Gemini 资源引用不能当作同一种缓存对象。
 
-新自定义字段路径用声明式读取/构造映射到 `cache`、节点 `cache` 或 `usage`。统计缺失与明确零值分开；自定义别名用 `exists` 判断存在性，不用真假值选择，确保 0 覆盖旧计数。完整 HTTP 验收见 `cache_custom_v2_test.go`，别名覆盖见 `usage_alias_test.go`。默认不为无缓存标记请求补标记；模型源显式启用 `cacheSynthesis` 后，可向声明 `cache.breakpoints` 的目标补充结构断点，详见[缓存契约](cache-usage-contracts.md#缓存意图与断点合成)。
+新自定义字段路径用声明式读取/构造映射到 `cache`、节点 `cache` 或 `usage`。统计缺失与明确零值分开；自定义别名用 `exists` 判断存在性，不用真假值选择，确保 0 覆盖旧计数。默认网关矩阵 `TestDefaultPackagesGatewayMatrix`（`backend/server/protocol_package_matrix_test.go`）经真实本地网关检查带 TTL 的 `cache_control` 被提取并按目标处置省略；自定义用量别名没有自动化测试。默认不为无缓存标记请求补标记；模型源显式启用 `cacheSynthesis` 后，可向声明 `cache.breakpoints` 的目标补充结构断点，详见[缓存契约](cache-usage-contracts.md#缓存意图与断点合成)。
 
 ## 初始化、升级与恢复
 
-升级前保留旧程序，以及配置、数据库和匹配主密钥的独立备份。本版本使用当前格式初始化，不提供历史导入或 `/protocols/migration/*` 接口。启动检查并恢复四个预置，当前定义或绑定验证失败时通过草稿、验证和激活接口修复。以协议接口的 `runtimeReady` 和实际加载状态确认就绪。
+升级前保留旧程序，以及配置、数据库和匹配主密钥的独立备份。启动时会把包 4／DSL 2 的自定义修订和草稿[迁移](protocol-dsl3.md)到当前格式并归档原文；更早的历史格式没有导入，也没有 `/protocols/migration/*` 接口。启动检查并恢复四个预置，当前定义或绑定验证失败时通过草稿、验证和激活接口修复。以协议接口的 `runtimeReady` 和实际加载状态确认就绪。
 
 四份内置预置只读并随程序更新；需要定制时复制为新 ID。当前数据库内的自定义修订与绑定需通过当前编译器重验，不提供历史语义或旧 schema 的兼容执行。详见[部署与重建](deployment.md#升级备份与恢复)、[预置恢复](protocol-preset-recovery.md)及[运行时契约](protocol-cutover-v2.md)。
 

@@ -1,6 +1,6 @@
 # 可配置协议转换（dev.157）
 
-[文档索引](README.md) · [三分契约](protocol-three-part-contract.md) · [切换验收记录](protocol-three-part-cutover-2026-11-14.md)
+[文档索引](README.md) · [三分契约](protocol-three-part-contract.md) · [DSL 3 区域与迁移](protocol-dsl3.md)
 
 实际入口统一执行：来源 Spec 校验 → 来源 Mapping → 大自在天 core2 → 核心策略 → 目标 Mapping → 目标 Spec 校验。每份 Mapping 只理解自身协议与核心。默认预置直接加载四组 spec.json 和 mapping.json，旧 Module、Codec、after 及专用错误 renderer 已退出执行链。
 

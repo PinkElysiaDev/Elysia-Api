@@ -184,7 +184,9 @@ Use RFC3339 timestamps and the range `[from, to)`. Use canonical `keyName`, `gro
 
 Saving a schema 4 / DSL 2 draft runs [migration](protocol-dsl3.en.md) first. Success atomically saves the new draft and archives the original; `draft.migration` carries the SHA-256 receipt. Failure returns a source path and writes neither. `rollback` can migrate and reverify a retained legacy revision; `activate` only accepts a current revision.
 
-The old `/custom-protocols` execution endpoints are removed. Saving does not activate. Offline reports must match the definition hash and current compiler; real-target evidence is separate. See the [definition reference](protocol-definition-reference.en.md), [handlers](../backend/server/protocol_revision_admin.go) and [frontend v2 contract](../packages/webui/src/lib/protocol-v2.ts) for complete paths, payloads and concurrency requirements.
+The `GET /api/admin/protocols` listing carries an optional `migrated: string[]` with the IDs of protocols whose history holds a DSL 3 migration archive (reason `dsl3_migrated`). Each item of `GET /api/admin/protocols/:id/revisions` carries an optional `compilerVersion`, the compiler of its newest offline report; a revision whose compiler differs from the current one must be verified again before activation.
+
+The old `/custom-protocols` execution endpoints are removed. Saving does not activate. Offline reports must match the definition hash and current compiler; real-target evidence is separate. See the [definition reference](protocol-definition-reference.en.md), [handlers](../backend/server/protocol_admin.go) and [frontend v2 contract](../packages/webui/src/lib/protocol-v2.ts) for complete paths, payloads and concurrency requirements.
 
 Custom client ingress uses `/gateway/:protocolId/*path`, dispatching declared HTTP, WebSocket or task operations under unified inference authorization. The four existing public protocol endpoints retain the shared engine. Definitions cannot bypass authorization or manufacture capabilities; see the [guide](protocol-guide.en.md).
 

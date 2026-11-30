@@ -33,17 +33,17 @@ SSE 的两项计数为快照，重复报告不相加，最终观测零覆盖此�
 
 Chat/Responses 继续接受旧顶层 `cache_creation_input_tokens`。与嵌套创建字段同时出现且数值不同会报契约错误；负数、非整数类型、null 与溢出也会被拒绝。创建值缺失保持缺失，零保持零。跨协议生成的新 usage 使用标准嵌套字段，同源未修改的原生响应保留原形。修改或删除语义计数时，已知旧别名同步协调，不允许旧 Raw 恢复已删除的计数。
 
-Anthropic 客户端必填计数由 `anthropic_usage_envelope` 管理：同帧有值时优先使用，兼容模式缺失时只在客户端副本补 0，严格模式拒绝。占位来源为 `placeholder`，真实零值仍为 `observed`；供应商契约禁止把占位数当原始观测。内部 `ProtocolUsage`、持久记录及计费始终只接收上游事件。尾部真实计数按快照替换占位，不求和；部分旧客户端仍可能显示首帧的 0。详细限制见 [转换行为](conversion-implementation.md)。
+Anthropic 客户端必填计数由 `response-anthropic-usage-envelope` 和 `event-anthropic-usage-envelope` 管理：同帧有值时优先使用，兼容模式缺失时只在客户端副本补 0，严格模式拒绝。占位来源为 `placeholder`，真实零值仍为 `observed`；供应商契约禁止把占位数当原始观测。内部 `ProtocolUsage`、持久记录及计费始终只接收上游事件。尾部真实计数按快照替换占位，不求和；部分旧客户端仍可能显示首帧的 0。详细限制见 [转换行为](conversion-implementation.md)。
 
 Gemini 资源创建响应中的 token 数表示资源容量，不能充当一次生成的 `CacheCreation`。目标没有可表达的创建计数或明细字段时，转换器给出诊断并省略该细节，既不隐藏、也不为让转换通过而改动计数——见下节。
 
 ## 跨协议缓存创建分桶投影
 
-Gemini 的模态明细（`promptTokensDetails`、`candidatesTokensDetails`、`cacheTokensDetails`、`toolUsePromptTokensDetails`）解码为用量明细，不重复计入 token 总量。文本、图像及音频的输入/输出明细映射到 Chat 和 Responses；Gemini 还保留视频、文档、缓存和工具输入分桶。目标无法表达的已知明细沿用 `usage_projection`：兼容模式仅省略明细并记录有损警告，严格模式拒绝损失。计数必须是非负整数，模态不能重复，已知分桶不能超过已有总量（包括流中先前收到的总量）。未知模态或附加属性仍作为原生扩展，跨协议要求明确映射。`usageMetadata.serviceTier` 沿用响应元数据策略，不假定其服务等级值与其他协议等价。
+Gemini 的模态明细（`promptTokensDetails`、`candidatesTokensDetails`、`cacheTokensDetails`、`toolUsePromptTokensDetails`）解码为用量明细，不重复计入 token 总量。文本、图像及音频的输入/输出明细映射到 Chat 和 Responses；Gemini 还保留视频、文档、缓存和工具输入分桶。目标无法表达的已知明细沿用 `response-usage-projection`／`event-usage-projection`：兼容模式仅省略明细并记录有损警告，严格模式拒绝损失。计数必须是非负整数，模态不能重复，已知分桶不能超过已有总量（包括流中先前收到的总量）。未知模态或附加属性仍作为原生扩展，跨协议要求明确映射。`usageMetadata.serviceTier` 沿用响应元数据策略，不假定其服务等级值与其他协议等价。
 
 Anthropic 上游在每次写出缓存的响应里都附带 `cache_creation.ephemeral_5m_input_tokens` 与 `ephemeral_1h_input_tokens` 两个 TTL 分桶。这是上游的记账明细，不是调用方请求的能力，而目标协议（Chat、Responses、Gemini）没有对应字段。
 
-- **具名兼容投影**：默认兼容策略通过 `usage_projection` 省略目标无法表达的分桶，**创建总量仍映射到 `cache_write_tokens`**（Chat/Responses）。严格模式拒绝信息损失；禁用规则后编码器也会拒绝未经投影的字段。
+- **具名兼容投影**：默认兼容策略通过 `response-usage-projection`／`event-usage-projection` 省略目标无法表达的分桶，**创建总量仍映射到 `cache_write_tokens`**（Chat/Responses）。严格模式拒绝信息损失；禁用规则后编码器也会拒绝未经投影的字段。
 - **可见省略**：省略在 `/usage/details/ephemeral_5m_input_tokens`（或 `ephemeral_1h_input_tokens`）上产一条 `SeverityWarning` 诊断，随成功响应一并进入该次记录的 ConversionIssues，故是「显式省略」而非静默丢弃。
 - **确定性**：明细按键名排序遍历，同一输入每次都报告同一条路径。
 - **同协议保留**：Anthropic→Anthropic 的未修改往返完整保留两个分桶，工具、system 与消息位置都不重排。
@@ -57,7 +57,7 @@ Anthropic 上游在每次写出缓存的响应里都附带 `cache_creation.ephem
 
 [映射补丁](examples/cache-usage-alias.mapping.json) 和 [离线样例](examples/cache-usage-alias.sample.json) 演示人工约定的 `usage.provider_metrics.write_tokens`。它们不是完整协议，也不是对任何供应商私有计费字段的解释；只有供应商契约及实际证据确认其含义后，才应替换路径使用。
 
-1. 在编辑器复制 Chat v4 包，为 Spec 设置新 ID；保留两份源、能力、方向、操作、原有样例和扩展。
+1. 在编辑器复制 Chat v5 包，为 Spec 设置新 ID；保留两份源、能力、方向、操作、原有样例和扩展。
 2. 在 `mapping.expressions` 中将 `decode-usage` 复制为 `standard-decode-usage`，将 `stream-decode-usage` 复制为 `standard-stream-decode-usage`，再合入示例的 `expressions`。两个方向复用 `cache-usage`，原方向程序和字段效果保持完整。
 3. 将样例追加到 `samples`，补充实际站点的 JSON、流式、零值、缺失和冲突样例。该示例约定标准语义字段优先，包括明确零值；只有标准创建计数缺失才读取别名。
 4. 执行验证、预览、保存草稿、启用确切修订，然后验证模型绑定及实际转发。
@@ -68,14 +68,14 @@ Agent 使用同一服务层：`elysia protocol draft`、`validate`、`verify`、
 
 Mapping 用 `let` 将原解码器的 usage 绑定为 `decoded-usage`；公共表达式 `cache-usage` 从 `root` 读取原始响应或事件帧，保留标准计数及显式零值。流式 usage 只处理当前帧。原生回放同时要求源/目标编码器和解码器兼容，包括引用表达式的实际实现。相同协议族或相同 ref 名称不足以授权回放。不同包间不能表达的扩展继续返回 `unsupported_native`，不能通过清空扩展取得成功。
 
-`TestCacheAliasEditorAgentAndForwardingShareContract` 检查编辑器管理接口、Agent、预览、启用、JSON/SSE 和 SQLite 的一致性。这是离线服务层集成测试，不代表浏览器 E2E 或真实供应商别名已验证。
+该别名示例没有自动化回归：原先覆盖编辑器管理接口、Agent、预览、启用、JSON/SSE 和 SQLite 一致性的集成测试已随 DSL 3 重写删除。这不代表浏览器 E2E 或真实供应商别名已验证。
 
 ## 有限额的线上实验
 
-测试入口：`node scripts/verify-protocol.mjs live --suite=cache-gaps`。按目标设置模型及凭据环境变量名；秘密值只传给子进程，避免粘贴到命令参数或文件。实验账本最多 96 次、预留 4 次清理，观察窗口为两小时。失败调用、预检和资源操作也计数。
+仓库当前没有线上实验运行器（`node scripts/verify-protocol.mjs` 只支持 `check` 和 `race`）。下面的额度与规则来自原来的实验账本，手动或另建脚本验证真实缓存行为时应保持同样的边界。按目标设置模型及凭据环境变量名；秘密值只传给子进程，避免粘贴到命令参数或文件。实验账本最多 96 次、预留 4 次清理，观察窗口为两小时。失败调用、预检和资源操作也计数。
 
-恢复入口：`live --suite=cache-gaps --resume=<证据目录>`。检查点绑定模型、编译器和协议修订。已开始但结果不确定的付费请求不重放；已预热的 TTL 组继续按原计划时间观察。最终版本补验用 `live --suite=cache-followup --parent=<目录>`，等待父实验退出，共用原账本且最多消费一次 20 次预留额度。
+检查点绑定模型、编译器和协议修订。已开始但结果不确定的付费请求不重放；已预热的 TTL 组继续按原计划时间观察。
 
 Anthropic TTL 是读取后刷新的最短生命周期；安静等待超过 TTL 后仍命中，结论是未观察到失效。Gemini 显式资源按服务端 `expireTime` 检查，创建、查询、引用、到期和清理由显式启用的测试程序执行，只清理本轮资源。接口拒绝时停止该资源实验，不改为内联全文重试。
 
-报告保存原始 usage、计费扩展、选定契约、客户端与 SQLite 快照、聚合统计、请求/响应摘要和实际时间。生产正文捕获默认设置未改变。完整后端/race、fuzz 与本地性能测试不消耗真实调用预算。
+实验报告保存原始 usage、计费扩展、选定契约、客户端与 SQLite 快照、聚合统计、请求/响应摘要和实际时间。完整后端/race、fuzz 与本地性能测试不消耗真实调用预算。

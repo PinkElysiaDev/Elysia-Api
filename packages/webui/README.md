@@ -74,7 +74,7 @@ npm exec --workspace @root/webui playwright install chromium
 npm run test:e2e --workspace @root/webui
 ```
 
-浏览器测试在 `127.0.0.1:5274` 启动前端，使用模拟响应和测试令牌，不需要真实后端。覆盖分页、清理后页码、错误重试、导航焦点、筛选键盘操作、Agent 流和深浅主题窄屏。已有 Chrome 可使用 `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e --workspace @root/webui`。
+`npm run test:e2e` 在 `127.0.0.1:5274` 启动前端，使用模拟响应和测试令牌，不需要真实后端；覆盖分页、清理后页码、错误重试、导航焦点、筛选键盘操作、Agent 流和深浅主题窄屏。`protocol-v2.spec.ts`、`conversion-policy.spec.ts`、`conversion-document.spec.ts`、`chat-startup.spec.ts`、`startup-upgrade.spec.ts`、`usage-delivery.spec.ts` 和 `overview-pulse.spec.ts` 中的真实后端用例需要 `PROTOCOL_E2E_URL`，否则跳过。这类用例用 `node scripts/test-protocol-e2e.mjs` 运行：它构建并启动使用临时数据库和随机面板令牌的隔离后端，设置该变量后执行 Playwright；不带参数时只运行 `protocol-v2.spec.ts` 和 `conversion-policy.spec.ts`。已有 Chrome 可使用 `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e --workspace @root/webui`。
 
 修改交互后，检查键盘操作、窄屏、深浅主题和减少动态效果；素材修改见[轨迹制作](../../scripts/login-trace/README.md)。
 

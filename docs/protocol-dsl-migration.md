@@ -1,12 +1,13 @@
 # 协议 DSL 迁移历史与不变量（dev.78–dev.101）
 
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
+
 本文保存 dev.78–dev.101 阶段的迁移过程。实施分支为 `refactor/protocol-dsl`，早期行为基线为 `d40e1940 / dev.78`；下文的“当前”“尚未切换”和阶段缺口均指记录时状态。
 
-当前四个运行时预置已加载 Spec／Mapping，唯一执行格式为 package4、DSL2、Core2。现行规范见[三分契约](protocol-three-part-contract.md)，执行范围与未闭合验收见[能力清单](protocol-dsl-capability-status.md)及[切换记录](protocol-three-part-cutover-2026-11-14.md)。以下历史证据与原始结论保留，不代表当前功能或性能已经全部验收。
+当前四个运行时预置通过 Spec／Mapping 执行，唯一执行格式为 schema 5、DSL 3、Core2。现行规范见[三分契约](protocol-three-part-contract.md)，区域与迁移见 [DSL 3](protocol-dsl3.md)。以下历史证据与原始结论保留，不代表当前功能或性能已经全部验收。
 
 2026-10-30 后续完整迁移以 `476688e7` 重新固定基线。用户已选择两份源文件整体发布、
 最终不兼容旧协议配置，并允许优化内部表示及错误包装；外部转换能力和隔离结果仍须保持。
-新的验收边界、基线产物和实施顺序见 [完整迁移记录](protocol-dsl-completion-2026-10-30.md)。
 下文逐字节内部表示门槛及阶段结果为此前历史，不代表新一轮已经完成。
 
 经用户明确批准的独立例外：dev.79纠正请求reasoning诊断归因；dev.80接受相同用户标识
@@ -77,7 +78,7 @@ dev.81再按用户授权独立接受两个null的不同外围空白，保留真�
 
 `b4a45e12` 稳定批次检查：Go 全量（108 秒）、vet、相关协议 race、审计 161 项自测通过。staticcheck v0.8.2 仍返回失败，诊断与基线相同的 45 条，无新增、无移除。生成一致性检查首次因在 backend 而非 backend/protocol 目录执行报错，保留原记录；按 go:generate 所在目录重跑通过。原始输出及对照在 `.tmp-dev/protocol-dsl-2026-10-29/checks/` 和 `staticcheck-comparison.json`。以上仅是该批次结果，后续生产修改仍需对应验证；完整 HTTP 配对性能、预置迁移、前端闭环和最终六目标构建尚未完成。
 
-DSL 执行入口已统一：transform、after、事件规则/initial 和转换策略表达式均持有编译计划，删除 AST 运行回退及冗余 transform 句柄。旧逐层编码求值器移入 `expression_oracle_test.go`，仅作 `6e7d3434` 行为对照，正常构建不包含它。AST 继续用于类型、身份和效果证明。单一后端指 JSON DSL；四预置的旧 Go 模块仍待第 4/5 阶段迁移，不能据此宣称已删除整个旧转换体系。协议全量及 vet 通过。
+DSL 执行入口已统一：transform、after、事件规则/initial 和转换策略表达式均持有编译计划，删除 AST 运行回退及冗余 transform 句柄。旧逐层编码求值器当时移入只作 `6e7d3434` 行为对照的 oracle 测试文件，正常构建不包含它；该文件已随旧引擎删除。AST 继续用于类型、身份和效果证明。单一后端指 JSON DSL；四预置的旧 Go 模块仍待第 4/5 阶段迁移，不能据此宣称已删除整个旧转换体系。协议全量及 vet 通过。
 
 v3 样例已接入既有 Verify 和组合验证。统一样例读取直接取真实 Mapping.Samples，编码样例按编译对象的核心版本解析；解码期望在语义归一化前检查版本，避免 core1/core2 被比较时的版本清除掩盖。空样例、只有拒绝样例、缺能力证据、错误期望及过期编译器/样例哈希仍不能取得有效激活证据。新增四方向和双包组合定向用例通过，未新增验证执行器，也未放开生产加载器。
 
@@ -103,15 +104,14 @@ v3 样例已接入既有 Verify 和组合验证。统一样例读取直接取真
 
 `1877bce7` 的 strict-load 资源生命周期已做源码核查：较大的 Resource.ID 可以在私有 `conversionState` 中借用当前语义 JSON，但该状态不跨调用保存。generic Request／Response／Event 路径均先 flush 为独立 Value，再由 `decodeContract` 建立返回对象；直接返回对象的 owned Request／Event 路径初始即为 strict，不进入这次新增 writer。转换动作、DiagnosticSink 和 DeliveryState 不保存该临时状态的资源引用。
 
-续传捕获的实际顺序也在转换之前：`server/gateway_response.go` 先捕获源 Response，`server/gateway_stream.go` 先经源事件 collector 捕获 Node，再调用 conversion。`captureContinuationNode` 随即 Seal 为独立密文，持久化保存密文，运行状态只保留 token 和摘要键。当前未发现 strict-load 借用资源经此路径持续保留额外正文，因此未追加无条件 detach 或重复测试；这是引用生命周期核查，不是新增堆保留实测。结论仅限 `conversionState.load`，不能外推到直接返回事件／响应的解码入口。后续若计划权威态取消最终 JSON／合同解码、直接返回 typed 结果，必须重新审验资源 ID 的独立所有权，不能沿用本结论。
+续传捕获的实际顺序也在转换之前：`backend/server/gateway_core.go` 先捕获源 Response，`backend/server/gateway_stream.go` 先经源事件 collector 捕获 Node，再调用 conversion。`captureContinuationNode` 随即 Seal 为独立密文，持久化保存密文，运行状态只保留 token 和摘要键。当前未发现 strict-load 借用资源经此路径持续保留额外正文，因此未追加无条件 detach 或重复测试；这是引用生命周期核查，不是新增堆保留实测。结论仅限 `conversionState.load`，不能外推到直接返回事件／响应的解码入口。后续若计划权威态取消最终 JSON／合同解码、直接返回 typed 结果，必须重新审验资源 ID 的独立所有权，不能沿用本结论。
 
 最终性能以当前成功路径五对交替测量。正常路径不得出现确认后的稳定回退；局部 JSON 条件／真实小字段修改目标为 2 MiB HTTP 累计分配下降至少 50%、完整消费延迟下降至少 25%，并保持峰值、流交付与回收边界。未测量或未达标的项目不写为通过。
 
 `d40e1940 → 618fe70f` 的完整 HTTP 五对已完成，全部响应完整消费，上游次数一致。
 2 MiB 真实修改的分配配对中位下降 9.84%（JSON）／9.60%（SSE），延迟下降 5.42%／4.09%；
 尚未达到上述目标，SSE 采样堆峰值配对中位还上升 6.50%。小请求延迟约 +0.17%，
-1024 帧流约 +2.60%，后者五对同向，仍须复核。详细数值、样本量及证据索引见
-[阶段性能记录](protocol-dsl-performance-2026-10-30.md)。这批结果不能外推到后续提交。
+1024 帧流约 +2.60%，后者五对同向，仍须复核。这批结果不能外推到后续提交。
 
 `d8a01ce6` 将原成功计量得到的长度用于选择大 Request 的延迟容器编码，保留小对象原编码器。
 两处语义 JSON 同步仍存在，但不再为每层 Value 反复生成编码中间副本。
@@ -146,7 +146,7 @@ reasoning 错误被标为流事件错误；其他差异涉及 caller 的空阶�
 仅改变 JSON 不能让所有诊断逐字一致。用户已批准独立修正请求 reasoning 错标，
 `2a23daeb` 将共享错误归因改为 request.validation，由公开调用入口补齐方向，并升级至dev.79。
 20项隔离采集中只有14项旧侧错误树的direction／stage／suggestion发生变化；接受条件、输出、
-错误码、路径、原因及cause均不变。详见 [基线差异](request-reasoning-diagnostics-2026-10-30.md)。
+错误码、路径、原因及cause均不变。
 其余诊断差异继续登记，不在 DSL 中加入专门伪装错误方向的供应商补丁。
 当前单故障差分也不能证明多故障首错一致：Spec 先于 Mapping 的执行顺序仍须与旧请求缓存、
 逐消息解析、tools 和 reasoning 的验证次序核对，不能只根据两边都拒绝解除迁移门槛。
@@ -209,7 +209,6 @@ staticcheck 仍为原45条，原错误期望未变。
 差分及真实来源的六项目标／模式矩阵通过；旧错误账本没有扩大忽略范围。
 四草案已用通用 keys 等原语声明请求参数中的任意外族 wire owner 拒绝；节点和其他 owner、
 普通未知参数及复杂缓存处置仍待补齐。这些草案仍不能生产激活。
-工程阶段记录见 [验收记录](protocol-dsl-validation-2026-10-30.md)。
 
 `5e4d0e9a` 新增通用对象深合并：只递归双方均为对象的重叠字段，不覆盖标量、数组或null；
 共享未改动子树，不逐层编码，保留预算、取消和结构化冲突原因。`49d3a1da` 让有界条件下的

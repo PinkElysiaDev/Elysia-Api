@@ -1,7 +1,9 @@
 # 请求用户标识的声明迁移边界
 
-Chat和Responses草案以JSON表达`parameters.user`与`parameters.anthropic_metadata.user_id`
-到线格式`user`的对应关系，没有新增Go供应商分支或原语。生产仍使用旧模块，草案不激活。
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
+
+Chat和Responses的Mapping以JSON表达`parameters.user`与`parameters.anthropic_metadata.user_id`
+到线格式`user`的对应关系，没有新增Go供应商分支或原语。下文的“草案”和对照结果记录的是迁移阶段的状态。
 
 - 已有`user`（包括null）优先；缺失时才取metadata中的user_id。
 - metadata为对象时只允许user_id。两标识同时存在时必须一致，不能覆盖真实冲突。
@@ -15,8 +17,8 @@ Chat和Responses草案以JSON表达`parameters.user`与`parameters.anthropic_met
 ## 差分结果及未闭合项
 
 首次采集两草案共50项新增比较：34项成功输出字节完全相等；14项均拒绝但诊断仍不同；
-2项明确保留typed空白null的接受差异。共享测试入口是`checkPackageTrackingUsers`，
-既有迁移gap期望没有修改。两份完整迁移与四草案foreign-owner定向均通过。
+2项明确保留typed空白null的接受差异。当时的共享测试入口和旧编码器对照已随DSL 3重写删除，
+这些比较无法重跑。
 
 旧直接编码的冲突为`unsupported_capability / wire`，声明effects为
 `conversion_rejected / mapping.effects`。未知metadata的旧路径还包含实际成员名，

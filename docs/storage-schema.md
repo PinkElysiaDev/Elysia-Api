@@ -264,7 +264,7 @@ CREATE TABLE IF NOT EXISTS agent_messages (id INTEGER PRIMARY KEY AUTOINCREMENT,
 
 ## 2. 协议体系（8 表）
 
-生命周期主线：**草稿（CAS）→ 验证（写不可变修订 + 报告）→ 激活（指针 CAS + generation+1）→ 归档（入 history）**。管理路由见 server/protocol_revision_admin.go。
+生命周期主线：**草稿（CAS）→ 验证（写不可变修订 + 报告）→ 激活（指针 CAS + generation+1）→ 归档（入 history）**。管理路由见 `backend/server/protocol_admin.go`。
 
 ### 2.1 protocol_revisions — 内容寻址不可变修订库
 

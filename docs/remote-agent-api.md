@@ -150,7 +150,7 @@ Mcp-Name: elysia_cli
 - 每条业务命令以 `elysia` 开头；通过 `elysia help` 查询语法。它不是系统 shell，也不是独立终端可执行文件。
 - MCP 持 Agent Key 直接执行查询、写入、真实测试和删除，**不经过内置助手审批**；命令校验、出站策略和业务限制仍然生效。
 - 每次调用独立，草稿、测试目标和凭证只在同一次 `command` 内复用，结束即丢弃；显式传 `sessionId` 会报错。
-- 更新协议需在同一批处理中准备完整草稿，再用 `elysia protocol save --update <id>`；ID 必须匹配已有协议，不指定 `--update` 不覆盖同名记录。
+- 更新协议需在同一批处理中用 `elysia protocol draft '<JSON>'` 准备完整草稿，再用 `elysia protocol save --expected <当前草稿哈希>` 保存；协议 ID 取自包内 `spec.id`，必须匹配已有协议。不带 `--expected` 时只创建新草稿，已有草稿不会被覆盖。
 - `&&` 失败后跳过所在链，`;` 继续执行。批处理无整体事务，断开或超时取消剩余执行，已完成操作不回滚。
 - 工具返回 SSE；提供 `params._meta.progressToken` 时逐命令发送进度。结果含 JSON 文本 `content` 与 `structuredContent`，结构为 `{ok,summary,output,exitCode}`。
 - 业务失败以 `isError: true` 返回，协议错误使用 JSON-RPC error；验证失败可能只有错误文本。查询优先用 `--limit`；`head` 只截文本行，输出仍可能被截断。

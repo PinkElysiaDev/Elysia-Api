@@ -1,10 +1,10 @@
 # 协议转换引擎重写：编译期融合的对（pair）执行器
 
-状态：提议，待实施。编写于 2026-11-25；证据于 2026-11-26 更正。
+状态：已实施，随 `b5ff1778`（PR #101）合入。编写于 2026-11-25；证据于 2026-11-26 更正。第 1 节的“现状”、测量数据和源码位置描述的是重写前的 dev.173 解释器，现行实现见 [protocol-dsl3.md](../protocol-dsl3.md)。
 
-本文取代 `conversion-rewrite-strategies.md`、`phase-1-and-4-runbook.md` 与
-`phase-3-generated-executor.md`，作为协议转换性能工作的唯一方向。三份旧文档保留，用于其
-测量数据与"不要重试"的结论。
+本文取代此前的三份渐进式重写方案，作为协议转换性能工作的方向。
+
+**验证边界：** 第 2、6、7 节把冻结 golden 语料的逐字节对照作为验收依据，这一对照没有落地。旧解释器已经删除，重写后的引擎没有与它做过逐字节对比，也没有差分模糊测试，冻结语料脚手架已移除。
 
 外部证据来自 2026-11-25 的一次只读调研（八个网关的源码、其 issue/PR、以及 JSON 转码与
 编译执行的公开数据），结论记录在 `.tmp-dev/conversion-research-2026-11-25.md`。本文只引用
@@ -59,12 +59,11 @@
 
 三处具体成本最突出：
 
-- **每步一次的取消检查。** `evaluation.advance`（`backend/protocol/evaluation.go:64`）在解释器
+- **每步一次的取消检查。** `evaluation.advance` 在解释器
   每一步都调用 `ctx.Err()`；加上 `wireSchemaPlan.accepts` 中的同一检查，除 `image2`（0.4%）
   外每个场景都占 7–15% 的 CPU。
-- **同一批字节被反复扫描。** `image2` 中 `readSonicObjectMember`
-  （`backend/protocol/value_pointer.go:106`）里 sonic 的 `skip_one` 占 27%，因为每次取成员都要
-  重新解析包着一个 2 MiB 字符串的对象；`typedMeter.scanRaw`（`backend/protocol/typed_limits.go:281`）
+- **同一批字节被反复扫描。** `image2` 中 sonic 的 `skip_one` 占 27%，因为每次取成员都要
+  重新解析包着一个 2 MiB 字符串的对象；`typedMeter.scanRaw`
   再扫描同一字符串，又占约 22%。
 - **分配。** `history256k` 的分配量是收发正文字节的 30.6 倍，`stream256-cross` 是 124 倍
   （每请求 12.4 MB，每个 256 字节的帧约 48 KiB）。最大的分配点是 `stringslite.Clone`、

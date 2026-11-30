@@ -1,6 +1,6 @@
 # 编译式 DSL 的局部值、遍历与原生来源
 
-本文记录当前协议包使用的通用 DSL。四个运行时预置通过独立的 Spec／Mapping 执行，旧 Module／Codec 入口已经退役。两份源通过 `CompileSources` 编译，完整包通过 `CompilePackage` 编译，管理入口共同保存其修订；切换和正式验收状态见[三分切换记录](protocol-three-part-cutover-2026-11-14.md)。
+本文记录当前协议包使用的通用 DSL。四个运行时预置通过独立的 Spec／Mapping 执行，旧 Module／Codec 入口已经退役。两份源通过 `CompileSources` 编译，完整包通过 `CompilePackage` 编译，管理入口共同保存其修订；包版本与区域规则见 [DSL 3](protocol-dsl3.md)，执行合同见[三分契约](protocol-three-part-contract.md)。
 
 表达式在配置编译时解析成计划。运行时执行选中的计划，不重新解释 JSON 声明，不在错误后换另一种转换算法。以下构件不包含供应商字段或跨协议取舍政策。
 
@@ -128,7 +128,7 @@ HTTP context 的底层解码文字与静态诊断仍有明确记录的差异。
 
 例如 `{"nested":{"known":1}}` 与 `{"nested":{"extra":2}}` 合为一个对象；两个 `{"nested":{"known":1}}` 在 `/nested/known` 冲突。错误链保留 `ObjectMergeConflictError.Path`，路径使用 RFC 6901 转义，不含成员值。当前通用映射入口仍将此错误归为 `invalid_input`，定位到表达式；这尚未等价复现旧模块的 `unsupported_capability` 与 wire 路径诊断。
 
-实现共享不可变子值，只为合并的对象构造新容器，不逐层编码，也不授予原生来源。深度、累计访问成员数、执行步骤、逻辑字节和取消沿用引擎预算。已有原始对象读取仍执行容器规范化：重叠的多层 raw 对象可能重复扫描其中的大叶子；“没有逐层编码”不表示“没有重复扫描”。`BenchmarkDeepMergeNestedPayload` 提供 2 MiB 叶子在 1／4／16 层下的 raw／已构造容器对照，收益必须另行测量。
+实现共享不可变子值，只为合并的对象构造新容器，不逐层编码，也不授予原生来源。深度、累计访问成员数、执行步骤、逻辑字节和取消沿用引擎预算。已有原始对象读取仍执行容器规范化：重叠的多层 raw 对象可能重复扫描其中的大叶子；“没有逐层编码”不表示“没有重复扫描”。重复扫描的成本必须另行测量。
 
 编码方向提供两种有限 `emit` 证明。无条件 effect 可依赖明确排除 object／any 的目标 wire schema：原有预检拒绝缺失输入，成功合并不能覆写非对象值，nullable string 的 null 同样不能覆写。这条证明不适用于整对象。
 
@@ -159,9 +159,12 @@ HTTP context 的底层解码文字与静态诊断仍有明确记录的差异。
 
 `walk` 与 `map` 一样逐项执行 body，并允许 body 中的 `recur` 对显式选择的子数组再次执行最近的 walk body。input/root 不变，item/index 进入当前子数组；父值可用 let 保存。运行时复用已编译 body，没有循环展开的 AST。
 
+DSL 3 要求 `walk` 声明 `region`。来源必须是该区域内已证明归属的固定读取：`wire` 是原始外部文档的子区域，`core` 是有类型的 Core2 节点数组，`schema` 是固定 schema 的子树。`recur` 声明与所在遍历相同的 `region`，只能沿当前项的严格子路径递归；Core2 只允许 `children` 和 `reasoningContent`。下例在解码方向遍历原始请求的 `/content`：
+
 ```json
 {
   "op": "walk",
+  "region": "wire",
   "source": {"op": "read", "from": "input", "path": "/content"},
   "body": {
     "op": "object",
@@ -170,33 +173,41 @@ HTTP context 的底层解码文字与静态诊断仍有明确记录的差异。
       "children": {
         "op": "if",
         "when": {"op": "exists", "source": {"op": "read", "from": "item", "path": "/content"}},
-        "then": {"op": "recur", "source": {"op": "read", "from": "item", "path": "/content"}}
+        "then": {"op": "recur", "region": "wire", "source": {"op": "read", "from": "item", "path": "/content"}}
       }
     }
   }
 }
 ```
 
-这里没有选择工具 arguments 或其他未知 JSON，因此不会进入它们。来源必须是数组；null 不自动变成空数组。递归深度、累计访问项、执行步骤、逻辑输出字节和取消都沿用引擎预算，省略结果也计访问量。walk 外的 recur 与循环 ref 在编译时拒绝。
+这里没有选择工具 arguments 或其他未知 JSON，因此不会进入它们。来源必须是数组；null 不自动变成空数组。递归深度、累计访问项、执行步骤、逻辑输出字节和取消都沿用引擎预算，省略结果也计访问量。walk 外的 recur 与循环 ref 在编译时拒绝。遍历不能选择整个输入文档；`region: "value"` 的遍历不能递归，也不授予原始外部来源。
+
+`visit` 只选择一个值并绑定到 `$item`，不提供数组下标，也不能递归；它必须同时声明 `region` 和 `domain: "item"`。需要递归遍历数组时使用 `walk`。例如在来源事件上记录 `/message` 的原始位置：
+
+```json
+{"op":"visit","domain":"item","region":"wire","source":{"op":"read","from":"input","path":"/message"},"body":{"op":"capture_source","region":"wire","source":{"op":"read","from":"item","path":""}}}
+```
+
+区域的完整证明表见 [DSL 3](protocol-dsl3.md)。
 
 ## 捕获真实原生来源
 
-`capture_native` 仅能出现在协议包的解码 program。source 必须是来自 input/root/item/binding 的 read，不能是作者提供的路径字符串、上下文对象或重建的对象。
+`capture_native` 仅能出现在协议包的解码 program。source 必须是来自 input/root/item/binding 的 `read`，具有原始外部来源，并声明 `region: "wire"`；不能是作者提供的路径字符串、上下文对象或重建的对象。
 
 ```json
-{"op":"capture_native","source":{"op":"read","from":"item","path":""}}
+{"op":"capture_native","region":"wire","source":{"op":"read","from":"item","path":""}}
 ```
 
-需要来源位置但不需要原生快照时，使用 `capture_source`，source 具有相同的原文读取限制。
+需要来源位置但不需要原生快照时，使用 `capture_source`，source 具有相同的原文读取限制，同样声明 `region: "wire"`。
 它只产生可信 Provenance，不持有选择的正文；关闭 `native.preserve` 后仍工作。
 例如 metadata 的来源和节点分类不应依赖用户是否保存 Native：
 
 ```json
-{"op":"capture_source","source":{"op":"read","from":"item","path":""}}
+{"op":"capture_source","region":"wire","source":{"op":"read","from":"item","path":""}}
 ```
 
 `capture_source` 不授予 Native 重放权限。它与 `capture_native` 共用位置证明、运行时身份、
-预算和最终 scope 绑定；选择不存在或经过重排构造的值仍拒绝。
+预算和最终 scope 绑定；选择不存在、经过重排构造或 `region` 与来源不符的值仍在编译或运行时拒绝。
 
 运行时记录原始数组的来源锚点，并让 let、walk/recur 沿实际读取保持锚点。协议身份、方向和初始 scope 由运行时提供；typed 请求的授权和最终 scope stamping 继续走原流程。产生的 Native 不允许声明自行填写这些身份。
 
@@ -240,7 +251,7 @@ HTTP context 的底层解码文字与静态诊断仍有明确记录的差异。
 
 需要保留数组成员的单个来源字段时，使用 `operation:"array_item_field"`，`path` 仍为父数组指针，`name` 是该成员的直接字段名。例如 `path:"/choices/0/delta/tool_calls"`、`name:"index"` 匹配 `/choices/0/delta/tool_calls/2/index`，而不匹配整个工具或更深的字段。字段名在编译时按 JSON Pointer 转义；只捕获索引整数即可保持混合原生／重建流的工具位置，不需保留工具正文。
 
-两种原语用于 v4 编码 program 及原生 observer；Mapping effects、Spec 断言、旧模块和解码 program 不开放。
+两种原语用于 v5 编码 program 及原生 observer；Mapping effects、Spec 断言和解码 program 不开放。
 未使用它们的计划不创建原生目标上下文。操作数使用闭合 Native/Provenance 核心形状；
 这不能等同于旧 raw 接口对任意含未知核心字段 JSON 的宽松解码。
 
@@ -377,6 +388,35 @@ preserved；条件为假时不记录。条件求值错误、取消和资源超�
 不改写请求间共享的编译诊断。此操作不捕获之前的错误、不重跑分支，也不把正文值插入
 错误说明。取消和资源预算检查仍在执行前生效。编译器只对明确的 `reject`
 分支承认“它不会成功输出”，不猜测其它条件永远为假；`emit` 证明仍检查所有能返回的分支。
+
+上面的 `reject` 没有声明 `scope`，不执行遍历，也不需要 `region`；线协议校验和普通 Mapping 断言用这种形式。需要按 Core2 节点逐项拒绝时，声明 `scope: "node"` 和 `region: "core"`，
+并放在来源已证明的 Core2 `visit` 或 `walk` 之内。选中该拒绝的分支条件，以及计算诊断指针的
+表达式，只能读取该节点区域和常量。它只终止选中的分支，不会额外扫描节点。例如在编码方向
+遍历请求 `/content` 时，拒绝带有其他协议 `wire:` 扩展的节点：
+
+```json
+{
+  "op": "walk",
+  "region": "core",
+  "source": {"op": "read", "from": "input", "path": "/content"},
+  "body": {
+    "op": "if",
+    "when": {"op": "exists", "source": {"op": "read", "from": "item", "path": "/attributes/wire:claude"}},
+    "then": {
+      "op": "reject",
+      "scope": "node",
+      "region": "core",
+      "path": "/attributes/wire:claude",
+      "reason": "node carries an extension owned by another protocol",
+      "diagnostic": {"code": "unsupported_capability", "stage": "wire"}
+    }
+  }
+}
+```
+
+声明了 `region` 却没有 `scope`、`scope` 不是 `node`、`region` 不是 `core`，或位于 Core2
+遍历之外，都在编译时拒绝。编码效果上的同类检查使用 `kind: "reject"` 加 `scope: "node"` 或
+`"metadata"`，并以 `regions` 列出范围，见 [DSL 3](protocol-dsl3.md)。
 
 WireAssertion 的可选 `diagnostic` 复用同一分类结构，并允许静态 `direction`、`path`
 覆盖，支持 wire 计数对应到核心账本位置的情况。未声明时保持原 wire 归因；声明空 stage

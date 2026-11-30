@@ -2,7 +2,7 @@
 
 [English](protocol-definition-reference.en.md) · [使用指南](protocol-guide.md) · [实现参考](protocol-definition-v2.md)
 
-当前包格式为 `{ "schemaVersion":5,"spec":...,"mapping":... }`；Mapping 使用 DSL 3 和大自在天 Core2。作者 `version`、包修订哈希和编译器版本独立。只有 schema 4／DSL 2 可通过[区域化迁移](protocol-dsl3.md)导入，不兼容执行。实时事实来源为 `GET /api/admin/protocols/schema` 或 `elysia protocol schema`，对应 [ProtocolPackage](../backend/protocol/protocol_package.go)、[核心模型](../backend/protocol/model.go)与[三分契约](protocol-three-part-contract.md)。
+当前包格式为 `{ "schemaVersion":5,"spec":...,"mapping":... }`；Mapping 使用 DSL 3 和大自在天 Core2。作者 `version`、包修订哈希和编译器版本独立。只有 schema 4／DSL 2 可通过[区域化迁移](protocol-dsl3.md)导入，不兼容执行。实时事实来源为 `GET /api/admin/protocols/schema` 或 `elysia protocol schema`，对应 [ProtocolPackage](../backend/protocol/definition.go)、[核心模型](../backend/protocol/model.go)与[三分契约](protocol-three-part-contract.md)。
 
 大自在天是唯一转换中心。每个 Mapping 只实现本协议与大自在天的双向映射，两个协议之间通过核心组合，不编写协议对专用转换器。
 
@@ -69,7 +69,7 @@ catalog 包装及语义根节点 `request`、`response`、`event`、`task`、`mo
 
 这只是编码方向片段。表达式目录包含 `read`、`literal`、`omit`、`object`、`array`、`map`、`flatmap`、`filter`、`choose`、`if`、`enum`、`cast`、`merge`、`concat`、`join`、`sort`、`associate`、`exists`、`equal`、`all`、`any`、`not`、`parse_json`、`stringify_json`、`strip_prefix`、`ref`。取值来源为 `input`、`item`、`root`、`context`。准确参数从 schema 读取。
 
-缺失、null、false、0、空字符串/数组/对象均不同。`exists` 包含明确零值和 null；`join(source)` 只接受字符串数组；`cast` 不截断数值。未知分支报错，非法 function JSON 不用 `{}` 代替。`walk/visit/recur` 只遍历显式选择的输入并服从预算，不允许任意脚本或循环符号引用。具体语义以[原语说明](protocol-dsl-primitives.md)和实时 catalog 为准。
+缺失、null、false、0、空字符串/数组/对象均不同。`exists` 包含明确零值和 null；`join(source)` 只接受字符串数组；`cast` 不截断数值。未知分支报错，非法 function JSON 不用 `{}` 代替。`walk`／`visit`／`recur` 必须声明 `region`，只遍历显式选择且已证明归属的区域（`wire`、`core`、`schema`、`value`）并服从预算；`visit` 还必须声明 `domain: "item"`。不允许任意脚本或循环符号引用，区域规则见 [DSL 3](protocol-dsl3.md)。具体语义以[原语说明](protocol-dsl-primitives.md)和实时 catalog 为准。
 
 ## 缓存、错误和事件
 
@@ -87,6 +87,7 @@ usage 的 `input/output/total/cacheRead/cacheCreation` 是带 `count` 和 `origi
 | --- | --- |
 | `GET /schema` / `/enabled` | 当前目录、已启用修订 |
 | `POST /validate` / `/preview` / `/test` | 编译、共享预览、独立真实验证 |
+| `POST /migrate` | 只读预检：包 4／DSL 2 能否迁移到当前格式，不保存任何内容 |
 | `GET` / `PUT /:id/draft` | 草稿；原始 JSON 保留精度 |
 | `POST /:id/verify` | 保存修订及离线证据 |
 | `GET /:id/revisions` / `/:id/revisions/:hash` | 不可变修订 |
@@ -96,7 +97,7 @@ usage 的 `input/output/total/cacheRead/cacheCreation` 是带 `count` 和 `origi
 | `POST /combinations`，`GET` / `PUT /bindings` | 组合验证与源/模型组能力绑定 |
 | `POST /reload` | 编译成功后原子重载 |
 
-预览支持 `mapping/session/task/models/count_tokens/agent`。接口正文以 [处理器](../backend/server/protocol_revision_admin.go) 与 [PreviewInput](../backend/protocol/authoring.go) 为准。样例覆盖不充分、哈希或编译器过期均阻止启用；上传 `passed:true` 不能绕过验证。
+预览支持 `mapping/session/task/models/count_tokens/agent`。接口正文以 [处理器](../backend/server/protocol_admin.go) 与 [PreviewInput](../backend/protocol/authoring.go) 为准。样例覆盖不充分、哈希或编译器过期均阻止启用；上传 `passed:true` 不能绕过验证。
 
 ## 可选 read 简写
 

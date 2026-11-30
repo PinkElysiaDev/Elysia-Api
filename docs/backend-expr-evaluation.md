@@ -1,5 +1,6 @@
 # Expr runtime evaluation
 
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
 Tracking: [#50](https://github.com/PinkElysiaDev/Elysia-Api/issues/50). Baseline: `24dbb60` (#59). Candidate: **`github.com/expr-lang/expr` v1.17.8**.
 
 ## Decision

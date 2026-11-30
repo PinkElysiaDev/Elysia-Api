@@ -74,7 +74,7 @@ npm exec --workspace @root/webui playwright install chromium
 npm run test:e2e --workspace @root/webui
 ```
 
-Browser tests start the frontend at `127.0.0.1:5274` with mock responses and test tokens; no real backend is required. They cover pagination, page correction after cleanup, retries, navigation focus, filter keyboard controls, Agent streams and narrow layouts in both themes. With Chrome installed, use `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e --workspace @root/webui`.
+`npm run test:e2e` starts the frontend at `127.0.0.1:5274` with mock responses and test tokens; no real backend is required. It covers pagination, page correction after cleanup, retries, navigation focus, filter keyboard controls, Agent streams and narrow layouts in both themes. The real-backend cases in `protocol-v2.spec.ts`, `conversion-policy.spec.ts`, `conversion-document.spec.ts`, `chat-startup.spec.ts`, `startup-upgrade.spec.ts`, `usage-delivery.spec.ts` and `overview-pulse.spec.ts` need `PROTOCOL_E2E_URL` and are skipped without it. Run those with `node scripts/test-protocol-e2e.mjs`: it builds and starts an isolated backend with a temporary database and a random panel token, sets the variable and then runs Playwright; without arguments it runs only `protocol-v2.spec.ts` and `conversion-policy.spec.ts`. With Chrome installed, use `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e --workspace @root/webui`.
 
 After interaction changes, check keyboard controls, narrow layouts, both themes and reduced motion. See [trace production](../../scripts/login-trace/README.en.md) for asset edits.
 

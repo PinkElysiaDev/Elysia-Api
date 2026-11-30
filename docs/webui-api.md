@@ -184,7 +184,9 @@ Authorization: Bearer <PANEL_TOKEN>
 
 保存 schema 4／DSL 2 草稿会先执行[迁移](protocol-dsl3.md)，成功时原子保存新草稿和原文归档，并在 `draft.migration` 返回 SHA-256 回执。无法迁移时返回带路径的错误，不写草稿或归档。`rollback` 可重新迁移并验证保留的旧修订，`activate` 只接受当前版本。
 
-旧 `/custom-protocols` 执行端点已移除。保存不启用；离线报告必须匹配内容哈希和当前编译器。真实验证与离线报告独立。完整路径、请求结构和并发要求见[协议定义](protocol-definition-reference.md)、[处理器](../backend/server/protocol_revision_admin.go)及[前端 v2 契约](../packages/webui/src/lib/protocol-v2.ts)。
+`GET /api/admin/protocols` 的返回带可选 `migrated: string[]`，列出协议历史中存在 DSL 3 迁移归档（原因 `dsl3_migrated`）的协议 ID。`GET /api/admin/protocols/:id/revisions` 的每一项带可选 `compilerVersion`，即最新离线报告使用的编译器；它与当前编译器不一致的修订在启用前需要重新验证。
+
+旧 `/custom-protocols` 执行端点已移除。保存不启用；离线报告必须匹配内容哈希和当前编译器。真实验证与离线报告独立。完整路径、请求结构和并发要求见[协议定义](protocol-definition-reference.md)、[处理器](../backend/server/protocol_admin.go)及[前端 v2 契约](../packages/webui/src/lib/protocol-v2.ts)。
 
 客户端的新协议入口为 `/gateway/:protocolId/*path`，按活动定义分派 HTTP、WebSocket 或任务操作；使用网关统一推理授权。既有四个公共协议入口保留，使用同一内核。不能通过协议定义绕过授权或伪造能力，详见[指南](protocol-guide.md)。
 

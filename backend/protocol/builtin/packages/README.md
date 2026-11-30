@@ -15,7 +15,7 @@ Spec 描述外部文档、端点和生命周期。Mapping 描述与大自在天�
 
 `Compiler.CompileSources` 将两份源编译为 schemaVersion 5 的完整包；DSLVersion 为 3，核心版本为 2。遍历、捕获和所有者拒绝使用 [DSL 3 区域](../../../../docs/protocol-dsl3.md)。整包编译、修订、验证及激活不可分割，请求复用已编译快照。Spec 和 Mapping 的命名表达式各自独立。
 
-运行时预置已使用本目录的 Spec/Mapping 包，旧 Module/Codec 执行入口已经退役。**第一阶段切换验收尚未通过。** 文件存在或组件测试通过不代表全部调用、中心拓扑、资源及性能门槛已经通过。当前进度见[切换记录](../../../../docs/protocol-three-part-cutover-2026-11-14.md)，验收依据见[三部分契约](../../../../docs/protocol-three-part-contract.md)。
+运行时预置已使用本目录的 Spec/Mapping 包，旧 Module/Codec 执行入口已经退役。当前状态与验收依据见[三部分契约](../../../../docs/protocol-three-part-contract.md)。
 
 旧版本的差分记录用于历史调查，不再要求复制旧错误文字、多故障首错树或重复资源计费。有效功能样例继续使用；reasoning `content:null`、辅助 metadata 等确认过的客户端兼容需要具名声明与实际调用验证。不得静默丢失正文、工具关联、usage 或终态。
 

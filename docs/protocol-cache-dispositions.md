@@ -1,6 +1,8 @@
 # 声明式缓存意图处置
 
-本文保留 2026-10-29 迁移阶段的原型边界与回归记录；下文 v3、“本批”和未切换状态均指当时。当前预置已通过 package4／DSL2／Core2 的目标 Mapping 声明缓存处置，现行规则及 Native 边界见[三分契约](protocol-three-part-contract.md)和[缓存用量合同](cache-usage-contracts.md)。以下原始阶段限制保留，不作为当前完整能力清单。
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
+
+本文保留 2026-10-29 迁移阶段的原型边界与回归记录；下文 v3、“本批”和未切换状态均指当时。当前预置通过 schema 5／DSL 3／Core2 的目标 Mapping 声明缓存处置，现行规则及 Native 边界见[三分契约](protocol-three-part-contract.md)和[缓存用量合同](cache-usage-contracts.md)。以下原始阶段限制保留，不作为当前完整能力清单。
 
 此能力仅接入独立编译的 v3 包。四个现有预置与生产加载入口未改变。历史保留字段的声明原型另见[请求历史保留说明](protocol-history-declarations.md)。
 
@@ -18,4 +20,4 @@ Native 保真仍是单独边界。纯 v3 请求计划复用私有请求 workspac
 
 本批仍没有证明命中意图可从原生快照安全删除。即使候选已经移除缓存或规则修改了 `native` 配置，编码器仍根据真实目标和原始基线拒绝。跨编译对象、缺失 workspace 或 JSON 边界丢失私有证据的组合继续明确限制。最终 wire、schema、数组身份和 Scope 检查保持原路径。
 
-回归入口为 `backend/protocol/package_cache_projection_test.go` 和 `backend/protocol/package_cache_native_test.go`。其中原型条件完整限定 ephemeral policy、允许的 TTL 及 Resource 缺失；带额外字段或未知 TTL 的值保留到目标能力检查。测试覆盖 strict／compatible、禁用／替换、直调与 raw 编码、空提示、各核心 owner、资源、Native 证据失效、授权次数和输入隔离。当前没有完整 HTTP 性能收益声明。
+原型条件完整限定 ephemeral policy、允许的 TTL 及 Resource 缺失；带额外字段或未知 TTL 的值保留到目标能力检查。当时的两个回归测试文件覆盖 strict／compatible、禁用／替换、直调与 raw 编码、空提示、各核心 owner、资源、Native 证据失效、授权次数和输入隔离，现已随 DSL 3 重写删除，现有测试中没有针对缓存意图处置的同等回归。当前没有完整 HTTP 性能收益声明。

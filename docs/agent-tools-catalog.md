@@ -24,9 +24,9 @@
 
 | 来源 | 内容 |
 | --- | --- |
-| [System prompt](../backend/server/agent_prompt.go) | 角色、中文交互、计划、提问、标题和图表；动态加入计划模式与编辑目标 ID |
-| [工具描述](../backend/server/agent_cli_tool.go) | 用途、命令前缀和帮助入口 |
-| [命令帮助](../backend/server/agent_cli_help.go) | 参数、批处理、管道、业务约束和接入示例 |
+| [System prompt](../backend/server/agent_runtime.go) | 角色、中文交互、计划、提问、标题和图表；动态加入计划模式与编辑目标 ID |
+| [工具描述](../backend/server/agent_cli.go) | 用途、命令前缀和帮助入口 |
+| [命令帮助](../backend/server/agent_cli.go) | 参数、批处理、管道、业务约束和接入示例 |
 
 首次使用先查 `elysia help`，具体命令用 `elysia help <组> [命令]`。已知用法可直接执行。完整命令参考见 [CLI 手册](agent-cli.md)。
 
@@ -51,15 +51,7 @@ MCP 每次调用创建临时 CLI 上下文。协议草稿、测试地址和凭�
 go test ./agent ./server
 ```
 
-现有测试覆盖解析、工具公布、权限模式、审批恢复、旧名称失效，以及 MCP 鉴权、调用隔离、批处理和取消。前端 `agent-stream-and-chart.spec.ts` 验证实时命令展示与历史回放。
-
-真实模型测试默认跳过。只有明确需要验证实际模型行为时，准备包含 `source`（`storage.ModelSource`）和 `model`（`storage.Model`）的私有 JSON 文件，再运行以下可选命令。此命令产生真实模型用量：
-
-```sh
-ELYSIA_AGENT_EVAL_MODEL_FILE=/path/to/private-model-fixture.json go test ./server -run '^TestCLILivePromptTasks$' -count=1 -v -timeout 12m
-```
-
-运维数据写入临时数据库，模型列表上游使用本地合成服务。检查失败日志、模型组创建、空模型列表和协议草稿修改任务的命令顺序、帮助查询及最终报告。凭证文件不要提交，测试完成后删除。
+现有测试覆盖 CLI 审批与恢复（`backend/server/agent_cli_contract_test.go` 的 `TestCLIApprovalAndResume`）、批处理链（`backend/server/agent_routes_test.go` 的 `TestAgentCLIOpsChainE2E`）、未知工具名（`backend/agent/agent_test.go` 的 `TestRunTurn_UnknownToolSynthesizesError`）和 MCP 工具调用（`backend/server/agent_backends_test.go` 的 `TestMCPCLIToolCall`）；权限模式见同一 `agent_test.go` 中的审批与计划模式用例。MCP 鉴权、调用隔离和取消原先依赖的测试已随 DSL 3 重写删除，目前没有自动化回归。前端 `agent-stream-and-chart.spec.ts` 检查只有 `elysia_cli` 显示命令预览，以及一次性工具结果在轮次结束后的处理。
 
 ## 故障处理
 

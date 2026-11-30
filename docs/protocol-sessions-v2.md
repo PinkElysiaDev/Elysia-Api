@@ -1,6 +1,6 @@
 # Protocol v2 WebSocket sessions
 
-The gateway installs the pure Go `github.com/coder/websocket` v1.8.14 transport.
+The gateway installs the pure Go `github.com/coder/websocket` v1.8.15 transport.
 The fixed `/gateway/:protocolId/*path` namespace uses the same compiled mappings,
 capability checks and session replay as offline verification. Local network
 tests below are not real-provider verification.
@@ -143,20 +143,18 @@ an unencodable failure still closes with an error, never a success terminal.
 
 ## Validation
 
-Core regression coverage is in `session_test.go`,
-`verification_session_test.go` and `session_transport_test.go`. It covers
-interleaved JSON/free-text tools, orphan/duplicate results, usage tails,
-model changes, native sequence conflicts, incomplete sessions, independent
-roles, capability-limited bindings, configuration errors, slow consumers,
-cancellation, binary byte preservation, queue budgets and explicit close.
+Socket-level regression coverage is in `relay/protocol_websocket_test.go` and
+`relay/protocol_websocket_close_test.go`: binary heartbeat with cancellation, a
+bounded close for an unresponsive peer, a blocked network writer, refused
+credential redirects, and a forced close that interrupts an active handshake
+without a reader. The standalone definitions are in
+`backend/protocol/testdata/session-*.json`.
 
-`relay/protocol_websocket_test.go` exercises actual local sockets: binary bytes
-in both directions, correlated ping/pong, cancellation, a non-reading client,
-unacknowledged close deadlines, worker cleanup and rejected credential
-redirects. `server/gateway_session_test.go` exercises independent alpha/beta
-wire definitions through the HTTP upgrade route, multi-turn tools, cached usage
-tails, per-response SQLite records, authentication/group/origin rejection before
-upstream access, and a late unsupported event with no generation replay.
-The standalone definitions are in `backend/protocol/testdata/session-*.json`.
+The core session tests and the HTTP-upgrade route test that previously covered
+interleaved JSON/free-text tools, orphan/duplicate results, usage tails, model
+changes, native sequence conflicts, incomplete sessions, capability-limited
+bindings, queue budgets, per-response records and authentication rejection before
+upstream access were deleted in the DSL 3 rewrite. Those behaviours currently
+have no automated regression.
 
 Media format conversion and undeclared session resumption remain unsupported. Run the relevant checks in [validation](protocol-release-readiness.en.md); socket fixtures do not establish provider compatibility.

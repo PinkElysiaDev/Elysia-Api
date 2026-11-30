@@ -150,7 +150,7 @@ Request body:
 - Each business command starts with `elysia`; inspect `elysia help` for syntax. This is neither a system shell nor a standalone terminal executable.
 - An Agent key lets MCP execute reads, writes, live tests, and deletes **without the built-in assistant's approval flow**. Command validation, outbound policies, and business constraints still apply.
 - Each call is independent. Drafts, test targets, and credentials can be reused only within one `command` and are discarded afterward. Explicit `sessionId` is rejected.
-- To update a protocol, prepare a complete draft in the same batch and call `elysia protocol save --update <id>`. The ID must match an existing protocol; omitting `--update` does not overwrite it.
+- To update a protocol, prepare a complete draft in the same batch with `elysia protocol draft '<JSON>'`, then call `elysia protocol save --expected <current-draft-hash>`. The protocol ID comes from the package's `spec.id` and must match the existing protocol. Without `--expected`, `save` only creates a new draft and never overwrites an existing one.
 - `&&` skips the remaining chain after failure; `;` continues. There is no batch-wide transaction. Disconnect or timeout cancels remaining work without rolling back completed operations.
 - Tools return SSE; `params._meta.progressToken` enables per-command progress. Final results contain JSON text `content` and `structuredContent` shaped as `{ok,summary,output,exitCode}`.
 - Business failures set `isError: true`; protocol failures use JSON-RPC errors. Validation failures may contain only error text. Prefer `--limit` for queries; `head` truncates text lines, and output can still be capped.

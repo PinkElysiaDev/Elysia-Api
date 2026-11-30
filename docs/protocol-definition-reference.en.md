@@ -2,7 +2,7 @@
 
 [简体中文](protocol-definition-reference.md) · [User guide](protocol-guide.en.md) · [Detailed implementation](protocol-definition-v2.md)
 
-The package format is `{ "schemaVersion":5,"spec":...,"mapping":... }`; Mapping uses DSL 3 and the central Maheshvara Core2 contract. Author version, revision hash and compiler version are independent. Only schema 4 / DSL 2 can be imported through [regional migration](protocol-dsl3.en.md); it is never executed as legacy code. Read the live contract with `GET /api/admin/protocols/schema` or `elysia protocol schema`. See [ProtocolPackage](../backend/protocol/protocol_package.go), the [core model](../backend/protocol/model.go) and the [three-part contract](protocol-three-part-contract.md).
+The package format is `{ "schemaVersion":5,"spec":...,"mapping":... }`; Mapping uses DSL 3 and the central Maheshvara Core2 contract. Author version, revision hash and compiler version are independent. Only schema 4 / DSL 2 can be imported through [regional migration](protocol-dsl3.en.md); it is never executed as legacy code. Read the live contract with `GET /api/admin/protocols/schema` or `elysia protocol schema`. See [ProtocolPackage](../backend/protocol/definition.go), the [core model](../backend/protocol/model.go) and the [three-part contract](protocol-three-part-contract.md).
 
 Each Mapping connects only its own external protocol to and from Maheshvara. Provider pairs compose through the core; they do not have dedicated converters.
 
@@ -69,7 +69,7 @@ Encoding fragment using JSON Pointers:
 
 Operations: `read`, `literal`, `omit`, `object`, `array`, `map`, `flatmap`, `filter`, `choose`, `if`, `enum`, `cast`, `merge`, `concat`, `join`, `sort`, `associate`, `exists`, `equal`, `all`, `any`, `not`, `parse_json`, `stringify_json`, `strip_prefix`, `ref`. Sources are `input`, `item`, `root`, `context`; obtain exact allowed parameters from the schema.
 
-Missing/null/false/zero/empty values remain distinct. `exists` includes null and zero. `join(source)` requires strings; casts cannot truncate numbers. Unknown branches fail. Invalid function arguments are not replaced by `{}`. Bounded walk/visit/recur traverse explicitly selected inputs under the engine budgets. Executable scripts and cyclic symbol references are rejected.
+Missing/null/false/zero/empty values remain distinct. `exists` includes null and zero. `join(source)` requires strings; casts cannot truncate numbers. Unknown branches fail. Invalid function arguments are not replaced by `{}`. `walk`, `visit` and `recur` must declare `region` and traverse only an explicitly selected region whose ownership the compiler proves (`wire`, `core`, `schema` or `value`), under the engine budgets; `visit` must also declare `domain: "item"`. Executable scripts and cyclic symbol references are rejected. See [DSL 3](protocol-dsl3.en.md) for the region rules.
 
 
 Optional reads also accept an explicit-source JSON string: `"$input/model"`, `"$root/path"`, `"$item/path"`, `"$context/path"`, `"$runtime/path"`, `"$state/slot/path"`, or `"$binding/name/path"`. Omit the pointer to read the source itself; a trailing slash selects an empty key. Pointers and binding-name segments use RFC 6901 escaping. Required reads use object form. Only Expression positions interpret compact strings; literal, enum and sample values remain data. Existing scope permissions, missing/null behavior, compiled depth and execution budgets remain in force. The catalog exposes an object/string `oneOf`. Valid shorthand survives package retrieval, encoding and recompilation; existing object declarations stay objects. A changed authored form has its own revision fingerprint and requires fresh verification.
@@ -90,6 +90,7 @@ All paths below use the `/api/admin/protocols` namespace and existing management
 | --- | --- |
 | `GET /schema`, `/enabled` | Runtime catalog, active revisions |
 | `POST /validate`, `/preview`, `/test` | Compilation, shared preview, separate real-target evidence |
+| `POST /migrate` | Dry-run only: whether a schema 4 / DSL 2 package can migrate to the current format; nothing is saved |
 | `GET` / `PUT /:id/draft` | Exact-JSON draft reads/writes |
 | `POST /:id/verify` | Immutable revision and offline evidence |
 | `GET /:id/revisions`, `/:id/revisions/:hash` | Revision history/content |
@@ -99,7 +100,7 @@ All paths below use the `/api/admin/protocols` namespace and existing management
 | `POST /combinations`, `GET` / `PUT /bindings` | Composition evidence and model/source/group contracts |
 | `POST /reload` | Atomic replacement after successful compilation |
 
-Preview modes: mapping/session/task/models/count_tokens/agent. Exact payloads are defined by the [handlers](../backend/server/protocol_revision_admin.go) and [PreviewInput](../backend/protocol/authoring.go). Missing coverage or stale hash/compiler evidence blocks activation; uploading `passed:true` cannot authorize it.
+Preview modes: mapping/session/task/models/count_tokens/agent. Exact payloads are defined by the [handlers](../backend/server/protocol_admin.go) and [PreviewInput](../backend/protocol/authoring.go). Missing coverage or stale hash/compiler evidence blocks activation; uploading `passed:true` cannot authorize it.
 
 
 ## Default core dispositions

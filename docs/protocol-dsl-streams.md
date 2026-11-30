@@ -1,6 +1,8 @@
 # DSL 流式契约迁移记录
 
-本文保留 2026-10-31 阶段的流式实现与缺口；下文的“当前”“尚未接通”和 v3 均指当时记录。当前四个预置已使用 package4／DSL2／Core2 的 Spec／Mapping 执行 JSON 与流式转换。现行合同见[三分契约](protocol-three-part-contract.md)，实际支持范围及未闭合验收见[切换记录](protocol-three-part-cutover-2026-11-14.md)。以下阶段结果不作追溯改写，也不构成正式性能验收。
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
+
+本文保留 2026-10-31 阶段的流式实现与缺口；下文的“当前”“尚未接通”和 v3 均指当时记录。当前四个预置使用 schema 5／DSL 3／Core2 的 Spec／Mapping 执行 JSON 与流式转换。现行合同见[三分契约](protocol-three-part-contract.md)，区域与迁移见 [DSL 3](protocol-dsl3.md)。以下阶段结果不作追溯改写，也不构成正式性能验收。
 
 ## Spec 独立校验
 
@@ -142,7 +144,12 @@ Spec 的 `optionalSequence` 只允许缺失序号，不允许 null 或倒退，�
 
 Mapping 复用 JSON 消息解码、已命名的消息完成表达式和有界索引。共用 `decode-message` 补齐 phase 与已知 turn tag metadata；不认识的 tag 继续留在 wire 扩展中。首次消息来源通过 `retainSource` 保存，后续完成节点不再持有初始 Native 正文；终态正文来自当前终态帧。
 
-`TestResponsesPackageTextSourceStream` 复用三消息、双内容片段、空消息的既有 phase 夹具，比较 phase 在 start、done、terminal 到达以及 refusal 对应序列的逐帧核心结果。表示差异明确限定为 core v2、真实 `/item`／`/response/output/...` 来源与既有 ConfigStd Native 片段编码；正文、消息顺序、usage、身份及其余字段继续完整比较。通用合同测试覆盖封口、重复完成、子顺序、终态遗漏／改写和共享保留预算。
+这一阶段曾用三消息、双内容片段、空消息的既有 phase 夹具，比较 phase 在 start、done、terminal
+到达以及 refusal 对应序列的逐帧核心结果；表示差异明确限定为 core v2、真实 `/item`／`/response/output/...`
+来源与既有 ConfigStd Native 片段编码，正文、消息顺序、usage、身份及其余字段完整比较。封口、重复完成、
+子顺序、终态遗漏／改写和共享保留预算当时另有通用合同测试。这些测试已随 DSL 3 重写删除：当前只有
+端到端检查会经过 Responses 来源流（如 `backend/server/agent_backends_test.go` 的
+`TestAgentTurnAcrossPresetBackends`），没有逐帧核心结果对照。
 
 这仍不是 Responses SSE 全部闭合：annotation.added、reasoning、完整 logprobs 累积、in_progress 的特殊分支、辅助 metadata／turn-state、心跳和目标编码器尚未接通。未知扩展当前保留原始帧证据，其与旧虚拟扩展路径的完整差分、混合错误首错顺序、异常 part 类型接受边界仍需独立核对；不能用当前正常序列的成功替代这些验收。未接入事件编码器，因此仍不宣称 Responses 同协议原帧重放已经通过。
 

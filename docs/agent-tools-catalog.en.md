@@ -24,9 +24,9 @@ Legacy tool names have no compatibility aliases. Historical messages are not mig
 
 | Source | Content |
 | --- | --- |
-| [System prompt](../backend/server/agent_prompt.go) | Role, Chinese interaction, plans, questions, titles and charts; dynamically adds plan mode and the edit target ID |
-| [Tool description](../backend/server/agent_cli_tool.go) | Purpose, command prefix and help entry points |
-| [Command help](../backend/server/agent_cli_help.go) | Arguments, batches, pipelines, business constraints and integration examples |
+| [System prompt](../backend/server/agent_runtime.go) | Role, Chinese interaction, plans, questions, titles and charts; dynamically adds plan mode and the edit target ID |
+| [Tool description](../backend/server/agent_cli.go) | Purpose, command prefix and help entry points |
+| [Command help](../backend/server/agent_cli.go) | Arguments, batches, pipelines, business constraints and integration examples |
 
 Read `elysia help` on first use, then `elysia help <group> [command]` as needed. Known commands can run directly. See the [CLI reference](agent-cli.en.md) for the complete command set.
 
@@ -51,15 +51,7 @@ Run from `backend`:
 go test ./agent ./server
 ```
 
-Existing tests cover parsing, published tools, permission modes, approval recovery, rejected legacy names, and MCP authentication, isolation, batches and cancellation. The frontend `agent-stream-and-chart.spec.ts` checks live command display and historical replay.
-
-Live-model tests are skipped by default. Only when actual model behavior needs evaluation, prepare a private JSON file containing `source` (`storage.ModelSource`) and `model` (`storage.Model`), then run this optional command. It generates real model usage:
-
-```sh
-ELYSIA_AGENT_EVAL_MODEL_FILE=/path/to/private-model-fixture.json go test ./server -run '^TestCLILivePromptTasks$' -count=1 -v -timeout 12m
-```
-
-Operational data goes into a temporary database, and the model-list upstream uses a local synthetic service. Inspect command order, help queries and final reports for failed-log analysis, group creation, empty model lists and protocol draft edits. Do not commit the credential file; delete it after testing.
+Existing tests cover CLI approval and resume (`TestCLIApprovalAndResume` in `backend/server/agent_cli_contract_test.go`), the batch chain (`TestAgentCLIOpsChainE2E` in `backend/server/agent_routes_test.go`), unknown tool names (`TestRunTurn_UnknownToolSynthesizesError` in `backend/agent/agent_test.go`) and the MCP tool call (`TestMCPCLIToolCall` in `backend/server/agent_backends_test.go`); permission modes are covered by the approval and plan-mode cases in that same `agent_test.go`. The tests that previously backed MCP authentication, call isolation and cancellation were deleted in the DSL 3 rewrite and have no replacement. The frontend `agent-stream-and-chart.spec.ts` checks that only `elysia_cli` shows a command preview and how a one-time tool result survives turn completion.
 
 ## Troubleshooting
 

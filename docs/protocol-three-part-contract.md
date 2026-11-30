@@ -1,8 +1,12 @@
 # 协议包 v5 与 DSL 3 契约
 
-本规范定义当前唯一支持的协议包与执行模型。正确性依据是外部协议语义和具名客户端兼容声明；旧引擎只作为隔离的性能参考，不进入生产执行或测试运行时。当前切换与验收状态见[三分切换记录](protocol-three-part-cutover-2026-11-14.md)，迁移历史见[实施记录](protocol-three-part-implementation-2026-11-01.md)。
+本规范定义当前唯一支持的协议包与执行模型。正确性依据是外部协议语义和具名客户端兼容声明；旧引擎已经删除，不进入生产执行或测试运行时，新引擎也没有与它做过逐字节对比，也没有针对它的差分模糊测试。
 
-下文按版本记录的实施范围是历史状态，当前执行合同以最新版本说明及三分切换记录为准。
+## 当前状态
+
+- 生产只执行 `schemaVersion: 5`、`dslVersion: 3`、`coreVersion: 2` 的包。网关、Agent、预览、离线验证与真实转发共用同一编译器和不可变修订；不在线双跑，失败时不换引擎。
+- 包 4／DSL 2／Core2 的自定义修订和草稿在启动时迁移并归档原文，详见 [DSL 3 区域与迁移](protocol-dsl3.md)。已退役的 Definition／Module 格式没有导入入口。
+- 下文按 dev 版本标注的段落记录各项能力的引入批次，属于历史状态；当前执行合同以各段正文和本节为准。
 
 ## 来源开场与传输证明（dev.157）
 
@@ -144,7 +148,7 @@ Spec 的 `constraints` 是独立的具名断言组。文档或事件用 `{ "ref"
 
 编码方向的 `effects` 可声明 `scope: "metadata"`、`kind: "reject"`。条件只读取当前核心元数据记录；执行器遍历响应、历史节点、事件节点及终态快照的实际所有者。该检查不修改数据，也不代替转换规则：禁用目标投影后，残留的不可表达字段必须拒绝，不能由编码器再次降级或静默遗漏。诊断优先使用记录的原文路径，没有原文路径时使用核心所有者路径。外部字段类型仍由本协议 Spec 声明。
 
-`scope: "node"` 的拒绝条件读取当前核心节点，诊断 `path` 相对于该节点的实际位置。四份 Mapping 用它检查节点上的 `wire:` 扩展是否属于自身命名空间，不读取其他协议扩展的内部字段。例如 Anthropic Spec 校验工具 `caller` 的结构，Mapping 仅将精确的 `{"type":"direct"}` 识别为普通客户端调用；其他 caller 仍由原协议持有，未经映射不能在跨协议编码中丢失。
+`scope: "node"` 的拒绝条件读取当前核心节点，诊断 `path` 相对于该节点的实际位置。四份 Mapping 用它检查节点上的 `wire:` 扩展是否属于自身命名空间，不读取其他协议扩展的内部字段。例如 Anthropic Spec 校验工具 `caller` 的结构，Mapping 仅将精确的 `{"type":"direct"}` 识别为普通客户端调用；其他 caller 仍由原协议持有，未经映射不能在跨协议编码中丢失。遍历、递归与捕获表达式必须声明 `region`，节点拒绝表达式的来源证明见 [DSL 3](protocol-dsl3.md)。
 
 `each.select: "node"` 可以设置当前节点的 `payload`，但必须在同一步声明 `normalize` 或 `degrade` 诊断，不能修改来源、Native、资源、节点种类或子节点所有权。Anthropic 和 Gemini 的目标 Mapping 使用该能力，将无内容、无受保护资源的空可见思考规范化为空字符串；已存在的内容、显式 null 和结构化思考不进入这条规则。禁用规则后，最终 Spec 拒绝缺少必需内容字段的输出。Gemini 的 JSON 和 SSE 共用 `part-content` 约束，思考标记本身不能替代内容或签名。
 
@@ -180,7 +184,7 @@ Mapping 的 `buffer_text`／`buffer_array` 按固定通道和项目身份保存�
 
 `ClientOutput.ResponsesStorage` 是 API 对象存储意图的唯一所有者。来源写 Raw、Requested、RequestedUnknown 和 SourceCodec，目标规则仅写 Effective／EffectiveUnknown。Chat 缺省 false，Responses 缺省 true，显式 null 保持未知；两者来源解码时目标决定尚未知。Anthropic／Gemini 无对应对象存储请求，来源声明 false；它不表示供应商不保留日志。同合同直接编码保留 Raw，已明确改变的有效决定覆盖 Raw；跨合同的有效决定必须由所选规则处理，编码器不重复执行被禁用的降级。未知 `wire:*.store` 仍是扩展，不能混同于已识别意图。
 
-`mapping.agent.clientOutput` 使用固定字段名到 Expression 的映射，可声明 includeUsage、rawStreamOptions、rawResponsesInclude 和 responsesStorage，不能写宿主计量 CollectUsage。完整 Agent 准备保留未声明的调用者字段，声明的 storage 替换为新的完整意图；本地 Agent 的 storage 为 false，SourceCodec 留空。样例的 `expectedClientOutput` 检查完整结果，包含宿主生成的流式 CollectUsage；v4 Agent 预览返回 parameters 和 clientOutput 两部分。参数单独读取不执行客户端输出策略。
+`mapping.agent.clientOutput` 使用固定字段名到 Expression 的映射，可声明 requireContinuationState、includeUsage、rawStreamOptions 和 responsesStorage，不能写宿主计量 CollectUsage。完整 Agent 准备保留未声明的调用者字段，声明的 storage 替换为新的完整意图；本地 Agent 的 storage 为 false，SourceCodec 留空。样例的 `expectedClientOutput` 检查完整结果，包含宿主生成的流式 CollectUsage；Agent 预览返回 parameters 和 clientOutput 两部分。参数单独读取不执行客户端输出策略。
 
 需要生成输出身份的 Mapping 从 `/operation/id`、`/operation/startedAt` 读取调用者绑定的一轮执行元数据。网关复用请求记录；离线验证使用明确的合成值。DSL 不产生随机身份，也不使用缺失时的常量兜底。
 
@@ -198,7 +202,7 @@ Mapping 的 `buffer_text`／`buffer_array` 按固定通道和项目身份保存�
 | StateItems | 动态关联条目；固定槽位、别名引用和重复观察不算新增语义实体 |
 | BufferBytes | 单份输入/输出，以及流内实际保留的逻辑载荷；同一持有资产只计一次 |
 
-身份只有一个持有者；usage 只累积已声明计算所需的计数。完成、失败、取消与发送结束释放相应状态。这些规则正在替换旧分散预算；未完成的路径在实施记录中单列，不能靠放大测试限额宣称通过。
+身份只有一个持有者；usage 只累积已声明计算所需的计数。完成、失败、取消与发送结束释放相应状态。这些规则逐步取代旧的分散预算，不能靠放大测试限额宣称通过。
 
 dev.138 将同一 EvaluationState 内全部 Mapping 的索引、动态身份、跟踪器和区间纳入组合计项；
 固定跟踪通道及同一规范身份的别名不重复计项。每个 wire 验证器将实体、独立身份绑定及交付区间
@@ -313,7 +317,7 @@ Gemini Mapping 将单独 error／output 解包到普通 payload；两者并存�
 
 ## 认证续传（dev.109）
 
-Responses 的 include 原表示由 `ClientOutput.RawResponsesInclude` 持有；`RequireContinuationState` 表示产生受保护状态时客户端必须获得可继续使用的表示。目标规则只写 `ResponsesIncludeResolved`，不能改写来源原值或撤销续传要求。Agent 可声明原值和要求，本地收集器直接保留资源进入后续轮次。
+Responses 的 include 选择由来源 Mapping 转成 `ClientOutput.RequireContinuationState`；它表示产生受保护状态时客户端必须获得可继续使用的表示。目标规则只写这一布尔值，不能撤销续传要求。Agent 可声明该要求，本地收集器直接保留资源进入后续轮次。
 
 `mapping.continuation` 声明 `extract`、`encode_response` 和 `encode_event`。提取返回 token 及真实原文位置，不在解码前删除数组成员；成员映射通过 `is_carrier` 消费已选载体，后续 Source 下标不变。宿主认证 Owner、Scope、历史及节点摘要后确认该请求；未经认证的载体不能通过删除根 Native 绕过编码检查。
 
@@ -321,13 +325,11 @@ Responses 的 include 原表示由 `ClientOutput.RawResponsesInclude` 持有；`
 
 `conversionDefaults[].recovery` 只声明 signature/encrypted_content 的保留条件及无恢复通道时的处理，仍按稳定规则 ID 覆盖或禁用。加密及认证由宿主实现，配置和普通 context 不能伪造恢复证明。服务端 Persist 与客户端交付分开；明确的客户端要求不能仅靠 Persist 满足。已识别保留前缀的认证失败是请求错误，不作为兼容省略处理。
 
-上述为当前实现合同，验收状态见实施记录；不表示生产预置已经切换。
+上述为当前实现合同。
 
 ## 新版本边界
 
-此前切换使用隔离的新数据库验收，不迁移旧 Module／Codec 格式、旧绑定或旧任务。后续 schema 4／DSL 2 包的[迁移](protocol-dsl3.md)不执行旧协议，活动修订更新前保留快照。生产链仍只执行当前包格式。
-
-切换必须等待四协议实际调用、配置化策略和性能门槛通过；不在线双跑，不失败换引擎。跨平台构建与实际平台运行分别记录。
+已退役的 Module／Codec 格式、旧绑定和旧任务不迁移。schema 4／DSL 2 包通过[迁移](protocol-dsl3.md)升级；迁移过程不执行旧协议，活动修订更新前保留快照。生产链只执行当前包格式，不在线双跑，不失败换引擎。跨平台构建与实际平台运行分别记录。
 
 ## Chat 声明式布局（dev.125）
 
@@ -518,7 +520,6 @@ Mapping 使用已有 with_input 及共享请求表达式，不添加供应商 Go
 
 dev.135 切片当时仅完成编译、样例和离线预览。当前实际 HTTP 计数入口已接入所选包，
 只选择声明计数操作的候选，不能回退本地估算，计数结果不能写入生成 token 账本。
-生产默认已切换至三分执行；正式性能验收仍独立记录在[切换记录](protocol-three-part-cutover-2026-11-14.md)。
 
 
 ## 请求头控制声明（dev.150）

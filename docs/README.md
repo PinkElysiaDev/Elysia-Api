@@ -15,6 +15,10 @@ Elysia API 的部署、协议、接口和开发参考。首次使用从[快速�
 | 文档 | 内容 |
 | --- | --- |
 | [Protocol v2](protocol-guide.md) | 统一引擎、编辑器、Agent、支持矩阵与迁移 |
+| [DSL 3 区域与迁移](protocol-dsl3.md) | schema 5 包格式、region 证明、旧包迁移、启动与回滚 |
+| [认证续传](protocol-continuation.md) | 载体提取、恢复规则与宿主交付边界 |
+| [工具选项处置](protocol-tool-options.md) | strict、strictDefault 与流式提示的目标规则 |
+| [工具结果处置](protocol-tool-results.md) | 写权限、结果包络与目标规则 |
 | [协议历史与诊断](protocol-history-and-diagnostics.md) | 归档恢复、引用替换、取消绑定、Claude Code 和 Agent 工具能力诊断 |
 | [自定义协议](protocol-definition-reference.md) | JSON 定义、字段映射、条件、流式帧和模型发现 |
 | [可配置转换](conversion-implementation.md) | 规则继承、诊断、客户端输出与签名恢复 |
@@ -32,6 +36,7 @@ Elysia API 的部署、协议、接口和开发参考。首次使用从[快速�
 | [远程 Agent](remote-agent-api.md) | REST、MCP、A2A、鉴权、会话与审批 |
 | [CLI 参考](agent-cli.md) | `elysia_cli` 命令、参数、批处理与限制 |
 | [Agent 工具](agent-tools-catalog.md) | 工具职责、帮助来源和权限边界 |
+| [Agent 审批替代](agent-superseded-approval.md) | 新指令替代待审批轮次时的历史处理 |
 
 ## 开发与验证
 
@@ -42,10 +47,24 @@ Elysia API 的部署、协议、接口和开发参考。首次使用从[快速�
 | [协议验证与发布](protocol-release-readiness.md) | 测试层次、命令、真实渠道、性能与升级检查 |
 | [开发指南](development.md) | 环境、本地开发、测试、交叉编译与发布产物 |
 | [后端性能基准](backend-performance.md) | 分配次数、资源复用、突发内存峰值与空闲恢复的隔离测量 |
-| [metadata 与交付修复记录](metadata-delivery-fix-2026-10-23.md) | dev.77 兼容边界、最终交付归因、回归与性能实测 |
 | [WebUI 开发](../packages/webui/README.md) | 前端命令、代理、构建与交互约定 |
 | [macOS 验证](macos-testing.md) | 原生工具链、自动检查与真机验收 |
 | [登录素材制作](../scripts/login-trace/README.md) | 提取、审图、资产校验与性能复现 |
+
+## 历史记录
+
+以下文档带有历史记录横幅：它们描述 DSL 3／schema 5 之前的实现，保留作过程与测量依据，现行说明见 [DSL 3 区域与迁移](protocol-dsl3.md)。
+
+| 文档 | 内容 |
+| --- | --- |
+| [DSL 迁移历史与不变量](protocol-dsl-migration.md) | dev.78–dev.101 阶段的迁移过程、基线与分批状态 |
+| [DSL 流式契约迁移记录](protocol-dsl-streams.md) | 2026-10-31 阶段的 Spec 流校验、状态与索引原语 |
+| [声明式缓存意图处置](protocol-cache-dispositions.md) | 2026-10-29 迁移阶段的缓存处置原型 |
+| [DSL 能力状态](protocol-dsl-capability-status.md) | dev.157 时的能力快照 |
+| [请求用户标识的声明迁移边界](protocol-tracking-identity.md) | `parameters.user` 声明迁移的对照记录 |
+| [用户标识 JSON 表示等价修复](user-identity-equivalence-2026-10-30.md) | dev.80／dev.81 的字符串与 null 表示等价修复 |
+| [真实 Responses 流的后续迁移依据](protocol-stream-identity-investigation.md) | 2026-10-30 的源码与样例调查 |
+| [Anthropic → Gemini 保留思考设置修复](anthropic-thinking-retention-fix-2026-10-29.md) | dev.78 的行为修复与性能对照 |
 
 各发布版本的变更见[更新日志](../CHANGELOG.md)。
 

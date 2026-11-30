@@ -20,7 +20,7 @@ Native 重放使用源请求的解码上下文，并沿用首次授权得到的�
 
 ## 模型能力
 
-`backend/protocol/reasoning_capabilities.go` 集中描述模型系列。编码器只输出已经解析的参数，不自行判断模型版本。相同协议也可能路由到不同能力的模型。
+模型系列由各协议 Mapping 的 `modelPolicy` 描述，例如 Chat 和 Responses 的 `backend/protocol/builtin/packages/openai-chat/mapping.json`、`openai-responses/mapping.json`；能力结构 `ReasoningCapabilities` 定义在 `backend/protocol/capability.go`。编码器只输出已经解析的参数，不自行判断模型版本。相同协议也可能路由到不同能力的模型。
 
 - Gemini 2.5 使用 `thinkingBudget`，Gemini 3 文本模型使用 `thinkingLevel`；各系列的可用等级、默认值和能否关闭独立描述。最低等级不等于关闭。
 - Anthropic 区分手动预算与自适应模式，并保留与思考独立的生成 effort。手动交错约束必须同时满足模型支持、有工具、实际出站操作带对应 beta 头。
@@ -30,7 +30,7 @@ Native 重放使用源请求的解码上下文，并沿用首次授权得到的�
 
 模型能力目录默认每 24 小时在线更新，模型列表刷新时回填基础能力；手动模型保留显式配置。目录不更新这里的推理档位、预算、默认值或端点限制。协议与绑定证据自动刷新依据随程序发布的定义和代码，不代表在线同步供应商规范。当前能力规则未完整表达所有模型、端点与工具组合限制。
 
-必要时在已有协议绑定的 `reasoning` 字段完整覆盖能力，管理界面的“转换行为覆盖”提供编辑入口。配置来自已确认的模型/端点约束；省略则使用集中规则。例如：
+必要时在已有协议绑定的 `reasoning` 字段完整覆盖能力，管理界面的“转换行为覆盖”提供编辑入口。配置来自已确认的模型/端点约束；省略则使用协议 Mapping 自身声明的规则。例如：
 
 ```json
 {
@@ -66,7 +66,7 @@ Native 重放使用源请求的解码上下文，并沿用首次授权得到的�
 
 摘要展示与工具续传签名分别处理。`display:omitted` / `includeThoughts:false` 不删除工具续传需要的签名；被转换或移除的参数不能由 Native 快照恢复。
 
-Anthropic `thinking.display` 接受 `summarized`、`omitted`、Beta SDK 声明的 `updates` 及 null。同协议保留显示偏好；跨协议的近似或省略仍由 `reasoning-controls` 诊断，严格模式拒绝实际损失。支持该枚举不代表每个渠道都实现了 Beta 行为；操作的 Beta 头仍按已配置的出站操作处理。本次真实客户端及渠道证据见 [Claude Code 验收](protocol-anthropic-system-2026-10-12.md)。
+Anthropic `thinking.display` 接受 `summarized`、`omitted`、Beta SDK 声明的 `updates` 及 null。同协议保留显示偏好；跨协议的近似或省略仍由 `reasoning-controls` 诊断，严格模式拒绝实际损失。支持该枚举不代表每个渠道都实现了 Beta 行为；操作的 Beta 头仍按已配置的出站操作处理。
 
 ## store 决策
 
@@ -86,7 +86,7 @@ Anthropic `thinking.display` 接受 `summarized`、`omitted`、Beta SDK 声明�
 
 内置协议模块始终使用统一思考语义，不再根据定义是否声明 `conversion.reasoning.v1` 选择旧参数表示；`requires` 仍可声明所需引擎能力。自定义定义按当前语义契约维护，不保证历史参数形状兼容。内置 Agent 设置也进入同一转换流程。Responses Agent 使用 `store:false` 并请求 `reasoning.encrypted_content`，在工具第二轮回传加密思考和完整工具历史。编译器版本变化后，已有证据必须重新验证。
 
-覆盖包括四协议 16 个方向的 JSON/SSE 实际出站检查、合法独立控制、哨兵值、Native 防恢复、两种模式硬约束拒绝、零上游调用、候选顺序交换、预算及默认值、证据快照、Agent 绑定模型、缓存用量和签名工具续传。真实端点、SDK 与性能验证方法见[验证与发布检查](protocol-release-readiness.md)。
+现有自动化回归只覆盖 Agent 一侧：`backend/server/agent_routes_test.go` 的 `TestAgentThinkingSettingsMappedToRequest` 检查 Agent 的思考设置映射为出站 `reasoning_effort`，`TestAgentThinkingEffortWhitelist` 检查 effort 白名单。原先覆盖四协议 16 个方向 JSON/SSE 实际出站、合法独立控制、哨兵值、Native 防恢复、两种模式硬约束拒绝、候选顺序交换、预算及默认值、证据快照、缓存用量和签名工具续传的测试已随 DSL 3 重写删除，这些行为目前没有自动化回归。真实端点、SDK 与性能验证方法见[验证与发布检查](protocol-release-readiness.md)。
 
 ## 官方依据
 

@@ -7,8 +7,7 @@ One `backend/protocol` engine serves built-in and custom protocols. Maheshvara
 protocol to and from that core. Spec declares the external contract; DSL supplies
 provider-independent execution. The editor, Agent, previews, verification and
 live forwarding share its compiler and immutable revisions. Only v5 / DSL 3
-packages execute; v4 / DSL 2 packages can be [migrated](protocol-dsl3.en.md). See the prior
-[cutover record](protocol-three-part-cutover-2026-11-14.md) for acceptance status.
+packages execute; v4 / DSL 2 packages can be [migrated](protocol-dsl3.en.md).
 
 ## Fidelity contract
 
@@ -101,15 +100,21 @@ resources are separate capabilities.
 
 Declare custom paths by mapping to request/node `cache` or `usage`. Absent
 counters remain distinct from zero. Select aliases with `exists`, so an explicit
-zero overrides earlier counters. `cache_custom_v2_test.go` exercises actual
-local HTTP forwarding; `usage_alias_test.go` demonstrates precedence. Requests without cache intent acquire no policy by default. Explicit source-level `cacheSynthesis` can add structural markers for targets declaring `cache.breakpoints`; see [cache contracts](cache-usage-contracts.en.md#cache-intent-and-breakpoint-synthesis).
+zero overrides earlier counters. The default gateway matrix,
+`TestDefaultPackagesGatewayMatrix` in `backend/server/protocol_package_matrix_test.go`,
+checks through the real local gateway that a `cache_control` carrying a TTL is
+extracted and omitted per the target disposition; custom usage aliases have no
+automated test. Requests without cache intent acquire no policy by default. Explicit source-level `cacheSynthesis` can add structural markers for targets declaring `cache.breakpoints`; see [cache contracts](cache-usage-contracts.en.md#cache-intent-and-breakpoint-synthesis).
 
 ## Initialization and recovery
 
 This release does not support old database schemas, configuration aliases or
 historical module semantics. Back up the old environment independently, then
 initialize current-format databases and recreate required records using current
-management APIs. There are no `/protocols/migration/*` endpoints. Check the
+management APIs. At startup, schema 4 / DSL 2 custom revisions and drafts are
+[migrated](protocol-dsl3.en.md) to the current format with the originals
+archived; earlier formats have no importer, and there are no
+`/protocols/migration/*` endpoints. Check the
 protocol listing's `runtimeReady` and loaded revisions to confirm readiness.
 
 The four shipped presets are read-only and follow the program version; copy to a

@@ -35,6 +35,7 @@ These routes inherit the existing admin authentication and authorization.
 | `GET /` | Drafts, persisted active pointers and actually loaded hashes |
 | `GET /schema` | Current package, Spec, Mapping and core schemas, DSL operations, capabilities and diagnostics |
 | `POST /validate` | Strictly compile the supplied definition |
+| `POST /migrate` | Dry-run the migration of a supplied schema 4 / DSL 2 package; nothing is saved |
 | `POST /preview` | Execute typed request/response/event mapping and show provenance |
 | `POST /combinations` | Verify two supplied protocol definitions together |
 | `GET /:id/draft` | Read draft and its `ETag` |
@@ -45,7 +46,7 @@ These routes inherit the existing admin authentication and authorization.
 | `POST /:id/revisions/:hash/verify` | Reverify an immutable revision |
 | `GET /:id/diff?from=...&to=...` | Review field changes; arrays are replacements |
 | `POST /:id/activate` | Activate `revisionHash` using `expectedActive` |
-| `POST /:id/rollback` | Apply the same guarded activation to an older revision |
+| `POST /:id/rollback` | Apply the same guarded activation to an older revision; a schema 4 / DSL 2 revision is migrated and verified first |
 | `POST /reload` | Atomically reload persisted active definitions |
 
 The API generates verification reports itself; a client-supplied `passed`
@@ -53,10 +54,20 @@ report cannot authorize activation. Body size and unknown request keys are
 checked. Revision conflicts return HTTP 409. Invalid definitions and failed
 verification return structured diagnostics; missing revisions return 404.
 
-Public and custom gateway paths use the same pinned v4 package registry. Legacy
-definitions are rejected; this cutover uses a new isolated database and provides
-no old-format import or migration. See the [cutover record](protocol-three-part-cutover-2026-11-14.md).
+Public and custom gateway paths use the same pinned package registry, and only
+schema 5 / DSL 3 packages execute there. Schema 4 / DSL 2 packages are migrated,
+never executed as written. At startup the server migrates active custom
+revisions and stored drafts, archives the original bytes in protocol history
+with reason `dsl3_migrated`, and re-verifies the migrated revision before the
+active pointer and affected bindings change. A revision that cannot migrate
+stays unavailable with diagnostics; it does not stop the server or other
+protocols. A legacy draft that fails to migrate is kept for repair but is
+read-only in the editor. `POST /migrate` only pre-checks a package, and
+`POST /:id/rollback` migrates and re-verifies a retained legacy revision before
+activating it. The retired Definition/Module format has no importer. Returning
+to the old binary requires restoring the pre-upgrade database, configuration and
+master key together. See [DSL 3](protocol-dsl3.en.md).
 
 ## Validation
 
-Test save/activation separation, conflicting edits, pinned in-flight revisions, rollback, corrupt storage, stale reports and concurrent reloads. Offline examples use separate Spec/Mapping sources in `backend/server/testdata/protocols/text-alpha` and `text-beta`; they do not establish compatibility with a real hosted service. See [validation](protocol-release-readiness.en.md).
+Test save/activation separation, conflicting edits, pinned in-flight revisions, rollback, corrupt storage, stale reports and concurrent reloads; these live in `backend/storage/protocol_revision_test.go`. Startup and rollback migration are covered by `TestStartupMigratesLegacyCustomProtocol` and `TestRollbackMigratesLegacyRevision` in `backend/server/protocol_migration_test.go`. Offline examples use separate Spec/Mapping sources in `backend/server/testdata/protocols/text-alpha` and `text-beta`; they do not establish compatibility with a real hosted service. See [validation](protocol-release-readiness.en.md).

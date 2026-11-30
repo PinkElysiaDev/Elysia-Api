@@ -1,5 +1,7 @@
 # 用户标识JSON表示等价修复（dev.80）
 
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
+
 用户明确批准将这项接受边界变化独立于DSL行为等价迁移实施。旧Chat／Responses直接编码
 使用Value的JSON字节相等判断`parameters.user`和`anthropic_metadata.user_id`，导致同一字符串
 的不同转义写法冲突；既有默认转换投影按字符串内容比较，已经接受这些输入。
@@ -54,8 +56,8 @@
 
 protocol/builtin全量、对应vet和身份／hint定向race通过，日志分别为
 `checks/identity-dev80-protocol.*`、`identity-dev80-vet.*`、`identity-dev80-race.*`。
-本切片未单独执行完整HTTP性能或前端页面。后续a4a8f275阶段已完成dev.80六目标构建，
-匹配产物与源码归档见 [阶段验收记录](protocol-dsl-validation-2026-10-30.md)；原dev.79产物保留。
+本切片未单独执行完整HTTP性能或前端页面。后续a4a8f275阶段已完成dev.80六目标构建；
+原dev.79产物保留。
 未调用真实供应商；原客户端会话仍需另行复测。
 
 ## 两个null的独立兼容修复（dev.81）

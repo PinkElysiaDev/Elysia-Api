@@ -2,9 +2,8 @@
 
 This URL remains for existing documentation links. The supported configuration
 is a schemaVersion 5 package, with [DSL 3 regions](protocol-dsl3.en.md) and the Maheshvara Core2 model.
-The old Definition/Module language is retired. The [three-part contract](protocol-three-part-contract.md)
-is the normative execution reference; the [cutover record](protocol-three-part-cutover-2026-11-14.md)
-tracks completion and acceptance.
+The old Definition/Module language is retired and has no importer. The [three-part contract](protocol-three-part-contract.md)
+is the normative execution reference.
 
 ## Sources and the conversion hub
 
@@ -57,9 +56,12 @@ forwarding share this contract. Full fixtures live under
 `backend/protocol/testdata/packages` and the default source pairs under
 `backend/protocol/builtin/packages`.
 
-The new execution chain is initialized in an independent database. Old
-configuration, bindings, tasks and continuation state are not translated.
-Existing databases, logs and credentials remain untouched. There is no
-runtime fallback to the old engine. Functional, race, resource and performance
-acceptance must complete before release; old revisions serve only as isolated
-external performance references.
+Schema 4 / DSL 2 custom revisions and drafts are migrated to schema 5 / DSL 3
+rather than left untranslated: at startup the server migrates what is active or
+stored, archives the original bytes in protocol history with reason
+`dsl3_migrated`, and re-verifies each migrated revision before the active
+pointer and affected bindings change (see [DSL 3](protocol-dsl3.en.md)). A
+revision that cannot migrate stays unavailable with diagnostics; a failed draft
+is kept but read-only in the editor. The retired Definition/Module format is not
+imported. There is no runtime fallback: the old engine has been deleted, and the
+new engine was never compared with it byte for byte.

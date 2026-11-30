@@ -1,5 +1,7 @@
 # Anthropic → Gemini 保留思考设置修复
 
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
+
 基线：`9b72829a`，编译器 `2.0.0-dev.77`。修复：`b0c5b01e`，编译器 `2.0.0-dev.78`。当前分支为 `fix/a2a-registration-order-2026-10-26`，仅本地提交，未推送。
 
 ## 行为与实现

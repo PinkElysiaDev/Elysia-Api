@@ -1,10 +1,10 @@
 # Protocol Conversion Engine Rewrite: A Compile-Time Fused Pair Executor
 
-Status: proposed, awaiting implementation. Written 2026-11-25; evidence corrected 2026-11-26.
+Status: implemented; merged in `b5ff1778` (PR #101). Written 2026-11-25; evidence corrected 2026-11-26. The "present state", measurements and source locations in section 1 describe the dev.173 interpreter before the rewrite; see [protocol-dsl3.en.md](../protocol-dsl3.en.md) for the current implementation.
 
-This document supersedes `conversion-rewrite-strategies.md`, `phase-1-and-4-runbook.md` and
-`phase-3-generated-executor.md` as the sole direction for protocol-conversion performance work.
-The three older documents are kept for their measurements and their "do not retry" findings.
+This document supersedes the three earlier incremental rewrite plans as the direction for protocol-conversion performance work.
+
+**Verification boundary:** sections 2, 6 and 7 make byte-level comparison against a frozen golden corpus the acceptance basis, and that comparison was never carried out. The old interpreter is deleted; the rewritten engine was never compared with it byte for byte, there is no differential fuzzing, and the frozen-corpus scaffolding has been removed.
 
 The external evidence comes from a read-only investigation on 2026-11-25 (source of eight
 gateways, their issues and PRs, and published data on JSON transcoding and compiled execution),
@@ -61,12 +61,11 @@ Within conversion, the three largest parts (share of all CPU):
 
 Three specific costs stand out:
 
-- **Per-step cancellation checks.** `evaluation.advance` (`backend/protocol/evaluation.go:64`) calls
+- **Per-step cancellation checks.** `evaluation.advance` calls
   `ctx.Err()` on every interpreter step; together with the same check in
   `wireSchemaPlan.accepts` that is 7–15% of CPU in every scenario except `image2` (0.4%).
-- **Rescanning the same bytes.** In `image2`, sonic's `skip_one` inside `readSonicObjectMember`
-  (`backend/protocol/value_pointer.go:106`) is 27% of CPU, because each member lookup re-parses the
-  object around a 2 MiB string; `typedMeter.scanRaw` (`backend/protocol/typed_limits.go:281`) adds
+- **Rescanning the same bytes.** In `image2`, sonic's `skip_one` is 27% of CPU, because each member
+  lookup re-parses the object around a 2 MiB string; `typedMeter.scanRaw` adds
   about 22% scanning the same string again.
 - **Allocation.** Allocation is 30.6× the body bytes for `history256k` and 124× for `stream256-cross`
   (12.4 MB per request, about 48 KiB per 256-byte frame). The largest allocation sites are

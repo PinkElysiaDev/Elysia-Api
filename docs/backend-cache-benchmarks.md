@@ -1,5 +1,6 @@
 # Otter cache migration: focused benchmarks
 
+> 历史记录：本文描述的是 DSL 3 / schema 5 之前的实现，现行说明见 [protocol-dsl3.md](protocol-dsl3.md)。
 ## Scope and setup
 
 - Baseline: `60e8bb3` (the singleflight migration in PR #51).

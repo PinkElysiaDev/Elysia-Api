@@ -20,8 +20,8 @@ typed 编解码、通用映射、逐规则转换、after 映射和原生协调�
 
 ## 本地验证入口
 
-`large_request_test.go` 使用合成图片和工具历史复现原来的字节、节点误拒，并检查原生内容保真、较小目标预算和通用映射。`gateway_large_request_test.go` 通过真实本地 HTTP 网关调用模拟上游，完整消费 JSON／SSE，并检查调用次数、预览、Agent 共用收集器及发送前拒绝。
+`backend/config/resource_budget_test.go` 的 `TestRequestBudgetReload` 检查默认 32 MiB 请求体预算、Reload 只影响新调用，以及溢出值被拒绝。
 
-常规回归用小型可配置缓冲区验证跨越预算边界的行为，避免为同一断言反复传输大载荷。设置 `ELYSIA_RESOURCE_PROFILE=1` 可让 `TestGatewayLargeAnthropicRequest` 使用 31 MiB 图片；分配和吞吐测量使用 `BenchmarkRequestMemoryPipeline` 等基准。旧的一次性 `TestLargeRequestResourceProfile` 已移除，历史测量数据仍保存在对应审计报告中。
+原先使用合成图片和工具历史复现字节、节点误拒，通过真实本地 HTTP 网关完整消费 JSON／SSE，以及在 `ELYSIA_RESOURCE_PROFILE=1` 下使用 31 MiB 图片的网关测试和内存基准，已随 DSL 3 重写删除。超限返回 413／400 和语义工作预算目前没有端到端的自动化回归。
 
 真实渠道和原用户长对话的实际客户端复测另行记录。本地合成夹具成功不替代这些验收。
