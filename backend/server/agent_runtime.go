@@ -772,6 +772,10 @@ func (tool *protocolV2Tool) Execute(ctx context.Context, tctx CLIContext, raw js
 	prepared, compiled, migration, issues := service.PrepareAuthoredPackage(value)
 	switch tool.action {
 	case "draft":
+		if migration != nil {
+			// Later commands must edit the source that save will persist.
+			definition = prepared.Bytes()
+		}
 		if err := tctx.SetDraft(definition); err != nil {
 			return protocolCLIError(err)
 		}
