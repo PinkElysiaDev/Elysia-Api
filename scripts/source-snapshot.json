@@ -287,6 +287,7 @@
     "backend/server/protocol_load_test.go",
     "backend/server/protocol_load_unix_test.go",
     "backend/server/protocol_load_windows_test.go",
+    "backend/server/protocol_migration_test.go",
     "backend/server/protocol_package_fixture_test.go",
     "backend/server/protocol_package_matrix_test.go",
     "backend/server/protocol_runtime.go",

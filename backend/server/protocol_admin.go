@@ -1638,6 +1638,11 @@ func (s *Server) adminProtocolDrafts(ctx context.Context, c *app.RequestContext)
 		respondProtocolError(ctx, c, err)
 		return
 	}
+	migrated, err := s.store.ListMigratedProtocolIDs(ctx)
+	if err != nil {
+		respondProtocolError(ctx, c, err)
+		return
+	}
 	loaded := make(map[string]string, len(active))
 	for _, activation := range active {
 		if pinned, exists := service.Pin(activation.ProtocolID); exists {
@@ -1650,7 +1655,7 @@ func (s *Server) adminProtocolDrafts(ctx context.Context, c *app.RequestContext)
 			failures[id] = "预置未成功加载，请重新加载协议并检查启动日志"
 		}
 	}
-	result := utils.H{"drafts": drafts, "active": active, "loaded": loaded, "presets": requiredPresetIDs, "runtimeFailures": failures, "runtimeReady": s.protocolRuntimeReady.Load()}
+	result := utils.H{"drafts": drafts, "active": active, "loaded": loaded, "presets": requiredPresetIDs, "runtimeFailures": failures, "runtimeReady": s.protocolRuntimeReady.Load(), "migrated": migrated}
 	if failure := s.protocolStartupFailure.Load(); failure != nil {
 		result["startupFailure"] = failure
 	}
@@ -1767,6 +1772,13 @@ func (s *Server) adminProtocolVerifyDraft(ctx context.Context, c *app.RequestCon
 	respondOK(ctx, c, utils.H{"revision": revision, "report": report})
 }
 
+// protocolRevisionItem adds the compiler of the newest offline evidence, so the
+// panel can mark a revision that must be verified again before activation.
+type protocolRevisionItem struct {
+	protocol.Revision
+	CompilerVersion string `json:"compilerVersion,omitempty"`
+}
+
 func (s *Server) adminProtocolRevisions(ctx context.Context, c *app.RequestContext) {
 	service, ok := s.requireProtocolService(ctx, c)
 	if !ok {
@@ -1777,7 +1789,16 @@ func (s *Server) adminProtocolRevisions(ctx context.Context, c *app.RequestConte
 		respondProtocolError(ctx, c, err)
 		return
 	}
-	respondOK(ctx, c, utils.H{"items": revisions})
+	compilers, err := s.store.ProtocolRevisionCompilers(ctx, c.Param("id"))
+	if err != nil {
+		respondProtocolError(ctx, c, err)
+		return
+	}
+	items := make([]protocolRevisionItem, 0, len(revisions))
+	for _, revision := range revisions {
+		items = append(items, protocolRevisionItem{Revision: revision, CompilerVersion: compilers[revision.Hash]})
+	}
+	respondOK(ctx, c, utils.H{"items": items})
 }
 
 func (s *Server) adminProtocolRevision(ctx context.Context, c *app.RequestContext) {

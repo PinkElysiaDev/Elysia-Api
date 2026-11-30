@@ -101,6 +101,25 @@ func (s *Store) ListLegacyProtocolDrafts(ctx context.Context) ([]protocol.Draft,
 	return drafts, rows.Err()
 }
 
+// ListMigratedProtocolIDs returns the protocols whose DSL 2 original the schema
+// 5 migration archived, so the panel can mark them without replaying history.
+func (s *Store) ListMigratedProtocolIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT protocol_id FROM protocol_history WHERE reason='dsl3_migrated' ORDER BY protocol_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func archiveMigratedRevision(ctx context.Context, tx *sql.Tx, entry ProtocolUpgradeRevision) error {
 	previous := entry.Migration.PreviousHash
 	revision, err := scanProtocolRevision(tx.QueryRowContext(ctx, `SELECT r.protocol_id,r.content_hash,r.definition,r.created_at

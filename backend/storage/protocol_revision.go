@@ -52,6 +52,7 @@ func (s *Store) createProtocolTables(ctx context.Context) error {
 			definition TEXT NOT NULL, reason TEXT NOT NULL, is_draft INTEGER NOT NULL DEFAULT 0,
 			created_at TEXT NOT NULL, archived_at TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS idx_protocol_history_time ON protocol_history(archived_at DESC,id)`,
+		`CREATE INDEX IF NOT EXISTS idx_protocol_history_reason ON protocol_history(reason,protocol_id)`,
 		`CREATE TABLE IF NOT EXISTS protocol_bindings (binding_key TEXT PRIMARY KEY, binding TEXT NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS protocol_drafts (
 			protocol_id TEXT PRIMARY KEY, content_hash TEXT NOT NULL,
@@ -239,6 +240,27 @@ func (s *Store) ReadProtocolReport(ctx context.Context, id, hash string) (protoc
 		return report, fmt.Errorf("%w: report %s/%s: %v", ErrCorruptProtocolRecord, id, hash, err)
 	}
 	return report, nil
+}
+
+// ProtocolRevisionCompilers maps each revision to the compiler of its newest
+// offline report. A revision without an entry has no offline evidence.
+func (s *Store) ProtocolRevisionCompilers(ctx context.Context, id string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT revision_hash, compiler_version, max(id) FROM protocol_verification_reports
+		WHERE protocol_id=? AND kind=? GROUP BY revision_hash`, id, protocol.OfflineVerification)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	compilers := map[string]string{}
+	for rows.Next() {
+		var hash, compiler string
+		var newest int64
+		if err := rows.Scan(&hash, &compiler, &newest); err != nil {
+			return nil, err
+		}
+		compilers[hash] = compiler
+	}
+	return compilers, rows.Err()
 }
 
 // ListProtocolActivations reads one consistent active set for registry reload.
