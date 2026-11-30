@@ -2,6 +2,8 @@
 
 Status: implemented
 
+下文属于解释器时期的事实描述的是 PR #101 于 2026-11-29 删除的 DSL 2 引擎，并已被该次合并取代。保留它们只为记录这项决策，而不是描述当前引擎；取而代之交付的引擎见[编译期融合协议对](../architecture/2026-11-25-fused-pair-executor.zh.md)。
+
 ## Problem
 
 `buildIterationOutput` 为每个迭代项单独分配一个 `JSONOutput` range 变量：把 `&item` 赋给子求值状态会迫使该变量逃逸到堆，即使当前项只是原始叶值。这属于逐请求的物化执行，而不是编译期的计划构建。

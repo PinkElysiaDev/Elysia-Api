@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The interpreter-era facts below describe the DSL 2 engine that PR #101 deleted on 2026-11-29, and they were superseded by that merge. They are kept as the record of this decision, not as a description of the current engine; the engine that shipped in its place is described in [Fusing protocol pairs at compile time](../architecture/2026-11-25-fused-pair-executor.en.md).
+
 ## Problem
 
 Requests repeatedly validate the same semantic content at decode, conversion, routing, and encoding boundaries. Each owner effect independently traverses the content tree, while same-wire native reconciliation repeats baseline finishing and encoding. Successful walks allocate diagnostic strings, and fixed semantic strings and simple scalars repeatedly enter the general codec.

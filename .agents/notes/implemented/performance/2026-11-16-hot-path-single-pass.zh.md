@@ -2,6 +2,8 @@
 
 Status: implemented
 
+下文属于解释器时期的事实描述的是 PR #101 于 2026-11-29 删除的 DSL 2 引擎，并已被该次合并取代。保留它们只为记录这项决策，而不是描述当前引擎；取而代之交付的引擎见[编译期融合协议对](../architecture/2026-11-25-fused-pair-executor.zh.md)。
+
 ## Problem
 
 请求在解码、转换、路由和编码边界重复验证相同的语义内容。每条 owner effect 独立遍历整个内容树，同一 wire 的 native reconciliation 还重复完成基线解码和编码。成功路径为诊断拼接大量字符串，固定语义字符串和简单标量也重复经过通用 codec。

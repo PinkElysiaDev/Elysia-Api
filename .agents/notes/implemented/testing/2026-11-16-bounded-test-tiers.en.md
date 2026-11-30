@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The interpreter-era facts below describe the DSL 2 engine that PR #101 deleted on 2026-11-29, and they were superseded by that merge. They are kept as the record of this decision, not as a description of the current engine; the engine that shipped in its place is described in [Fusing protocol pairs at compile time](../architecture/2026-11-25-fused-pair-executor.en.md).
+
 ## Problem
 
 Repeated server fixtures compile and verify the same shipped protocols and source-binding combinations. Default Go package/test concurrency multiplies that work; the complete race check previously used one 60-minute test process with a 65-minute command timeout. Reported unbounded runs consumed 7–12 GB and took 20–40+ minutes. Resource bounds alone do not remove repeated fixture work or identify which part of a monolithic race run failed.

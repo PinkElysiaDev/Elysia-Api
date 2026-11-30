@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The interpreter-era facts below describe the DSL 2 engine that PR #101 deleted on 2026-11-29, and they were superseded by that merge. They are kept as the record of this decision, not as a description of the current engine; the engine that shipped in its place is described in [Fusing protocol pairs at compile time](../architecture/2026-11-25-fused-pair-executor.en.md).
+
 ## Problem
 
 An independent audit identified four test-integrity gaps. Finding #1: the process compilation cache makes pointers identical before and after preparation, allowing the preparation-to-publication handoff test to pass when publication returns success without publishing. Finding #2: cheap Agent fixtures bypass `saveSource`, leaving Anthropic and Gemini without positive source-authoring-to-Agent-call regressions. Finding #3: exact embedded-byte seeding no longer exercises benign recovery of current presets whose omitted fields have been re-encoded as explicit defaults. Finding #4: the cache-contamination sentinel checks only pinned presets, while the Responses capacity test changes limits directly on a `CompileSources` shared graph.

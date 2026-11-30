@@ -2,6 +2,8 @@
 
 Status: implemented
 
+下文属于解释器时期的事实描述的是 PR #101 于 2026-11-29 删除的 DSL 2 引擎，并已被该次合并取代。保留它们只为记录这项决策，而不是描述当前引擎；取而代之交付的引擎见[编译期融合协议对](../architecture/2026-11-25-fused-pair-executor.zh.md)。
+
 ## Problem
 
 独立审计发现四处测试完整性缺口。Finding #1：进程编译缓存使准备前后指针相同，发布函数即使成功返回却不发布，准备到发布的交接测试仍可通过。Finding #2：廉价 Agent 夹具绕过 `saveSource`，Anthropic 与 Gemini 缺少源作者路径到 Agent 调用的正向回归。Finding #3：精确嵌入字节播种不再触发当前预置中省略字段与显式默认字段之间的良性重编码恢复分支。Finding #4：缓存污染哨兵仅检查固定预置，而 Responses 容量测试直接修改 `CompileSources` 共享图的限制。

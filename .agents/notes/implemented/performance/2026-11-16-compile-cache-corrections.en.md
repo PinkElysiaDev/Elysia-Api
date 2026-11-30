@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The interpreter-era facts below describe the DSL 2 engine that PR #101 deleted on 2026-11-29, and they were superseded by that merge. They are kept as the record of this decision, not as a description of the current engine; the engine that shipped in its place is described in [Fusing protocol pairs at compile time](../architecture/2026-11-25-fused-pair-executor.en.md).
+
 ## Problem
 
 The [weak compilation cache](2026-11-16-compile-cache-and-single-decode.en.md) can process-pin an authored variant merely because its ID names a preset. That prevents the actual embedded graph from occupying its bounded slot. The offline memo's request-budget-only context claim lacks a complete reader inventory. Removing historical strong retention also makes repeated durable job loads lose their graphs after collection, despite the process cache's weak entries. Ingress job handling (`backend/server/gateway_job.go`) and upstream execution (`backend/server/gateway_job_executor.go`) both use `LoadRevision`.

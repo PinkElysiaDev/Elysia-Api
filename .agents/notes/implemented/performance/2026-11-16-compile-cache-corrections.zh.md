@@ -2,6 +2,8 @@
 
 Status: implemented
 
+下文属于解释器时期的事实描述的是 PR #101 于 2026-11-29 删除的 DSL 2 引擎，并已被该次合并取代。保留它们只为记录这项决策，而不是描述当前引擎；取而代之交付的引擎见[编译期融合协议对](../architecture/2026-11-25-fused-pair-executor.zh.md)。
+
 ## Problem
 
 [弱引用编译缓存](2026-11-16-compile-cache-and-single-decode.zh.md)可能仅因作者变体使用预置 ID 就将其固定在进程内，导致真正的内嵌执行图无法占据对应的有界槽位。离线 memo 关于 context 仅影响请求预算的说法缺少完整读取清单。移除历史强引用保留后，持久化任务反复加载的执行图还会在 GC 后丢失，尽管进程缓存仍有弱引用条目。入口任务处理（`backend/server/gateway_job.go`）和上游执行（`backend/server/gateway_job_executor.go`）都调用 `LoadRevision`。

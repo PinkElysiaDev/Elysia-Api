@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The interpreter-era facts below describe the DSL 2 engine that PR #101 deleted on 2026-11-29, and they were superseded by that merge. They are kept as the record of this decision, not as a description of the current engine; the engine that shipped in its place is described in [Fusing protocol pairs at compile time](../architecture/2026-11-25-fused-pair-executor.en.md).
+
 ## Problem
 
 Every independent registry, validation, and management reload can rebuild the same four shipped protocol graphs. Server fixtures additionally decode and re-encode those packages into another source spelling. Repeated compilation and offline verification dominate startup allocation, and formerly independent white-box compiler fixtures can corrupt one another if immutable production graphs become shared. Expression presence detection walks every child subtree again, while repeated inline schemas each invoke the JSON Schema compiler.

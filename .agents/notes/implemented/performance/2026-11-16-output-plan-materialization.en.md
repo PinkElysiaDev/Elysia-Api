@@ -2,6 +2,8 @@
 
 Status: implemented
 
+The interpreter-era facts below describe the DSL 2 engine that PR #101 deleted on 2026-11-29, and they were superseded by that merge. They are kept as the record of this decision, not as a description of the current engine; the engine that shipped in its place is described in [Fusing protocol pairs at compile time](../architecture/2026-11-25-fused-pair-executor.en.md).
+
 ## Problem
 
 Output-plan execution allocates a separate `JSONOutput` range variable for every item in `buildIterationOutput`: assigning `&item` to the child evaluation forces the variable onto the heap even when a particular item is a raw leaf. This is request-time materialization, not compile-time plan construction.
