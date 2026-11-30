@@ -12,7 +12,6 @@ import (
 	"iter"
 	"maps"
 	"net/http"
-	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -120,7 +119,6 @@ func hasCurrentBindingRejection(binding storage.ProtocolBinding, err error) bool
 // --- protocol_binding.go ---
 
 func (s *Server) adminProtocolBindings(ctx context.Context, c *app.RequestContext) {
-	defer tightenSetupGC()()
 	bindings, err := s.store.ListProtocolBindings(ctx)
 	if err != nil {
 		respondProtocolError(ctx, c, err)
@@ -130,7 +128,6 @@ func (s *Server) adminProtocolBindings(ctx context.Context, c *app.RequestContex
 }
 
 func (s *Server) adminSaveProtocolBinding(ctx context.Context, c *app.RequestContext) {
-	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if !ok {
 		return
@@ -1339,7 +1336,6 @@ func (s *Server) prepareProtocolRefresh(ctx context.Context, compilation *protoc
 		if err := plan.ensureProtocol(identity.Spec.ID, value, true); err != nil {
 			return fail(fmt.Errorf("preset %s recovery: %w", identity.Spec.ID, err))
 		}
-		runtime.GC()
 	}
 	for _, id := range requiredPresetIDs {
 		if plan.definitions[id] == nil {
@@ -1628,7 +1624,6 @@ func respondProtocolError(ctx context.Context, c *app.RequestContext, err error)
 }
 
 func (s *Server) adminProtocolDrafts(ctx context.Context, c *app.RequestContext) {
-	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if !ok {
 		return
@@ -1666,7 +1661,6 @@ func (s *Server) adminProtocolDrafts(ctx context.Context, c *app.RequestContext)
 }
 
 func (s *Server) adminProtocolSchemaV2(ctx context.Context, c *app.RequestContext) {
-	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if ok {
 		respondOK(ctx, c, service.Schema())
@@ -1787,7 +1781,6 @@ func (s *Server) adminProtocolRevisions(ctx context.Context, c *app.RequestConte
 }
 
 func (s *Server) adminProtocolRevision(ctx context.Context, c *app.RequestContext) {
-	defer tightenSetupGC()()
 	service, ok := s.requireProtocolService(ctx, c)
 	if !ok {
 		return

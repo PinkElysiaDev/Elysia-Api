@@ -939,9 +939,11 @@ var (
 )
 
 // tightenSetupGC temporarily tightens GOGC and Go's soft memory limit during
-// heavy cold-boot compilation and admin binding verification so transient
+// cold-boot compilation and protocol runtime initialization so transient
 // compiler/decoder graphs never permanently inflate Windows PeakWorkingSetSize.
-// Nested calls are reentrant and restore the exact prior settings on exit.
+// The settings are process-wide, so serving handlers must not call it: in-flight
+// gateway traffic would share them. Nested calls are reentrant and restore the
+// exact prior settings on exit.
 func tightenSetupGC() func() {
 	setupGCTightenMu.Lock()
 	if setupGCTightenDepth == 0 {
