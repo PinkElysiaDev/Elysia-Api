@@ -249,6 +249,7 @@
     "backend/relay/timeout_client.go",
     "backend/server/a2a_server.go",
     "backend/server/a2a_transport.go",
+    "backend/server/a2a_transport_test.go",
     "backend/server/admin.go",
     "backend/server/affinity_test.go",
     "backend/server/agent_cli.go",

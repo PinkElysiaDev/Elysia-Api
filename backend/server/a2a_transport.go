@@ -21,8 +21,8 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/utils"
 	"github.com/elysia-api/backend/agent"
+	"github.com/elysia-api/backend/logging"
 	"github.com/elysia-api/backend/protocol"
-	"github.com/rs/zerolog"
 )
 
 // --- a2a_transport.go ---
@@ -178,7 +178,7 @@ func serveA2ARPC(ctx context.Context, c *app.RequestContext, handler a2asrv.Requ
 		defer close(results)
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				zerolog.Ctx(ctx).Error().Interface("panic", recovered).Msg("A2A stream panic")
+				logging.Error().Interface("panic", recovered).Msg("A2A stream panic")
 				select {
 				case <-streamCtx.Done():
 				case results <- a2aRPCResult(request.ID, nil, a2a.ErrInternalError):
