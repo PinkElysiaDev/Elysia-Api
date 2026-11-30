@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto'
 import { prepareRaceEnvironment } from './toolchain.mjs'
 import { verifyBackend } from './backend.mjs'
 
-const concurrencyPattern = 'TestProtocolDraftConcurrent|TestProtocolConcurrentReaders|TestProtocolFailedActivation|TestGenerationJob|TestRunSession|TestRunTurn_ConcurrencyGuard|TestWebSocketScheduler|TestWebSocketForceClose|TestEnqueueConcurrent|TestA2ACancel|TestAgentCallerRetryAndCancel|TestMCPCLICancel|TestLongReplay'
+const concurrencyPattern = 'TestGatewayInFlightRevisionAndStaleBinding|TestGatewayCanceledRequestDoesNotReachUpstream|TestAcquireRateLimitConcurrency|TestAgentStalePendingApprovalRejected|TestAgentStopTurnLandsIdleAndMessage|TestAgentTurnAcrossPresetBackends'
 
 /** Run one full race pass, or an explicitly requested repeated concurrency stress. */
 export async function verifyRace(run, root) {

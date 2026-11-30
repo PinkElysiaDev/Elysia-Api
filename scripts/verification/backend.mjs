@@ -13,30 +13,32 @@ const testEnvironment = { GOMAXPROCS: '2', GOGC: '100', GOMEMLIMIT: '1GiB', GOWO
 
 // Prefix groups are disjoint; the final complement also includes fuzz seeds and
 // newly added tests. Keep one server process at a time to bound aggregate RSS.
+const agentTests = '^Test(Agent|CLI|MCP|A2A)'
+const protocolTests = '^Test(Protocol|StartupMigrates|RollbackMigrates|DefaultPackages|FixturePackage|PackageChatUsage|ProviderSignatureProbe)'
+const conversionTests = '^Test(Conversion|ContinuationPerformance)'
+const managementTests = '^Test(Health|Refresh|ModelDiscovery|Fetch|SlowProbe|ProbeCredential|SystemLog|LoggingReview|Review)'
+const gatewayTests = '^Test(Gateway|ChatCompletions|Stream)'
 export const serverRaceShards = [
-  { name: 'server-gateway', run: '^Test(Gateway|PackageGateway)' },
-  { name: 'server-agent', run: '^TestAgent' },
-  { name: 'server-protocol', run: '^Test(Protocol|Preset|RecoveredPresets)' },
-  { name: 'server-other', skip: '^Test(Gateway|PackageGateway|Agent|Protocol|Preset|RecoveredPresets)' },
+  { name: 'server-gateway', run: gatewayTests },
+  { name: 'server-agent', run: agentTests },
+  { name: 'server-protocol', run: [protocolTests, conversionTests].join('|') },
+  { name: 'server-other', skip: [gatewayTests, agentTests, protocolTests, conversionTests].map(pattern => pattern.slice(1)).join('|') },
 ]
 
-// Ordinary checks can overlap these independent processes. Split expensive
-// gateway matrices and CLI/operations out of the race tier's broad complement.
-// The last shard is deliberately a complement: future tests and fuzz seeds run.
-const gatewayMatrices = '^TestGateway(Media|Include|Thinking|Output)'
-const managementTests = '^Test(Health|Live|Shutdown|Source|Delete|Runtime|Discovery|Slow|Production|Recovery)'
-const wireTests = '^Test(Chat|Stream|Standard|Cache|Responses|Anthropic|Count|Conversion|Claude|Cross|Same|Declared|Provider|Custom|Default)'
+// Ordinary checks can overlap these independent processes. The expensive
+// gateway matrices run on their own; the last shard is deliberately a
+// complement so future tests and fuzz seeds always run somewhere.
+const gatewayMatrices = '^TestGateway(Output|Standalone)'
 export const serverTestShards = [
   // Longest observed groups launch first; task slots, not package parallelism,
   // bound concurrent processes. The final complement remains automatic.
-  { name: 'server-gateway', run: '^Test(Gateway|PackageGateway)', skip: gatewayMatrices },
+  { name: 'server-gateway', run: gatewayTests, skip: gatewayMatrices },
   { name: 'server-management', run: managementTests },
-  { name: 'server-wire', run: wireTests },
+  { name: 'server-conversion', run: conversionTests },
   { name: 'server-gateway-matrices', run: gatewayMatrices },
-  { name: 'server-agent', run: '^TestAgent' },
-  { name: 'server-cli', run: '^Test(CLI|Ops)' },
-  { name: 'server-protocol', run: '^Test(Protocol|Preset|RecoveredPresets)' },
-  { name: 'server-other', skip: [serverRaceShards.at(-1).skip, '^Test(CLI|Ops)', managementTests, wireTests].join('|') },
+  { name: 'server-agent', run: agentTests },
+  { name: 'server-protocol', run: protocolTests },
+  { name: 'server-other', skip: [serverRaceShards.at(-1).skip, managementTests.slice(1)].join('|') },
 ]
 
 export function serverShardMatches(shard, name) {
