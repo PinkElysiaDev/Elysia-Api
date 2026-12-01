@@ -269,6 +269,7 @@
     "backend/server/gateway_output_constraint_test.go",
     "backend/server/gateway_protocol.go",
     "backend/server/gateway_protocol_test.go",
+    "backend/server/gateway_session_test.go",
     "backend/server/gateway_stream.go",
     "backend/server/gateway_stream_test.go",
     "backend/server/gateway_stream_workspace_test.go",
