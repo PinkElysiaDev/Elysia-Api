@@ -5,13 +5,18 @@ import (
 	"context"
 	"iter"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2acompat/a2av0"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
+	"github.com/bytedance/sonic"
+	"github.com/elysia-api/backend/agent"
 	"github.com/elysia-api/backend/logging"
+	"github.com/elysia-api/backend/protocol"
+	"github.com/elysia-api/backend/storage"
 )
 
 type panickingA2AHandler struct{ a2asrv.RequestHandler }
@@ -38,4 +43,77 @@ func TestA2AStreamPanicIsLoggedAtDefaultLevel(t *testing.T) {
 	if wire := c.GetConn().(*testConnection).wire.String(); !strings.Contains(wire, `"code":-32603`) {
 		t.Fatalf("client did not receive the internal error: %s", wire)
 	}
+}
+
+// message/send 同步跟到终态：两种协议版本都返回 completed 的任务快照，
+// 回答在第一个制品（reply）的首个文本分片里。远程会话继承最近会话的模型设置，所以先备一个。
+func TestA2AMessageSendCompletes(t *testing.T) {
+	for _, test := range []struct {
+		name, method, message, prefix string
+		version                       a2a.ProtocolVersion
+		completed                     string
+	}{
+		{"v0", "message/send", `"role":"user","messageId":"m-1"`, "", a2av0.Version, "completed"},
+		{"v1", "SendMessage", `"role":"ROLE_USER","messageId":"m-1"`, "task.", a2a.Version, "TASK_STATE_COMPLETED"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := newAgentIntegrationServer(t)
+			fake := newFakeAgentModelServer(t, [][]string{{openAIChunk("c1", map[string]any{"role": "assistant", "content": "one model"}, "", nil), openAIChunk("c1", map[string]any{}, "stop", map[string]any{"prompt_tokens": 5, "completion_tokens": 9, "total_tokens": 14}), openAIDone()}})
+			seedAgentModelPlatform(t, s, fake.URL, protocol.PresetChatCompletionsID)
+			if _, err := s.store.CreateAgentSession(t.Context(), storage.AgentSessionUpsert{Mode: agent.ModeCreate, Settings: agent.Settings{ModelSourceID: "s1", ModelName: "fake-model"}}); err != nil {
+				t.Fatal(err)
+			}
+			c, rec := adminProtocolContext(http.MethodPost, "/a2a", "")
+			serveA2ARPC(t.Context(), c, s.a2aService(), test.version, []byte(`{"jsonrpc":"2.0","id":7,"method":"`+test.method+`","params":{"message":{`+test.message+`,"parts":[{"kind":"text","text":"有哪些模型"}]}}}`))
+			flushTestResponse(c)
+			var reply struct {
+				Result map[string]any `json:"result"`
+				Error  *struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := sonic.ConfigStd.Unmarshal(rec.Body.Bytes(), &reply); err != nil || rec.Code != http.StatusOK || reply.Result == nil {
+				t.Fatalf("reply %d %s: %v", rec.Code, rec.Body.String(), err)
+			}
+			if reply.Error != nil {
+				t.Fatalf("message/send failed: %d %s", reply.Error.Code, reply.Error.Message)
+			}
+			for path, want := range map[string]string{
+				test.prefix + "status.state":                   test.completed,
+				test.prefix + "artifacts.0.artifactId":         "reply",
+				test.prefix + "artifacts.0.parts.0.text":       "one model",
+				test.prefix + "artifacts.0.parts.1.data.model": "fake-model",
+			} {
+				if got := jsonPath(t, reply.Result, path); got != want {
+					t.Fatalf("%s = %q, want %q: %s", path, got, want, rec.Body.String())
+				}
+			}
+			if fake.calls.Load() != 1 {
+				t.Fatalf("model calls = %d, want 1", fake.calls.Load())
+			}
+		})
+	}
+}
+
+// jsonPath 按点分路径取出 JSON 对象里的字符串。
+func jsonPath(t *testing.T, value map[string]any, path string) string {
+	t.Helper()
+	var current any = value
+	for _, part := range strings.Split(path, ".") {
+		switch node := current.(type) {
+		case map[string]any:
+			current = node[part]
+		case []any:
+			index, err := strconv.Atoi(part)
+			if err != nil || index < 0 || index >= len(node) {
+				t.Fatalf("path %q: no element %q", path, part)
+			}
+			current = node[index]
+		default:
+			t.Fatalf("path %q: unexpected node %T at %q", path, current, part)
+		}
+	}
+	text, _ := current.(string)
+	return text
 }
