@@ -176,6 +176,7 @@
     "backend/protocol/plan_core_bootstrap.go",
     "backend/protocol/plan_core_generated.go",
     "backend/protocol/plan_slots_generated.go",
+    "backend/protocol/resource_limit_test.go",
     "backend/protocol/runtime.go",
     "backend/protocol/semantic.go",
     "backend/protocol/semantic_clone_generated.go",
