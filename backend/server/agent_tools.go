@@ -1563,7 +1563,7 @@ func (t *updatePlanTool) Execute(ctx context.Context, tctx agent.ToolContext, ar
 		ReadyForApproval bool             `json:"ready_for_approval"`
 	}
 	if err := sonic.ConfigStd.Unmarshal(args, &params); err != nil {
-		return agent.ToolError("参数解析失败", err.Error())
+		return agent.ToolError("参数解析失败: "+err.Error(), "invalid_arguments")
 	}
 	if len(params.Plan) == 0 {
 		return agent.ToolError("plan 不能为空", "empty_plan")
@@ -1591,11 +1591,11 @@ func (t *updatePlanTool) Execute(ctx context.Context, tctx agent.ToolContext, ar
 		seen[title] = true
 	}
 	if err := tctx.SetPlan(params.Plan); err != nil {
-		return agent.ToolError("方案保存失败: "+err.Error(), err.Error())
+		return agent.ToolError("方案保存失败: "+err.Error(), "plan_save_failed")
 	}
 	if params.Analysis != "" {
 		if err := tctx.SetPlanSummary(params.Analysis); err != nil {
-			return agent.ToolError("分析摘要保存失败: "+err.Error(), err.Error())
+			return agent.ToolError("分析摘要保存失败: "+err.Error(), "analysis_save_failed")
 		}
 	}
 	done := 0

@@ -1237,7 +1237,7 @@ type cliToolParams struct {
 func (t *elysiaCLITool) Execute(ctx context.Context, tctx agent.ToolContext, args json.RawMessage) agent.ToolResult {
 	params, err := parseCLIToolParams(args)
 	if err != nil {
-		return agent.ToolError("参数解析失败", err.Error())
+		return agent.ToolError("参数解析失败: "+err.Error(), "invalid_arguments")
 	}
 	if strings.TrimSpace(params.Command) == "" {
 		return agent.ToolError("command 不能为空（运行 elysia help 查看可用命令）", "empty_command")
