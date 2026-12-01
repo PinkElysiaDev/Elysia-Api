@@ -4,9 +4,10 @@
 
 FROM node:22-bookworm-slim AS frontend-builder
 WORKDIR /workspace
-COPY package.json ./
+COPY package.json package-lock.json ./
 COPY packages/webui/package.json packages/webui/package.json
-RUN npm install --no-audit --no-fund --package-lock=false
+# The lockfile pins transitive dependencies; installing without it would drift.
+RUN npm ci --no-audit --no-fund
 # 前端构建的 prebuild 校验依赖 scripts/login-trace（verify.mjs 及其标注文件）。
 COPY scripts/ scripts/
 COPY packages/webui/ packages/webui/

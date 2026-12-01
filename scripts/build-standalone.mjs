@@ -34,6 +34,15 @@ const targets = [
   { goos: 'darwin', goarch: 'arm64', output: 'elysia-api-darwin-arm64' },
 ]
 
+// 发布流水线把目标分给两台机器：ELYSIA_BUILD_TARGETS 以逗号列出要构建的
+// `<goos>-<goarch>`；缺省构建全部六个。名字必须都存在，拼错直接失败。
+const selectedTargets = (process.env.ELYSIA_BUILD_TARGETS ?? '').split(',').map(name => name.trim()).filter(Boolean)
+const unknownTargets = selectedTargets.filter(name => !targets.some(target => `${target.goos}-${target.goarch}` === name))
+if (unknownTargets.length > 0) {
+  throw new Error(`Unknown build target in ELYSIA_BUILD_TARGETS: ${unknownTargets.join(', ')}`)
+}
+const builtTargets = selectedTargets.length > 0 ? targets.filter(target => selectedTargets.includes(`${target.goos}-${target.goarch}`)) : targets
+
 function run(command, args, options = {}) {
   const invocation = commandForPlatform(command, args)
   const result = spawnSync(invocation.command, invocation.args, {
@@ -109,7 +118,7 @@ writeFileSync(snapshotKeep, snapshotKeepContent)
 log('Preparing standalone release directory')
 resetBuildDirectory(releaseDir)
 
-for (const target of targets) {
+for (const target of builtTargets) {
   log(`Building ${target.output} (${target.goos}/${target.goarch})`)
   run('go', ['build', '-ldflags', `-s -w -X github.com/elysia-api/backend/server.AppVersion=${appVersion} -X github.com/elysia-api/backend/server.AppCommit=${appCommit}`, '-o', join(releaseDir, target.output), '.'], {
     cwd: backendDir,

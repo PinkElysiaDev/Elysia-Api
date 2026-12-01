@@ -9,9 +9,18 @@ on:
 permissions:
   contents: write
 
+# One release per tag: queue a manual re-run instead of cancelling a publish in flight.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-binaries:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Windows and Linux ship as raw binaries; the darwin pair is built by the macOS job.
+      ELYSIA_BUILD_TARGETS: windows-amd64,windows-arm64,linux-amd64,linux-arm64
 
     steps:
       - name: Check out repository
@@ -21,6 +30,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -29,7 +39,7 @@ jobs:
           cache-dependency-path: backend/go.sum
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build standalone binaries
         run: npm run build
@@ -42,8 +52,7 @@ jobs:
           test -f dist/standalone/elysia-api-windows-arm64.exe
           test -f dist/standalone/elysia-api-linux-amd64
           test -f dist/standalone/elysia-api-linux-arm64
-          test -f dist/standalone/elysia-api-darwin-amd64
-          test -f dist/standalone/elysia-api-darwin-arm64
+          test ! -e dist/standalone/elysia-api-darwin-amd64
 
       - name: Upload windows/linux artifact
         uses: actions/upload-artifact@v4
@@ -58,6 +67,10 @@ jobs:
 
   build-macos-app:
     runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      # The app bundle needs the two darwin binaries; nothing else is built here.
+      ELYSIA_BUILD_TARGETS: darwin-amd64,darwin-arm64
 
     steps:
       - name: Check out repository
@@ -69,6 +82,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -77,7 +91,7 @@ jobs:
           cache-dependency-path: backend/go.sum
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build standalone binaries
         run: npm run build
@@ -103,6 +117,7 @@ jobs:
   publish-docker:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     steps:
       - name: Check out repository
@@ -139,11 +154,17 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # /health reports the tag; the default build arg would leave it at dev.
+          build-args: |
+            APP_VERSION=${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
     needs: [build-binaries, build-macos-app]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Check out repository
