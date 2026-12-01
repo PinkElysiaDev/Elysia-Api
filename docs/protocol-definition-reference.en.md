@@ -55,6 +55,8 @@ All existing catalog constraints matched the pre-migration output after normaliz
 | `mapping.samples` and workflow samples | Exact results, rejection cases and capability evidence |
 | `mapping.agent` | Agent parameters, client output intents and examples |
 
+`thinkingEnabled` in the Agent parameter policy input is tri-state: `true` / `false` are explicit settings, `null` means the caller left it unspecified. Two-state policies that read it with `required` still take their disabled branch on `null`, so their behaviour is unchanged. To keep the model default, branch only on a boolean value (for example `equal(type(/thinkingEnabled), "boolean")` or `equal(read, true)`) and use `omit` otherwise so no reasoning intent is produced; the four shipped packages do this.
+
 Directions: `decode_request`, `encode_request`, `decode_response`, `encode_response`, `decode_event`, `encode_event`, `decode_client_event`, `encode_upstream_event`. Partial implementations are permitted only for matching uses.
 
 ## Expressions

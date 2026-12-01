@@ -237,6 +237,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (id TEXT PRIMARY KEY, title TEXT NOT N
 | seed_config / draft_config / draft_restore | 三个 JSON：编辑模式初始配置 / 最新草稿 / **单槽还原点**（最近一轮修改前副本，SessionStateUpdate.DraftRestore 非 nil 即覆盖，agent/store.go） |
 | test_api_key | **enc:v1: 密文**；管理面永不回传明文，只给 TestAPIKeySet 布尔（agent_session.go 文件头注释） |
 | thinking_effort | 枚举：''/low/medium/high/xhigh/max/adaptive |
+| thinking_enabled | 三态列：`1` 开启、`0` 关闭、`-1` 不指定（请求不带推理意图，由协议取模型默认档位，store.go 的 `sqlThinkingEnabled`）。schema 版本不变；旧库里的 `0` 读回仍为「关闭」 |
 | allow_live_test / allow_save / allow_delete | 权限三列，枚举：`ask` / `always` / `never`（写入前归一化，agent/store.go） |
 | max_model_calls | 单轮工具循环上限；0=默认，1..100 钳制 |
 | status | 状态机：`idle` / `running` / `waiting_approval`；**启动对账 running→idle，waiting_approval 保留**（ResetRunningSessions，agent_session.go） |

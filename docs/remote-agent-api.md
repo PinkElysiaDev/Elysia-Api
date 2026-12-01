@@ -50,7 +50,7 @@ Authorization: Bearer <AGENT_KEY>
 
 状态为 `idle`、`running`、`waiting_approval`；`limit` 必须为正数，最大生效值 200，`offset` 非负。已有轮次运行时再次发消息返回 409。
 
-`settings` 包括 `modelSourceId`、`modelName`、`thinkingEnabled`、`thinkingEffort`、`planMode`、`allowSave`、`allowLiveTest`、`allowDelete`、`testBaseUrl`、`maxModelCalls`（单轮工具循环的模型调用上限，0-100，0=默认 30）。权限值为 `ask` / `always` / `never`；计划模式阻止受控操作。测试密钥加密存储，会话视图只给出设置标记，不返回明文。
+`settings` 包括 `modelSourceId`、`modelName`、`thinkingEnabled`、`thinkingEffort`、`planMode`、`allowSave`、`allowLiveTest`、`allowDelete`、`testBaseUrl`、`maxModelCalls`（单轮工具循环的模型调用上限，0-100，0=默认 30）。`thinkingEnabled` 是三态：`true` / `false` 显式设置，缺省或 `null` 表示不指定——请求不带推理意图，由协议取模型的默认档位；PATCH 传 `thinkingEnabled: null` 即改为不指定。未带设置新建的会话继承最近更新的会话的模型与思考设置，其中「关闭且档位为空」按不指定继承。权限值为 `ask` / `always` / `never`；计划模式阻止受控操作。测试密钥加密存储，会话视图只给出设置标记，不返回明文。
 
 创建会话示例：
 

@@ -55,6 +55,8 @@ catalog 包装及语义根节点 `request`、`response`、`event`、`task`、`mo
 | `mapping.samples` 与其他样例集合 | 预期结果、失败诊断、事件序列与工作流证据 |
 | `mapping.agent` | Agent 参数、客户端意图、工具结果格式与样例 |
 
+Agent 参数策略的输入里 `thinkingEnabled` 是三态：`true` / `false` 为显式设置，`null` 表示调用方未指定。用 `required` 读取的两态写法遇到 `null` 仍落入关闭分支，行为不变。要让模型保持默认档位，只在值为布尔时分支（例如 `equal(type(/thinkingEnabled), "boolean")` 或 `equal(read, true)`），其余情况用 `omit` 不产生推理意图；四个预置包都是这种写法。
+
 方向：`decode_request`、`encode_request`、`decode_response`、`encode_response`、`decode_event`、`encode_event`、`decode_client_event`、`encode_upstream_event`。定义可以只实现部分方向，但使用场景必须匹配。
 
 ## 映射表达式

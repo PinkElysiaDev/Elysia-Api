@@ -190,7 +190,7 @@ Authorization: Bearer <PANEL_TOKEN>
 
 客户端的新协议入口为 `/gateway/:protocolId/*path`，按活动定义分派 HTTP、WebSocket 或任务操作；使用网关统一推理授权。既有四个公共协议入口保留，使用同一内核。不能通过协议定义绕过授权或伪造能力，详见[指南](protocol-guide.md)。
 
-`/api/admin/agent/*` 与[远程 REST](remote-agent-api.md#rest)共用会话 handler，但使用面板令牌。创建／编辑会话、消息、审批、停止、截断和草稿恢复均见该文档。助手通过 `elysia_cli` 执行运维，另有 `ask_user`、`update_plan`；模型调用计入用量，`relayMode=agent-assist`。凭证在会话视图中脱敏，测试凭证的复用限协议测试相关命令。
+`/api/admin/agent/*` 与[远程 REST](remote-agent-api.md#rest)共用会话 handler，但使用面板令牌。创建／编辑会话、消息、审批、停止、截断和草稿恢复均见该文档。`/api/admin/agent/models` 的每一项带 `reasoning`：模型经绑定与协议模型策略解析后的思考能力（`kind`、`disable`、`levels`、`defaultEffort`、`defaultMode`）与面板可提供的 `efforts`（协议声明与模型支持的交集；预算型、未知与无思考的模型为空）。助手通过 `elysia_cli` 执行运维，另有 `ask_user`、`update_plan`；模型调用计入用量，`relayMode=agent-assist`。凭证在会话视图中脱敏，测试凭证的复用限协议测试相关命令。
 
 ## 系统日志与健康
 
