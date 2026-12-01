@@ -1,6 +1,8 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"embed"
@@ -8,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"path"
@@ -71,6 +74,25 @@ var sourceSnapshotFS embed.FS
 
 const sourceSnapshotRoot = "_snapshot"
 
+// snapshotCompressed 是发布构建写入的快照文件后缀：源文件逐个 gzip，读取时解压。
+const snapshotCompressed = ".gz"
+
+// readSnapshotFile 读取快照里的一个仓库相对路径；未压缩的占位文件照常可读。
+func readSnapshotFile(fsys fs.FS, name string) ([]byte, error) {
+	compressed, err := fs.ReadFile(fsys, path.Join(sourceSnapshotRoot, name+snapshotCompressed))
+	if errors.Is(err, fs.ErrNotExist) {
+		return fs.ReadFile(fsys, path.Join(sourceSnapshotRoot, name))
+	}
+	if err != nil {
+		return nil, err
+	}
+	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(reader)
+}
+
 // snapshotPlaceholderNotice 是快照未随构建打包时的提示(开发构建常态)。
 const snapshotPlaceholderNotice = "本二进制未打包源码快照——快照由 scripts/build-standalone.mjs 在构建时同步;用该脚本重新构建后可查看"
 
@@ -101,7 +123,7 @@ func listSnapshotFiles() ([]string, error) {
 		if entry.IsDir() {
 			return nil
 		}
-		files = append(files, strings.TrimPrefix(p, sourceSnapshotRoot+"/"))
+		files = append(files, strings.TrimSuffix(strings.TrimPrefix(p, sourceSnapshotRoot+"/"), snapshotCompressed))
 		return nil
 	})
 	sort.Strings(files)
@@ -174,7 +196,7 @@ func (t *codeReadTool) Execute(ctx context.Context, tctx CLIContext, args json.R
 	if !snapshotAvailable() {
 		return CLIResult{OK: false, Summary: snapshotPlaceholderNotice, Data: map[string]any{"error": "snapshot_unavailable"}}
 	}
-	content, err := sourceSnapshotFS.ReadFile(path.Join(sourceSnapshotRoot, cleaned))
+	content, err := readSnapshotFile(sourceSnapshotFS, cleaned)
 	if err != nil {
 		// 未命中时给最接近的提示,减少模型来回试错。
 		files, listErr := listSnapshotFiles()

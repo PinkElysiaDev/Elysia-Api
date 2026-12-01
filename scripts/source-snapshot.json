@@ -306,6 +306,7 @@
     "backend/server/routing_fixture_test.go",
     "backend/server/server.go",
     "backend/server/setup_gc_test.go",
+    "backend/server/snapshot_test.go",
     "backend/server/testdata/adapter-presets-before/anthropic-messages.json",
     "backend/server/testdata/adapter-presets-before/google-generate-content.json",
     "backend/server/testdata/adapter-presets-before/openai-chat-completions.json",

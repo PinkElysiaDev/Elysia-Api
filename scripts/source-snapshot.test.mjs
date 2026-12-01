@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
+import { gunzipSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
@@ -63,9 +64,9 @@ test('source archives without Git include only the explicit manifest', () => {
   manifest(['backend/main.go', 'backend/protocol/testdata/events.sse'])
   const output = join(root, 'snapshot')
   copySnapshotPlan(readSnapshotPlan(root), output)
-  assert.deepEqual(readdirSync(join(output, 'backend')), ['main.go', 'protocol'])
-  assert.equal(readFileSync(join(output, 'backend/main.go'), 'utf8'), 'package main\n')
-  assert.equal(readFileSync(join(output, 'backend/protocol/testdata/events.sse'), 'utf8'), stream)
+  assert.deepEqual(readdirSync(join(output, 'backend')), ['main.go.gz', 'protocol'])
+  assert.equal(gunzipSync(readFileSync(join(output, 'backend/main.go.gz'))).toString(), 'package main\n')
+  assert.equal(gunzipSync(readFileSync(join(output, 'backend/protocol/testdata/events.sse.gz'))).toString(), stream)
 })
 
 test('runtime config, traversal, duplicates and missing manifests fail closed', () => {

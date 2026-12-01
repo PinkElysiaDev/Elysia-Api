@@ -1,7 +1,8 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 
 const manifestPath = 'scripts/source-snapshot.json'
 const formatVersion = 1
@@ -62,12 +63,12 @@ export function readSnapshotPlan(root) {
   return plan
 }
 
-/** Copy only a prevalidated source plan into an empty build directory. */
+/** Copy only a prevalidated source plan into an empty build directory, one gzip file per source. */
 export function copySnapshotPlan(plan, destination) {
   for (const { path, source } of plan) {
-    const output = join(destination, path)
+    const output = join(destination, `${path}.gz`)
     mkdirSync(dirname(output), { recursive: true })
-    cpSync(source, output)
+    writeFileSync(output, gzipSync(readFileSync(source)))
   }
 }
 
