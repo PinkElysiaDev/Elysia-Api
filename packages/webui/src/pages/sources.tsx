@@ -487,7 +487,7 @@ export function SourcesPage() {
                                 <Button
                                   variant="ghost"
                                   size="iconSm"
-                                  title={busy ? '后台拉取进行中' : '拉取模型'}
+                                  title={busy ? '后台拉取进行中' : '拉取模型'} aria-label={busy ? '后台拉取进行中' : '拉取模型'}
                                   disabled={isBusy(`fetch:${source.id}`) || !source.enabled || busy}
                                   onClick={() => handleFetch(source)}
                                 >
@@ -497,7 +497,7 @@ export function SourcesPage() {
                               <Button
                                 variant="ghost"
                                 size="iconSm"
-                                title="编辑"
+                                title="编辑" aria-label="编辑"
                                 disabled={busy}
                                 onClick={() => openEdit(source)}
                               >
@@ -506,7 +506,7 @@ export function SourcesPage() {
                               <Button
                                 variant="danger"
                                 size="iconSm"
-                                title="删除"
+                                title="删除" aria-label="删除"
                                 disabled={busy}
                                 onClick={() => handleDelete(source)}
                               >

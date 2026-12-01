@@ -383,10 +383,12 @@ export function ProtocolV2Editor({
         ).map(([value, fullLabel, shortLabel]) => (
           <Button
             key={value}
+            id={`protocol-tab-${value}`}
             role="tab"
             size="sm"
             aria-label={fullLabel}
             aria-selected={tab === value}
+            aria-controls={tab === value ? `protocol-panel-${value}` : undefined}
             variant={tab === value ? 'default' : 'ghost'}
             className="shrink-0"
             onClick={() => setTab(value)}
@@ -396,205 +398,211 @@ export function ProtocolV2Editor({
         ))}
       </div>
 
-      <fieldset disabled={isBusy} className="min-w-0 space-y-5 pt-1">
-        {tab === 'basic' && (
-          <div className="space-y-5">
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {[
-                ['id', '协议 ID'],
-                ['name', '名称'],
-                ['version', '定义版本'],
-                ['family', '协议族'],
-                ['wireVersion', '线格式版本'],
-              ].map(([key, label]) => (
-                <label key={key} className="space-y-1.5 text-xs font-medium text-foreground">
-                  <span>{label}</span>
-                  <Input
-                    className={cn(key !== 'name' && 'font-mono text-xs')}
-                    value={scalar(`/spec/${key}`)}
-                    disabled={!document || (key === 'id' && !!draftHash)}
-                    onChange={(event) => change(`/spec/${key}`, JSON.stringify(event.target.value))}
-                  />
-                </label>
-              ))}
-            </div>
-
-            <fieldset className="space-y-2.5 border-t border-border/40 pt-4">
-              <legend className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                声明能力
-              </legend>
-              <div className="flex flex-wrap gap-2">
-                {schema.capabilities.map((capability) => {
-                  const checked = document?.read(`/mapping/capabilities/${capability}`) === 'true'
-                  return (
-                    <label
-                      key={capability}
-                      className={cn(
-                        'inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 font-mono text-xs transition-colors',
-                        checked
-                          ? 'border-primary/40 bg-wash font-medium text-foreground'
-                          : 'border-border/70 bg-card text-muted-foreground hover:border-border hover:text-foreground',
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        className="accent-primary"
-                        disabled={!capabilities}
-                        checked={checked}
-                        onChange={(event) =>
-                          change(`/mapping/capabilities/${capability}`, String(event.target.checked))
-                        }
-                      />
-                      {capability}
-                    </label>
-                  )
-                })}
-              </div>
-              <p className="pt-1 text-xs text-muted-foreground">
-                每个方向只连接本协议与大自在天核心。映射与样例必须证明所声明的能力，新增能力后重新验证才能启用。
-              </p>
-            </fieldset>
-          </div>
-        )}
-
-        {sectionNames.map(
-          ([key, label]) =>
-            tab === key && (
-              <div key={key} className="space-y-2">
-                <div className="flex flex-wrap items-end gap-3">
-                  <label className="space-y-1 text-xs font-medium text-foreground">
-                    <span className="block">导入 {key}.json</span>
-                    <Input type="file" accept=".json,application/json" aria-label={`导入 ${key}.json`}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0]
-                        event.target.value = ''
-                        if (file) void run(async () => {
-                          const text = await file.text()
-                          if (key !== 'mapping' || !document) {
-                            editSection(key, text)
-                            return
-                          }
-                          const mapping = new ProtocolDocument(text)
-                          const dslVersion: unknown = JSON.parse(mapping.read('/dslVersion') ?? 'null')
-                          if (dslVersion === LEGACY_PROTOCOL_DSL_VERSION) throw new Error(LEGACY_IMPORT_ERROR)
-                          const updated = new ProtocolDocument(document.set('/mapping', text))
-                          setSource(updated.set('/schemaVersion', String(PROTOCOL_PACKAGE_VERSION)))
-                          setPendingSections((current) => Object.fromEntries(Object.entries(current).filter(([section]) => section !== key)))
-                        })
-                      }} />
+      <div
+        role="tabpanel"
+        id={`protocol-panel-${tab}`}
+        aria-labelledby={`protocol-tab-${tab}`}
+      >
+        <fieldset disabled={isBusy} className="min-w-0 space-y-5 pt-1">
+          {tab === 'basic' && (
+            <div className="space-y-5">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  ['id', '协议 ID'],
+                  ['name', '名称'],
+                  ['version', '定义版本'],
+                  ['family', '协议族'],
+                  ['wireVersion', '线格式版本'],
+                ].map(([key, label]) => (
+                  <label key={key} className="space-y-1.5 text-xs font-medium text-foreground">
+                    <span>{label}</span>
+                    <Input
+                      className={cn(key !== 'name' && 'font-mono text-xs')}
+                      value={scalar(`/spec/${key}`)}
+                      disabled={!document || (key === 'id' && !!draftHash)}
+                      onChange={(event) => change(`/spec/${key}`, JSON.stringify(event.target.value))}
+                    />
                   </label>
-                  <Button onClick={() => downloadJSONSource(`${key}.json`, sectionSource(key))}>
-                    导出 {key}.json
-                  </Button>
-                  <p className="text-xs text-muted-foreground">两份源一并保存、验证和启用。</p>
-                </div>
-                {key === 'mapping' && (
-                  <p className="text-xs text-muted-foreground">
-                    visit、walk、recur 必须声明 region；capture_native、capture_source 只能捕获 wire 区域。node／metadata 拒绝通过 regions 明确选择 Core2 区域。
-                    visit 必须声明 domain: "item"，绑定的选中值不带数组下标。
-                    reject 的 scope: "node" 需要 region: "core"，并位于外层已证明的 Core2 节点 visit 或 walk 内。
-                    encode 效果的 kind: "reject" 必须声明 scope（node 或 metadata），scope 必须列出 regions。
-                    from_entries 用 policy 声明重复键策略：first | last | reject | identical。
-                    flatmap 把每个元素映射为数组并展平一层，用于嵌套遍历结果。
-                    conversionDefaults 使用 use: request_projection 或 model_policy 绑定已声明程序；ID、顺序和启用状态由本规则指定。
-                    metadata 处置由配置声明字段与形状；enum 的 otherwise 只处理未映射的字符串。
-                    each.select: error 可读取当前错误并更新 message、code、param、details、providerType；分类和终态不可写。
-                    aggregate.layout 通过 remainder、fields、labels 声明请求对象拆分；核心路径、成员类型和无覆盖重建在编译时检查。
-                    steps.layout 使用 stable_partition、combine_children 或 group_runs 处理请求或完整响应的 /content；group_runs 通过 role 声明相邻根的消息角色，保留叶子及顺序，并明确诊断容器边界变化。
-                    unfold_children 通过 childWhen 展开选中子节点，保留其余内容的消息角色和顺序。
-                    detach_children 保留已经观察到的消息容器，将选中子节点按顺序移到容器之后；空容器仍保留。
-                    wrap_nodes 按 role 和 wrapper.id／status 为选中节点分别建立消息容器，原节点完整保留为唯一子节点。
-                    merge_text 处理 /content/*/children；text.measure 声明长度口径（如 utf16_length），offsetBinding、lengthBinding 为 metadata 表达式提供原文偏移，across 显式允许跨越未选中节点。
-                    track_position 按固定 name 和 item key 记录增量长度；project_range 将声明的 start/end 换算到输出区间，拒绝跨其他 item 的范围。长度单位与引用字段由 Mapping 指定。
-                    conversionDefaults.streamDisposition 声明流内损失的 degrade／reject、path 和 reason；目标事件程序使用 require_disposition 的固定 name 引用规则，source 提供实际位置。严格模式、规则禁用或不匹配时拒绝，原生 observer 同样执行授权。
-                    responseRule 可绑定本 Mapping 的响应布局规则；离线验证只在本次流处置成功后应用该规则，并校验规则指纹与路由。
-                    conversionDefaults.sourcePrelude 属于 source_event：first／next 用 schema 和可选 when 限定相邻开场帧，when 与有序 set 可读取 input（下一帧）和 root（首帧）。最多暂存一帧，只替换已存在且互不重叠的路径；strict 拒绝实际改写，源 Spec 身份和生命周期校验仍独立执行。
-                    nativeWhen 可读取 runtime 的 /encoding/hasRendered，判断此前是否执行过语义编码，据此选择包含历史内容的帧是否重建；它不代表成功交付，不授予引用、资源或续传证明。
-                    encode_event.semanticRanges 使用相同的文本／引用记录检查核心事件改写：仅可读取事件身份、delta、item 的 kind／payload 和 metadata。原值由宿主保留，配置不能提供改写证明；最终 wire 与实际交付检查仍分别执行。
-                    models 操作通过 Spec 的 models.clientDocument 声明客户端目录合同，Mapping 的 encodeModels 将核心 models 数组编码成目标格式；decodeModels 继续负责上游发现。modelSamples.direction 使用 encode_response 验证客户端输出，省略时验证 decode_response。两方向的样例覆盖分别检查。
-                    encode_response／encode_event.deliveryRanges 声明引用关联：name 为通道，measure 度量字符串，texts 返回 key／text／mode／path，ranges 返回 key／id／start／end／path。选择程序只读 wire；最终改写仅保留 Unicode 字符边界上相同的前后区间，引用索引必须匹配已证明位置。事件方向保留摘要和区间，支持晚到引用；只有成功 Flush 后提交，snapshot 不能改写已交付前缀。
-                  </p>
-                )}
-                <label className="block space-y-1.5 text-xs font-medium text-foreground">
-                  <span>{label} JSON</span>
-                  <Textarea
-                    ref={(element) => { sectionRefs.current[key] = element }}
-                    aria-label={`${label} JSON`}
-                    rows={16}
-                    className="font-mono text-xs leading-relaxed"
-                    value={sectionSource(key)}
-                    onChange={(event) => editSection(key, event.target.value)}
-                  />
-                </label>
-                {pendingSections[key] && (
-                  <p className="text-xs text-destructive">{pendingSections[key].error}</p>
-                )}
+                ))}
               </div>
-            ),
-        )}
 
-        {tab === 'mapping' && (
-          <details className="border-t border-border/40 pt-3.5 text-xs">
-            <summary className="cursor-pointer font-medium text-foreground">DSL 映射操作</summary>
-            <ul className="mt-3 space-y-1 text-muted-foreground">
-              {schema.mappingOperations.map((operation) => (
-                <li key={operation.name}>
-                  <code className="font-mono text-foreground">{operation.name}</code>
-                  {operation.required?.length ? `（必填 ${operation.required.join('、')}）` : ''}：{operation.description}
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+              <fieldset className="space-y-2.5 border-t border-border/40 pt-4">
+                <legend className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  声明能力
+                </legend>
+                <div className="flex flex-wrap gap-2">
+                  {schema.capabilities.map((capability) => {
+                    const checked = document?.read(`/mapping/capabilities/${capability}`) === 'true'
+                    return (
+                      <label
+                        key={capability}
+                        className={cn(
+                          'inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 font-mono text-xs transition-colors',
+                          checked
+                            ? 'border-primary/40 bg-wash font-medium text-foreground'
+                            : 'border-border/70 bg-card text-muted-foreground hover:border-border hover:text-foreground',
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          disabled={!capabilities}
+                          checked={checked}
+                          onChange={(event) =>
+                            change(`/mapping/capabilities/${capability}`, String(event.target.checked))
+                          }
+                        />
+                        {capability}
+                      </label>
+                    )
+                  })}
+                </div>
+                <p className="pt-1 text-xs text-muted-foreground">
+                  每个方向只连接本协议与大自在天核心。映射与样例必须证明所声明的能力，新增能力后重新验证才能启用。
+                </p>
+              </fieldset>
+            </div>
+          )}
 
-        {tab === 'json' && (
-          <div className="space-y-2">
-            <label className="block text-xs font-medium text-foreground">
-              导入完整协议 JSON
-              <Input type="file" accept=".json,application/json" aria-label="导入完整协议 JSON"
-                onChange={(event) => {
-                  const file = event.target.files?.[0]
-                  event.target.value = ''
-                  if (file) void run(async () => {
-                    const imported = await file.text()
-                    if (isLegacyProtocolPackage(parseProtocolPackage(imported))) throw new Error(LEGACY_IMPORT_ERROR)
-                    setSource(imported)
-                    setPendingSections({})
-                  })
-                }} />
-            </label>
-            <label className="block space-y-1.5 text-xs font-medium text-foreground">
-              <span>完整协议 JSON</span>
-              <Textarea
-                ref={jsonRef}
-                aria-label="完整协议 JSON"
-                rows={22}
-                className="font-mono text-xs leading-relaxed"
-                value={source}
-                onChange={(event) => {
-                  setFocusPath('')
-                  setSource(event.target.value)
-                }}
-              />
-            </label>
-            {focusPath && (
-              <p className="font-mono text-xs text-muted-foreground">定位：{focusPath}</p>
-            )}
-          </div>
-        )}
+          {sectionNames.map(
+            ([key, label]) =>
+              tab === key && (
+                <div key={key} className="space-y-2">
+                  <div className="flex flex-wrap items-end gap-3">
+                    <label className="space-y-1 text-xs font-medium text-foreground">
+                      <span className="block">导入 {key}.json</span>
+                      <Input type="file" accept=".json,application/json" aria-label={`导入 ${key}.json`}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0]
+                          event.target.value = ''
+                          if (file) void run(async () => {
+                            const text = await file.text()
+                            if (key !== 'mapping' || !document) {
+                              editSection(key, text)
+                              return
+                            }
+                            const mapping = new ProtocolDocument(text)
+                            const dslVersion: unknown = JSON.parse(mapping.read('/dslVersion') ?? 'null')
+                            if (dslVersion === LEGACY_PROTOCOL_DSL_VERSION) throw new Error(LEGACY_IMPORT_ERROR)
+                            const updated = new ProtocolDocument(document.set('/mapping', text))
+                            setSource(updated.set('/schemaVersion', String(PROTOCOL_PACKAGE_VERSION)))
+                            setPendingSections((current) => Object.fromEntries(Object.entries(current).filter(([section]) => section !== key)))
+                          })
+                        }} />
+                    </label>
+                    <Button onClick={() => downloadJSONSource(`${key}.json`, sectionSource(key))}>
+                      导出 {key}.json
+                    </Button>
+                    <p className="text-xs text-muted-foreground">两份源一并保存、验证和启用。</p>
+                  </div>
+                  {key === 'mapping' && (
+                    <p className="text-xs text-muted-foreground">
+                      visit、walk、recur 必须声明 region；capture_native、capture_source 只能捕获 wire 区域。node／metadata 拒绝通过 regions 明确选择 Core2 区域。
+                      visit 必须声明 domain: "item"，绑定的选中值不带数组下标。
+                      reject 的 scope: "node" 需要 region: "core"，并位于外层已证明的 Core2 节点 visit 或 walk 内。
+                      encode 效果的 kind: "reject" 必须声明 scope（node 或 metadata），scope 必须列出 regions。
+                      from_entries 用 policy 声明重复键策略：first | last | reject | identical。
+                      flatmap 把每个元素映射为数组并展平一层，用于嵌套遍历结果。
+                      conversionDefaults 使用 use: request_projection 或 model_policy 绑定已声明程序；ID、顺序和启用状态由本规则指定。
+                      metadata 处置由配置声明字段与形状；enum 的 otherwise 只处理未映射的字符串。
+                      each.select: error 可读取当前错误并更新 message、code、param、details、providerType；分类和终态不可写。
+                      aggregate.layout 通过 remainder、fields、labels 声明请求对象拆分；核心路径、成员类型和无覆盖重建在编译时检查。
+                      steps.layout 使用 stable_partition、combine_children 或 group_runs 处理请求或完整响应的 /content；group_runs 通过 role 声明相邻根的消息角色，保留叶子及顺序，并明确诊断容器边界变化。
+                      unfold_children 通过 childWhen 展开选中子节点，保留其余内容的消息角色和顺序。
+                      detach_children 保留已经观察到的消息容器，将选中子节点按顺序移到容器之后；空容器仍保留。
+                      wrap_nodes 按 role 和 wrapper.id／status 为选中节点分别建立消息容器，原节点完整保留为唯一子节点。
+                      merge_text 处理 /content/*/children；text.measure 声明长度口径（如 utf16_length），offsetBinding、lengthBinding 为 metadata 表达式提供原文偏移，across 显式允许跨越未选中节点。
+                      track_position 按固定 name 和 item key 记录增量长度；project_range 将声明的 start/end 换算到输出区间，拒绝跨其他 item 的范围。长度单位与引用字段由 Mapping 指定。
+                      conversionDefaults.streamDisposition 声明流内损失的 degrade／reject、path 和 reason；目标事件程序使用 require_disposition 的固定 name 引用规则，source 提供实际位置。严格模式、规则禁用或不匹配时拒绝，原生 observer 同样执行授权。
+                      responseRule 可绑定本 Mapping 的响应布局规则；离线验证只在本次流处置成功后应用该规则，并校验规则指纹与路由。
+                      conversionDefaults.sourcePrelude 属于 source_event：first／next 用 schema 和可选 when 限定相邻开场帧，when 与有序 set 可读取 input（下一帧）和 root（首帧）。最多暂存一帧，只替换已存在且互不重叠的路径；strict 拒绝实际改写，源 Spec 身份和生命周期校验仍独立执行。
+                      nativeWhen 可读取 runtime 的 /encoding/hasRendered，判断此前是否执行过语义编码，据此选择包含历史内容的帧是否重建；它不代表成功交付，不授予引用、资源或续传证明。
+                      encode_event.semanticRanges 使用相同的文本／引用记录检查核心事件改写：仅可读取事件身份、delta、item 的 kind／payload 和 metadata。原值由宿主保留，配置不能提供改写证明；最终 wire 与实际交付检查仍分别执行。
+                      models 操作通过 Spec 的 models.clientDocument 声明客户端目录合同，Mapping 的 encodeModels 将核心 models 数组编码成目标格式；decodeModels 继续负责上游发现。modelSamples.direction 使用 encode_response 验证客户端输出，省略时验证 decode_response。两方向的样例覆盖分别检查。
+                      encode_response／encode_event.deliveryRanges 声明引用关联：name 为通道，measure 度量字符串，texts 返回 key／text／mode／path，ranges 返回 key／id／start／end／path。选择程序只读 wire；最终改写仅保留 Unicode 字符边界上相同的前后区间，引用索引必须匹配已证明位置。事件方向保留摘要和区间，支持晚到引用；只有成功 Flush 后提交，snapshot 不能改写已交付前缀。
+                    </p>
+                  )}
+                  <label className="block space-y-1.5 text-xs font-medium text-foreground">
+                    <span>{label} JSON</span>
+                    <Textarea
+                      ref={(element) => { sectionRefs.current[key] = element }}
+                      aria-label={`${label} JSON`}
+                      rows={16}
+                      className="font-mono text-xs leading-relaxed"
+                      value={sectionSource(key)}
+                      onChange={(event) => editSection(key, event.target.value)}
+                    />
+                  </label>
+                  {pendingSections[key] && (
+                    <p className="text-xs text-destructive">{pendingSections[key].error}</p>
+                  )}
+                </div>
+              ),
+          )}
 
-        <ProtocolPreview source={source} schema={schema} isActive={tab === 'preview'}
-          hasPendingSections={hasPendingSections || isLegacy} run={run} onIssues={setIssues} />
+          {tab === 'mapping' && (
+            <details className="border-t border-border/40 pt-3.5 text-xs">
+              <summary className="cursor-pointer font-medium text-foreground">DSL 映射操作</summary>
+              <ul className="mt-3 space-y-1 text-muted-foreground">
+                {schema.mappingOperations.map((operation) => (
+                  <li key={operation.name}>
+                    <code className="font-mono text-foreground">{operation.name}</code>
+                    {operation.required?.length ? `（必填 ${operation.required.join('、')}）` : ''}：{operation.description}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
 
-        {tab === 'verification' && (
-          <ProtocolVerification source={source} id={id} schema={schema} document={document}
-            report={report} verifiedSource={verifiedSource} revisionCompilerVersion={sourceRevision?.compilerVersion} />
-        )}
+          {tab === 'json' && (
+            <div className="space-y-2">
+              <label className="block text-xs font-medium text-foreground">
+                导入完整协议 JSON
+                <Input type="file" accept=".json,application/json" aria-label="导入完整协议 JSON"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0]
+                    event.target.value = ''
+                    if (file) void run(async () => {
+                      const imported = await file.text()
+                      if (isLegacyProtocolPackage(parseProtocolPackage(imported))) throw new Error(LEGACY_IMPORT_ERROR)
+                      setSource(imported)
+                      setPendingSections({})
+                    })
+                  }} />
+              </label>
+              <label className="block space-y-1.5 text-xs font-medium text-foreground">
+                <span>完整协议 JSON</span>
+                <Textarea
+                  ref={jsonRef}
+                  aria-label="完整协议 JSON"
+                  rows={22}
+                  className="font-mono text-xs leading-relaxed"
+                  value={source}
+                  onChange={(event) => {
+                    setFocusPath('')
+                    setSource(event.target.value)
+                  }}
+                />
+              </label>
+              {focusPath && (
+                <p className="font-mono text-xs text-muted-foreground">定位：{focusPath}</p>
+              )}
+            </div>
+          )}
 
-        <ProtocolRevisions id={id} revisions={revisions} activeHash={activeHash} compilerVersion={schema.compilerVersion}
-          isActive={tab === 'revisions'} isDirty={isDirty} run={run} onIssues={setIssues}
-          onLoad={(revision) => { setSource(revision); setTab('json') }} onSaved={onSaved} />
-      </fieldset>
+          <ProtocolPreview source={source} schema={schema} isActive={tab === 'preview'}
+            hasPendingSections={hasPendingSections || isLegacy} run={run} onIssues={setIssues} />
+
+          {tab === 'verification' && (
+            <ProtocolVerification source={source} id={id} schema={schema} document={document}
+              report={report} verifiedSource={verifiedSource} revisionCompilerVersion={sourceRevision?.compilerVersion} />
+          )}
+
+          <ProtocolRevisions id={id} revisions={revisions} activeHash={activeHash} compilerVersion={schema.compilerVersion}
+            isActive={tab === 'revisions'} isDirty={isDirty} run={run} onIssues={setIssues}
+            onLoad={(revision) => { setSource(revision); setTab('json') }} onSaved={onSaved} />
+        </fieldset>
+      </div>
 
       {!!issues.length && (
         <div

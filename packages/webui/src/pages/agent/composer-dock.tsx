@@ -209,7 +209,7 @@ export function ComposerDock({
               variant="ghost"
               size="icon"
               className="h-8 w-8 shrink-0 rounded-full border-0 text-muted-foreground transition-colors hover:bg-destructive hover:text-white focus-visible:bg-wash"
-              title="停止本轮"
+              title="停止本轮" aria-label="停止本轮"
               onClick={onStop}
             >
               <Square className="h-3.5 w-3.5" />
@@ -220,6 +220,10 @@ export function ComposerDock({
               size="icon"
               className="h-8 w-8 shrink-0 rounded-full border-0 bg-primary text-primary-foreground [box-shadow:none] hover:bg-primary/90 hover:text-primary-foreground focus-visible:brightness-110"
               title={
+                needsModel
+                  ? "请先选择模型"
+                  : `发送（${sendKeyHint(sendMode)}；Shift+Enter 换行）`
+              } aria-label={
                 needsModel
                   ? "请先选择模型"
                   : `发送（${sendKeyHint(sendMode)}；Shift+Enter 换行）`

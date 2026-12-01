@@ -3,7 +3,7 @@ import { useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
 import { toolArgsPreview } from "@/lib/agent/mask";
-import { cn } from "@/lib/utils";
+import { cn, formatDuration } from "@/lib/utils";
 
 export type ToolRowStatus = "running" | "done" | "failed" | "denied";
 
@@ -98,10 +98,6 @@ export function ToolCallRow({ call }: { call: ToolCallEntry }) {
       ) : null}
     </div>
   );
-}
-
-function formatDuration(ms: number): string {
-  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
 }
 
 function formatParameters(name: string, input: unknown): string {

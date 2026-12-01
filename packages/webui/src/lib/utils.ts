@@ -81,8 +81,6 @@ export function formatHitRate(rate: number): string {
 }
 
 /** usage_report_mask 位定义（与后端 storage.UsageReport* 对齐）：标记该行计数是否来自上游上报。 */
-export const USAGE_REPORT_INPUT = 1 << 0
-export const USAGE_REPORT_CACHE_HIT = 1 << 1
 export const USAGE_REPORT_CREATION = 1 << 2
 
 /** cache_creation_tokens 是否由上游上报：掩码缺省（历史行/详情载荷）或对应位未置位均视为未上报。 */

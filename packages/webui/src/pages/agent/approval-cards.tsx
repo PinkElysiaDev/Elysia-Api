@@ -253,7 +253,7 @@ export function PlanConfirmCard({
           variant="ghost"
           size="icon"
           className="h-7 w-7 shrink-0 rounded-full text-muted-foreground hover:bg-primary hover:text-primary-foreground"
-          title={`发送修改意见（${sendKeyHint(sendMode)}）`}
+          title={`发送修改意见（${sendKeyHint(sendMode)}）`} aria-label={`发送修改意见（${sendKeyHint(sendMode)}）`}
           disabled={busy || !note.trim()}
         >
           <ArrowUp className="h-3.5 w-3.5" />

@@ -412,7 +412,7 @@ export function SourceFormDialog({
                         type="button"
                         variant="ghost"
                         size="iconSm"
-                        title="上移"
+                        title="上移" aria-label="上移"
                         disabled={index === 0}
                         onClick={() => moveApiKey(index, -1)}
                       >
@@ -422,13 +422,13 @@ export function SourceFormDialog({
                         type="button"
                         variant="ghost"
                         size="iconSm"
-                        title="下移"
+                        title="下移" aria-label="下移"
                         disabled={index === form.apiKeys.length - 1}
                         onClick={() => moveApiKey(index, 1)}
                       >
                         <ArrowDown className="h-3.5 w-3.5" />
                       </Button>
-                      <Button type="button" variant="ghost" size="iconSm" title="删除" onClick={() => removeApiKey(index)}>
+                      <Button type="button" variant="ghost" size="iconSm" title="删除" aria-label="删除" onClick={() => removeApiKey(index)}>
                         <Trash2 className="h-3.5 w-3.5 text-destructive" />
                       </Button>
                     </div>
@@ -510,7 +510,7 @@ export function SourceFormDialog({
                         type="button"
                         variant="ghost"
                         size="iconSm"
-                        title="删除模型"
+                        title="删除模型" aria-label="删除模型"
                         onClick={() => removeManualModel(index)}
                       >
                         <Trash2 className="h-4 w-4 text-destructive" />

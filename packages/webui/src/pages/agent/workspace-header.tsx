@@ -43,7 +43,7 @@ export function WorkspaceHeader({
         variant="ghost"
         size="icon"
         className="h-8 w-11"
-        title="返回会话总览"
+        title="返回会话总览" aria-label="返回会话总览"
         onClick={onBack}
       >
         <ArrowLeft className="h-4 w-4" />
@@ -66,7 +66,7 @@ export function WorkspaceHeader({
           variant="ghost"
           size="icon"
           className="h-8 w-8"
-          title="清空本会话消息（保留草稿与设置）"
+          title="清空本会话消息（保留草稿与设置）" aria-label="清空本会话消息（保留草稿与设置）"
           disabled={running || !hasMessages}
           onClick={onClearHistory}
         >

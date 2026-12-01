@@ -5,7 +5,6 @@ import { cn } from '@/lib/utils'
 
 /* 与输入框同体系（34px、卡片底、玫红 focus）。 */
 export const Select = SelectPrimitive.Root
-export const SelectGroup = SelectPrimitive.Group
 export const SelectValue = SelectPrimitive.Value
 
 export const SelectTrigger = forwardRef<

@@ -154,12 +154,12 @@ export function TokensPage() {
                         <Button
                           variant="ghost"
                           size="iconSm"
-                          title="编辑"
+                          title="编辑" aria-label="编辑"
                           onClick={() => openEdit(token)}
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="danger" size="iconSm" title="删除" onClick={() => handleDelete(token)}>
+                        <Button variant="danger" size="iconSm" title="删除" aria-label="删除" onClick={() => handleDelete(token)}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>

@@ -5,8 +5,6 @@ import { cn } from '@/lib/utils'
 
 /** 右侧详情抽屉。 */
 export const Sheet = DialogPrimitive.Root
-export const SheetTrigger = DialogPrimitive.Trigger
-export const SheetClose = DialogPrimitive.Close
 export const SheetPortal = DialogPrimitive.Portal
 
 export const SheetOverlay = forwardRef<
