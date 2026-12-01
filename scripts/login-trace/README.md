@@ -64,7 +64,7 @@ python scripts/login-trace/extract.py --limit 1
 
 同时保存压缩文件和解压内容的 SHA-256。网页使用普通 `application/json` 分块，内容为 `{ "encoding": "gzip-base64", "data": "..." }`；在网页内部还原压缩数据、校验并解压。URL、响应类型与文件内容均为 JSON，避免 IDM 等下载扩展将 `.bin.gz` 识别为待下载的压缩包。服务器对 JSON 施加的 HTTP gzip 压缩由浏览器正常解码，与内容内的压缩数据互不影响。
 
-运行 `npm run dev --workspace @root/webui` 或构建时，`prepare-delivery.mjs` 会将原始轨迹无损分成 16 个一秒片段，写入忽略提交的 `public/assets/login-trace/`，清单为 `index-json-v1.json`。首块 JSON 约 594 KiB，无需先收齐 6.54 MiB 原始包；相较直接 gzip 增加约三分之一传输字节，换取下载扩展兼容性。960 帧的数据逐字节保持不变，每块分别校验压缩与解压哈希。发布时需一并部署生成的分块目录；新版清单使用新 URL，避免命中旧二进制清单缓存。
+运行 `npm run dev --workspace @root/webui` 或构建时，`prepare-delivery.mjs` 会将原始轨迹无损分成 16 个一秒片段，写入忽略提交的 `public/assets/login-trace/`，清单为 `index-json-v1.json`。首块 JSON 约 594 KiB，无需先收齐 6.54 MiB 原始包；相较直接 gzip 增加约三分之一传输字节，换取下载扩展兼容性。960 帧的数据逐字节保持不变，每块分别校验压缩与解压哈希。发布时需一并部署生成的分块目录；新版清单使用新 URL，避免命中旧二进制清单缓存。生产构建结束时 `prune-delivery.mjs` 会从 `dist/assets/` 删除原始轨迹与清单：页面只请求分块，这两份源文件不必随二进制或镜像分发（合计约 7 MB）。
 
 未登录且允许动态效果时，应用入口就并行预载清单、首块、目标图片和渲染模块。壁纸播放期间提前加载随后两秒的数据，已解码片段在当前页面会话内复用，暂停或离开登录页后停止后续预取。点击登录后不设素材等待阶段：就绪时立即播放完整过场，否则立即播放约 1.4 秒的文字淡出过场；用户暂停、减少动态效果、省流或切到后台时直接完成登录。
 
