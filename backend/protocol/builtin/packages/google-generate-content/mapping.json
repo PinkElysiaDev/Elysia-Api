@@ -8538,9 +8538,44 @@
               "op": "object",
               "fields": {
                 "thinkingLevel": {
-                  "op": "read",
-                  "from": "input",
-                  "path": "/reasoning/effort"
+                  "op": "if",
+                  "when": {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "if",
+                        "when": {
+                          "op": "present",
+                          "source": {
+                            "op": "read",
+                            "from": "input",
+                            "path": "/reasoning/effort"
+                          }
+                        },
+                        "then": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/reasoning/effort"
+                        },
+                        "otherwise": {
+                          "op": "literal",
+                          "value": ""
+                        }
+                      },
+                      {
+                        "op": "literal",
+                        "value": "none"
+                      }
+                    ]
+                  },
+                  "then": {
+                    "op": "omit"
+                  },
+                  "otherwise": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/reasoning/effort"
+                  }
                 },
                 "thinkingBudget": {
                   "op": "read",
@@ -40135,6 +40170,38 @@
                   }
                 }
               }
+            },
+            {
+              "op": "not",
+              "source": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "if",
+                    "when": {
+                      "op": "present",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/reasoning/effort"
+                      }
+                    },
+                    "then": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/reasoning/effort"
+                    },
+                    "otherwise": {
+                      "op": "literal",
+                      "value": ""
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": "none"
+                  }
+                ]
+              }
             }
           ]
         },
@@ -40511,6 +40578,38 @@
                 "op": "read",
                 "from": "input",
                 "path": "/reasoning/effort"
+              }
+            },
+            {
+              "op": "not",
+              "source": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "if",
+                    "when": {
+                      "op": "present",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/reasoning/effort"
+                      }
+                    },
+                    "then": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/reasoning/effort"
+                    },
+                    "otherwise": {
+                      "op": "literal",
+                      "value": ""
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": "none"
+                  }
+                ]
               }
             },
             {

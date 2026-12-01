@@ -33,7 +33,7 @@ func agentSSE(event string, payload map[string]any) string {
 }
 
 // 四个预置协议分别做后端：一轮流式工具调用 → elysia_cli → 终稿；两次模型调用各记一条用量。
-// 思考显式开启并指定档位：默认会话关闭思考时，Gemini 映射会以 invalid thinking level 拒绝请求。
+// Gemini 另跑一行显式关闭思考：绑定为「档位型 + 允许关闭」时，映射的 "none" 标记必须能走到上游。
 func TestAgentTurnAcrossPresetBackends(t *testing.T) {
 	t.Parallel()
 	const command = `{"command":"elysia model ls"}`
@@ -45,15 +45,22 @@ func TestAgentTurnAcrossPresetBackends(t *testing.T) {
 	completed := func(status string, output []any) map[string]any {
 		return map[string]any{"id": "resp_1", "object": "response", "created_at": 1, "status": status, "model": "fake-model", "output": output, "usage": map[string]any{"input_tokens": 5, "output_tokens": 9, "total_tokens": 14}}
 	}
+	// thinking 是会话设置里的思考字段：显式开启并指定档位，或显式关闭。
+	// wantBody / rejectBody 是首次模型调用的请求体必须包含 / 不得包含的片段。
+	geminiCalls := [][]string{
+		{agentSSE("", map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"functionCall": map[string]any{"name": "elysia_cli", "args": map[string]any{"command": "elysia model ls"}}}}}, "index": 0, "finishReason": "STOP"}}})},
+		{agentSSE("", map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": "one model"}}}, "index": 0, "finishReason": "STOP"}}, "usageMetadata": map[string]any{"promptTokenCount": 5, "candidatesTokenCount": 9, "totalTokenCount": 14}})},
+	}
 	tests := []struct {
-		protocol string
-		calls    [][]string
+		name, protocol, thinking string
+		wantBody, rejectBody     string
+		calls                    [][]string
 	}{
-		{protocol.PresetChatCompletionsID, [][]string{
+		{"chat-on", protocol.PresetChatCompletionsID, `"thinkingEnabled":true,"thinkingEffort":"medium"`, "", "", [][]string{
 			{openAIChunk("c1", toolCallDelta(0, "call_1", "elysia_cli", command), "", nil), openAIChunk("c1", map[string]any{}, "tool_calls", nil), openAIDone()},
 			{openAIChunk("c2", map[string]any{"role": "assistant", "content": "one model"}, "", nil), openAIChunk("c2", map[string]any{}, "stop", map[string]any{"prompt_tokens": 5, "completion_tokens": 9, "total_tokens": 14}), openAIDone()},
 		}},
-		{protocol.PresetAnthropicID, [][]string{
+		{"anthropic-on", protocol.PresetAnthropicID, `"thinkingEnabled":true,"thinkingEffort":"medium"`, "", "", [][]string{
 			{agentSSE("message_start", map[string]any{"type": "message_start", "message": anthropicMessage([]any{}, nil)}),
 				agentSSE("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "tool_use", "id": "toolu_1", "name": "elysia_cli", "input": map[string]any{}}}),
 				agentSSE("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": command}}),
@@ -67,11 +74,9 @@ func TestAgentTurnAcrossPresetBackends(t *testing.T) {
 				agentSSE("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]any{"output_tokens": 9}}),
 				agentSSE("message_stop", map[string]any{"type": "message_stop"})},
 		}},
-		{protocol.PresetGeminiID, [][]string{
-			{agentSSE("", map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"functionCall": map[string]any{"name": "elysia_cli", "args": map[string]any{"command": "elysia model ls"}}}}}, "index": 0, "finishReason": "STOP"}}})},
-			{agentSSE("", map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": "one model"}}}, "index": 0, "finishReason": "STOP"}}, "usageMetadata": map[string]any{"promptTokenCount": 5, "candidatesTokenCount": 9, "totalTokenCount": 14}})},
-		}},
-		{protocol.PresetResponsesID, [][]string{
+		{"gemini-on", protocol.PresetGeminiID, `"thinkingEnabled":true,"thinkingEffort":"medium"`, `"thinkingLevel":"medium"`, "", geminiCalls},
+		{"gemini-off", protocol.PresetGeminiID, `"thinkingEnabled":false`, "", `"thinkingConfig"`, geminiCalls},
+		{"responses-on", protocol.PresetResponsesID, `"thinkingEnabled":true,"thinkingEffort":"medium"`, "", "", [][]string{
 			{agentSSE("", map[string]any{"type": "response.created", "sequence_number": 0, "response": completed("in_progress", []any{})}),
 				agentSSE("", map[string]any{"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "elysia_cli", "arguments": "", "status": "in_progress"}}),
 				agentSSE("", map[string]any{"type": "response.function_call_arguments.delta", "sequence_number": 2, "item_id": "fc_1", "output_index": 0, "delta": command}),
@@ -89,7 +94,7 @@ func TestAgentTurnAcrossPresetBackends(t *testing.T) {
 		}},
 	}
 	for _, test := range tests {
-		t.Run(test.protocol, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
 			s := newAgentIntegrationServer(t)
 			fake := newFakeAgentModelServer(t, test.calls)
 			seedAgentModelPlatform(t, s, fake.URL, test.protocol)
@@ -97,7 +102,7 @@ func TestAgentTurnAcrossPresetBackends(t *testing.T) {
 			s.adminCreateAgentSession(contextForTest(c), c)
 			flushTestResponse(c)
 			sessionID := decodeAdminData(t, rec)["id"].(string)
-			c, _ = agentContextWithID(http.MethodPatch, "/api/admin/agent/sessions/"+sessionID, sessionID, `{"settings":{"modelSourceId":"s1","modelName":"fake-model","thinkingEnabled":true,"thinkingEffort":"medium"}}`)
+			c, _ = agentContextWithID(http.MethodPatch, "/api/admin/agent/sessions/"+sessionID, sessionID, `{"settings":{"modelSourceId":"s1","modelName":"fake-model",`+test.thinking+`}}`)
 			s.adminUpdateAgentSession(contextForTest(c), c)
 			flushTestResponse(c)
 			c, rec = agentContextWithID(http.MethodPost, "/api/admin/agent/sessions/"+sessionID+"/messages", sessionID, `{"content":"有哪些模型"}`)
@@ -118,6 +123,9 @@ func TestAgentTurnAcrossPresetBackends(t *testing.T) {
 			}
 			if !strings.Contains(rec.Body.String(), "one model") || fake.calls.Load() != 2 {
 				t.Fatalf("final answer missing after %d model calls: %s", fake.calls.Load(), truncateForDisplay(rec.Body.String(), 600))
+			}
+			if len(fake.bodies) != 2 || !strings.Contains(fake.bodies[0], test.wantBody) || (test.rejectBody != "" && strings.Contains(fake.bodies[0], test.rejectBody)) {
+				t.Fatalf("first model request %q must contain %q and not %q", truncateForDisplay(strings.Join(fake.bodies, "\n"), 600), test.wantBody, test.rejectBody)
 			}
 			_, records, err := s.store.QueryUsageLogs(t.Context(), storage.UsageQuery{Limit: 10})
 			if err != nil || len(records) != 2 {
