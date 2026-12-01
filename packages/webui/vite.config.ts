@@ -53,10 +53,11 @@ export default defineConfig(({ command }) => {
       rollupOptions: {
         output: {
           // 图表库与 React 运行时独立成 chunk：前者只随图表页按需加载，
-          // 后者长期缓存不随业务代码发版失效。
+          // 后者长期缓存不随业务代码发版失效。clsx 被 cn() 与 recharts 共用，
+          // 必须显式归入 vendor，否则会被并进 charts 而让入口提前加载整个图表包。
           manualChunks: {
             charts: ['recharts'],
-            vendor: ['react', 'react-dom', 'react-router-dom', 'swr'],
+            vendor: ['react', 'react-dom', 'react-router-dom', 'swr', 'clsx'],
           },
         },
       },
