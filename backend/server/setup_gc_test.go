@@ -10,8 +10,9 @@ import (
 	"testing"
 )
 
-// tightenSetupGC changes GC settings for the whole process. Only startup may
-// call it: an admin handler would throttle every in-flight gateway request.
+// tightenSetupGC changes GC settings for the whole process. Only protocol runtime
+// initialization may call it: the process start and the manual repair reload,
+// never a serving handler that would throttle in-flight gateway requests.
 func TestSetupGCTighteningStaysOutsideServingHandlers(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -44,7 +45,7 @@ func TestSetupGCTighteningStaysOutsideServingHandlers(t *testing.T) {
 		}
 	}
 	slices.Sort(callers)
-	if want := []string{"New", "initializeProtocolRuntime"}; !slices.Equal(callers, want) {
+	if want := []string{"initializeProtocolRuntime"}; !slices.Equal(callers, want) {
 		t.Fatalf("tightenSetupGC callers = %v, want %v", callers, want)
 	}
 }

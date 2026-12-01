@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"reflect"
-	"runtime/debug"
 	"strings"
 	"time"
 
@@ -47,9 +46,8 @@ func (s *Server) initializeProtocolRuntime(ctx context.Context) (err error) {
 	}
 	s.protocolRuntimeReady.Store(true)
 	s.logProtocolRuntimeStage("runtime_verification", started)
-	// Compilation's temporary graphs can grow the heap far beyond live runtime
-	// state. Scavenge once at startup, never on management reloads or requests.
-	debug.FreeOSMemory()
+	// tightenSetupGC's exit scavenge returns compilation's temporary graphs; no
+	// second collection runs here, on management reloads or on requests.
 	return nil
 }
 

@@ -199,8 +199,6 @@ func applyAffinity(candidates []config.ModelRef, stickyModel string) []config.Mo
 // --- bootstrap.go ---
 
 func New(cfg *config.Config) *Server {
-	defer tightenSetupGC()()
-
 	engine := newHTTPEngine(cfg)
 	server := &Server{
 		config: cfg, engine: engine,
@@ -771,7 +769,7 @@ func (s *Server) memoryIdle() (uint64, bool) {
 	return epoch, idle
 }
 
-// Keep startup's one-time FreeOSMemory in initializeProtocolRuntime. This worker
+// Keep startup's one-time FreeOSMemory (tightenSetupGC's exit). This worker
 // reclaims post-burst garbage and excess spans after a quiet window, never once per request.
 // New admissions are not blocked by the collector; a request arriving just after
 // the final idle snapshot can still overlap a GC pause (the limit is soft too).
@@ -938,17 +936,20 @@ var (
 	setupGCPrevLimit    int64
 )
 
-// tightenSetupGC temporarily tightens GOGC and Go's soft memory limit during
-// cold-boot compilation and protocol runtime initialization so transient
+// tightenSetupGC temporarily tightens GOGC and Go's soft memory limit while
+// protocol runtime initialization compiles every package, so transient
 // compiler/decoder graphs never permanently inflate Windows PeakWorkingSetSize.
+// Measured on the shipped presets (GOMAXPROCS=2): 40 / 48 MiB keeps the peak
+// working set of GOGC 10 / 24 MiB while cutting readiness by about 40%, because
+// the tighter limit kept the collector running continuously (~950 cycles).
 // The settings are process-wide, so serving handlers must not call it: in-flight
 // gateway traffic would share them. Nested calls are reentrant and restore the
 // exact prior settings on exit.
 func tightenSetupGC() func() {
 	setupGCTightenMu.Lock()
 	if setupGCTightenDepth == 0 {
-		setupGCPrevPercent = debug.SetGCPercent(10)
-		setupGCPrevLimit = debug.SetMemoryLimit(24 << 20)
+		setupGCPrevPercent = debug.SetGCPercent(40)
+		setupGCPrevLimit = debug.SetMemoryLimit(48 << 20)
 	}
 	setupGCTightenDepth++
 	setupGCTightenMu.Unlock()
