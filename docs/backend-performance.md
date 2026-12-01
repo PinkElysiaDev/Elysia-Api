@@ -31,8 +31,8 @@ node scripts/benchmark-performance.mjs --execution=production --expect-commit="$
 采集器为 Gin 自动添加 `-tags=sonic`。所有构建关闭 PGO，默认
 `GOGC=100`、`GOMEMLIMIT=2GiB`，`GOMAXPROCS` 不设默认值，均可用环境变量覆盖。
 必须显式选择执行方式及完整源码提交：`production` 走当前包的默认入口。`legacy` 仅允许固定 A `b2844846ca111492972264c508825e2f56cc4ff1`，
-其身份记录和固定模拟上游接线通过测试 overlay 注入，不改历史源码。`all`/`micro` 中的旧微基准
-只用于 legacy，不能作为当前包证据。
+其身份记录和固定模拟上游接线通过测试 overlay 注入，不改历史源码。`--mode` 取 `measure`、`profile`
+或缺省的 `all`（两者加一次取消诊断）；没有包级微基准。
 
 `--provider-build` 指向使用当前采集器完成的构建目录。它检查已记录的二进制及包文件哈希，
 从该目录的 `source/backend/server` 启动模拟器，避免后续工作区编辑改变夹具。各版本必须使用

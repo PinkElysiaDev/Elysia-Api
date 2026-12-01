@@ -11,7 +11,7 @@ const args = process.argv.slice(2)
 const option = (name, fallback) => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3) ?? fallback
 const root = resolve(option('source', resolve(dirname(fileURLToPath(import.meta.url)), '..')))
 if (args.includes('--help')) {
-  console.log('Usage: node scripts/benchmark-performance.mjs --execution=legacy|production --expect-commit=FULL_COMMIT --output=NEW_DIRECTORY [--source=SOURCE_DIRECTORY] [--provider-build=COMPLETED_BUILD_DIRECTORY] [--mode=all|micro|measure|profile] [--cases=chat-short,stream256,...] [--requests=32] [--repeats=3] [--idle-ms=1000] [--seconds=15] [--profiles=chat-short,stream256,image2]')
+  console.log('Usage: node scripts/benchmark-performance.mjs --execution=legacy|production --expect-commit=FULL_COMMIT --output=NEW_DIRECTORY [--source=SOURCE_DIRECTORY] [--provider-build=COMPLETED_BUILD_DIRECTORY] [--mode=all|measure|profile] [--cases=chat-short,stream256,...] [--requests=32] [--repeats=3] [--idle-ms=1000] [--seconds=15] [--profiles=chat-short,stream256,image2]')
   process.exit(0)
 }
 const integer = (name, fallback, max) => {
@@ -21,13 +21,12 @@ const integer = (name, fallback, max) => {
 }
 const mode = option('mode', 'all')
 const prepareOnly = args.includes('--prepare-only')
-if (!['all', 'micro', 'measure', 'profile'].includes(mode)) throw new Error('Invalid mode')
+if (!['all', 'measure', 'profile'].includes(mode)) throw new Error('Invalid mode')
 const execution = option('execution', '')
 if (!['legacy', 'production'].includes(execution)) throw new Error('Explicit --execution is required')
 const expectedCommit = option('expect-commit', '')
 if (!/^[a-f0-9]{40}$/.test(expectedCommit)) throw new Error('--expect-commit must contain the full source commit')
 if (execution === 'legacy' && expectedCommit !== 'b2844846ca111492972264c508825e2f56cc4ff1') throw new Error('Legacy comparison must use the archived dev.101 source')
-if (execution !== 'legacy' && (mode === 'micro' || mode === 'all')) throw new Error('Package measurements require measure or profile; legacy microbenchmarks are not package evidence')
 if (prepareOnly && (mode !== 'measure' || execution !== 'production')) throw new Error('Preparation requires production measure')
 const output = resolve(option('output', join(root, '.tmp-dev', `performance-${Date.now()}`)))
 const requests = integer('requests', 32, 10000)
@@ -135,14 +134,9 @@ const median = values => {
 }
 
 try {
-  if (mode === 'all' || mode === 'micro') {
-    await run('micro', 'go', ['test', ...buildFlags, './protocol', './protocol/builtin', '-run=^$', '-bench=^(BenchmarkRequestMemoryPipeline|BenchmarkRequestWorkloads|BenchmarkStreamTextDecode|BenchmarkTypedResourceCheck|BenchmarkRuntimeSchema)$', '-benchmem', '-benchtime=300ms', '-count=5', '-timeout=10m'])
-  }
-  if (mode !== 'micro') {
-    await run('build', 'go', ['test', ...buildFlags, '-c', '-o', binary, './server'])
-    report.binarySHA256 = sha(await readFile(binary))
-    await save()
-  }
+  await run('build', 'go', ['test', ...buildFlags, '-c', '-o', binary, './server'])
+  report.binarySHA256 = sha(await readFile(binary))
+  await save()
   const work = []
   if (mode === 'all' || mode === 'measure') for (const name of selected) work.push([name, 'measure'])
   if (mode === 'all' || mode === 'profile') for (const name of profiles) for (const type of ['memory', 'cpu']) work.push([name, type])

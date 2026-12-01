@@ -34,7 +34,7 @@ defaults are `GOGC=100`, `GOMEMLIMIT=2GiB`; `GOMAXPROCS` has no default. All ove
 Execution and the full source commit are required: `production` runs the current packages
 through their default entry points. `legacy` only accepts reference A, `b2844846ca111492972264c508825e2f56cc4ff1`.
 Its identity and fixed provider wiring use a test overlay without modifying archived sources.
-The old microbenchmarks in `all`/`micro` are restricted to legacy and are not package evidence.
+`--mode` is `measure`, `profile`, or the default `all` (both plus one cancellation diagnostic); there are no package microbenchmarks.
 
 `--provider-build` selects a completed build from the current collector. It checks the recorded
 binary and package hashes and starts the simulator from that build's `source/backend/server`,
