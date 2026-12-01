@@ -10,10 +10,12 @@ import (
 
 // AgentPreferences describes explicit gateway Agent settings. Protocol authors
 // declare their target-specific policy instead of the caller guessing a vendor.
+// A nil ThinkingEnabled is encoded as JSON null: the request carries no thinking
+// intent and the protocol's model policy keeps the model default.
 type AgentPreferences struct {
 	Stream          bool   `json:"stream"`
 	MaxOutputTokens int    `json:"maxOutputTokens"`
-	ThinkingEnabled bool   `json:"thinkingEnabled"`
+	ThinkingEnabled *bool  `json:"thinkingEnabled"`
 	ThinkingEffort  string `json:"thinkingEffort"`
 }
 
@@ -130,7 +132,7 @@ func (compiled *Compiled) agentPreferencesInput(preferences AgentPreferences) (V
 	if preferences.MaxOutputTokens <= 0 {
 		return Value{}, streamIssue(InvalidInput, "/agent/maxOutputTokens", "Agent requires a positive output budget")
 	}
-	if preferences.ThinkingEnabled && !slices.Contains(compiled.agentEfforts, preferences.ThinkingEffort) {
+	if preferences.ThinkingEnabled != nil && *preferences.ThinkingEnabled && !slices.Contains(compiled.agentEfforts, preferences.ThinkingEffort) {
 		return Value{}, streamIssue(UnsupportedCapability, "/agent/thinkingEffort", "protocol does not declare the selected Agent thinking effort")
 	}
 	hasTransport := false
@@ -229,7 +231,9 @@ func verifyAgentSamples(ctx context.Context, compiled *Compiled, report *Verific
 			report.Issues = append(report.Issues, verificationIssue(compiled, EncodeRequest, samplePath+"/"+sample.ID, VerificationMismatch, err.Error(), sample.ID))
 			continue
 		}
-		if sample.Preferences.ThinkingEnabled {
+		// An omitted switch is still disabled coverage: packages written before the
+		// unspecified state map it to their disabled branch.
+		if sample.Preferences.ThinkingEnabled != nil && *sample.Preferences.ThinkingEnabled {
 			covered[sample.Preferences.ThinkingEffort] = true
 		} else {
 			hasDisabled = true

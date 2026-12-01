@@ -145,6 +145,23 @@ func sqlBoolToInt(v bool) int {
 
 func sqlIntToBool(v int) bool { return v != 0 }
 
+// agent_sessions.thinking_enabled 的三态：1 开启、0 关闭、-1 不指定（请求不带推理意图）。
+// 列类型与 schema 版本都不变，旧库里的 0 读回仍为「关闭」。
+func sqlThinkingEnabled(value *bool) int {
+	if value == nil {
+		return -1
+	}
+	return sqlBoolToInt(*value)
+}
+
+func thinkingEnabledFromSQL(value int) *bool {
+	if value < 0 {
+		return nil
+	}
+	enabled := sqlIntToBool(value)
+	return &enabled
+}
+
 func nowString() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 func parseTime(raw string) time.Time {

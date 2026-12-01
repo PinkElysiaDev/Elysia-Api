@@ -142,6 +142,33 @@ type agentModelReadiness struct {
 	ReasonCode       string                     `json:"reasonCode,omitempty"`
 	Reason           string                     `json:"reason,omitempty"`
 	Issues           []protocol.ConversionIssue `json:"issues,omitempty"`
+	Reasoning        *agentModelReasoning       `json:"reasoning,omitempty"`
+}
+
+// agentModelReasoning 是模型经绑定与协议模型策略解析后的思考能力；
+// Efforts 是 Agent 面板可以提供的档位（协议声明与模型支持的交集）。
+type agentModelReasoning struct {
+	Kind          string   `json:"kind"`
+	Disable       bool     `json:"disable"`
+	Levels        []string `json:"levels"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+	DefaultMode   string   `json:"defaultMode,omitempty"`
+	Efforts       []string `json:"efforts"`
+}
+
+// agentThinkingEfforts 取协议声明的 Agent 档位与模型能力的交集。
+// 预算型、未知与无思考的模型没有档位可选。
+func agentThinkingEfforts(capability protocol.ReasoningCapabilities, declared []string) []string {
+	efforts := []string{}
+	if capability.Kind != "level" && capability.Kind != "adaptive" {
+		return efforts
+	}
+	for _, effort := range declared {
+		if effort != "" && slices.Contains(capability.Levels, effort) {
+			efforts = append(efforts, effort)
+		}
+	}
+	return efforts
 }
 
 func modelReference(model storage.Model) config.ModelRef {
@@ -170,7 +197,7 @@ func agentTransport(binding protocol.Binding, compiled *protocol.Compiled) proto
 	return protocol.HTTPJSON
 }
 
-func checkAgentModel(view protocol.RegistryView, bindings []storage.ProtocolBinding, model storage.Model) agentModelReadiness {
+func checkAgentModel(ctx context.Context, view protocol.RegistryView, bindings []storage.ProtocolBinding, model storage.Model) agentModelReadiness {
 	result := agentModelReadiness{SourceID: model.SourceID, ModelID: model.ID, ModelName: model.Name, ModelTools: model.ToolsCapable, CapabilitySource: model.CapabilitySource}
 	fail := func(code, path, reason string) agentModelReadiness {
 		result.ReasonCode, result.Reason = code, reason
@@ -214,6 +241,10 @@ func checkAgentModel(view protocol.RegistryView, bindings []storage.ProtocolBind
 	}
 	result.Available = true
 	result.CanRepair = false
+	reasoning, err := candidate.compiled.ResolveModelReasoning(ctx, model.Name, candidate.binding.Reasoning)
+	if err == nil {
+		result.Reasoning = &agentModelReasoning{Kind: reasoning.Kind, Disable: reasoning.Disable, Levels: append([]string{}, reasoning.Levels...), DefaultEffort: reasoning.DefaultEffort, DefaultMode: reasoning.DefaultMode, Efforts: agentThinkingEfforts(reasoning, candidate.compiled.AgentThinkingEfforts())}
+	}
 	return result
 }
 
@@ -235,7 +266,7 @@ func (s *Server) adminAgentModels(ctx context.Context, c *app.RequestContext) {
 	items := []agentModelReadiness{}
 	view := service.View()
 	for _, model := range models {
-		items = append(items, checkAgentModel(view, bindings, model))
+		items = append(items, checkAgentModel(ctx, view, bindings, model))
 	}
 	respondOK(ctx, c, utils.H{"items": items})
 }
@@ -276,7 +307,7 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 		return
 	}
 	view := service.View()
-	status := checkAgentModel(view, bindings, model)
+	status := checkAgentModel(ctx, view, bindings, model)
 	if !status.CanRepair && !status.Available {
 		respondFail(ctx, c, http.StatusBadRequest, status.ReasonCode, status.Reason)
 		return
@@ -368,7 +399,7 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 	}
 	s.invalidateRouteCache()
 	model.CapabilitySource = "manual"
-	respondOK(ctx, c, checkAgentModel(view, []storage.ProtocolBinding{entry}, model))
+	respondOK(ctx, c, checkAgentModel(ctx, view, []storage.ProtocolBinding{entry}, model))
 }
 
 func protocolValueArguments(raw []byte, target any) error {
@@ -446,7 +477,7 @@ func (caller *agentStreamCaller) callBoundProtocol(ctx context.Context, input ag
 		return nil, err
 	}
 	view := service.View()
-	readiness := checkAgentModel(view, bindings, model)
+	readiness := checkAgentModel(ctx, view, bindings, model)
 	if !readiness.Available {
 		return nil, agentReadinessError{readiness}
 	}
@@ -1644,6 +1675,11 @@ func (s *Server) inheritRecentSessionSettings(ctx context.Context, settings *age
 	// PlanMode 是「本会话当前工作流状态」（等方案确认），不是用户偏好——
 	// 继承它会让计划模式缠上之后所有远程新建的会话（写入永远被拒）。
 	base.PlanMode = false
+	// 「关闭 + 空档位」在旧版也是未设置时的缺省值，无法与显式关闭区分：
+	// 继承时按未设置处理，新会话落到「不指定」。
+	if base.ThinkingEnabled != nil && !*base.ThinkingEnabled && base.ThinkingEffort == "" {
+		base.ThinkingEnabled = nil
+	}
 	if inheritAll {
 		*settings = base
 		return

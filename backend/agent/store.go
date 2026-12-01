@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -65,9 +66,10 @@ var ErrStalePending = errors.New("agent pending action references a removed tool
 
 // Settings 是会话级可调设置。
 type Settings struct {
-	ModelSourceID   string `json:"modelSourceId"`
-	ModelName       string `json:"modelName"`
-	ThinkingEnabled bool   `json:"thinkingEnabled"`
+	ModelSourceID string `json:"modelSourceId"`
+	ModelName     string `json:"modelName"`
+	// ThinkingEnabled 为 nil 时不指定思考：请求不带推理意图，由协议映射取模型的默认档位。
+	ThinkingEnabled *bool  `json:"thinkingEnabled,omitempty"`
 	ThinkingEffort  string `json:"thinkingEffort,omitempty"` // ''|low|medium|high|xhigh|max|adaptive
 	PlanMode        bool   `json:"planMode,omitempty"`       // 计划模式：先出方案，用户确认后才允许修改/出站
 	AllowLiveTest   string `json:"allowLiveTest,omitempty"`  // ask|always|never
@@ -147,16 +149,35 @@ type Store interface {
 // SettingsPatch 是设置的部分更新载荷：全指针字段，仅非 nil 字段生效
 // （修复「只改思考等级却清空思考开关/模型选择」的整组覆盖缺陷）。
 type SettingsPatch struct {
-	ModelSourceID   *string `json:"modelSourceId,omitempty"`
-	ModelName       *string `json:"modelName,omitempty"`
-	ThinkingEnabled *bool   `json:"thinkingEnabled,omitempty"`
-	ThinkingEffort  *string `json:"thinkingEffort,omitempty"`
-	PlanMode        *bool   `json:"planMode,omitempty"`
-	AllowLiveTest   *string `json:"allowLiveTest,omitempty"`
-	AllowSave       *string `json:"allowSave,omitempty"`
-	AllowDelete     *string `json:"allowDelete,omitempty"`
-	TestBaseURL     *string `json:"testBaseUrl,omitempty"`
-	MaxModelCalls   *int    `json:"maxModelCalls,omitempty"`
+	ModelSourceID   *string       `json:"modelSourceId,omitempty"`
+	ModelName       *string       `json:"modelName,omitempty"`
+	ThinkingEnabled ThinkingPatch `json:"thinkingEnabled,omitempty"`
+	ThinkingEffort  *string       `json:"thinkingEffort,omitempty"`
+	PlanMode        *bool         `json:"planMode,omitempty"`
+	AllowLiveTest   *string       `json:"allowLiveTest,omitempty"`
+	AllowSave       *string       `json:"allowSave,omitempty"`
+	AllowDelete     *string       `json:"allowDelete,omitempty"`
+	TestBaseURL     *string       `json:"testBaseUrl,omitempty"`
+	MaxModelCalls   *int          `json:"maxModelCalls,omitempty"`
+}
+
+// ThinkingPatch 是补丁里的三态布尔：字段缺省时不改，null 表示不指定，true/false 显式设置。
+type ThinkingPatch struct {
+	Set   bool
+	Value *bool
+}
+
+func (patch *ThinkingPatch) UnmarshalJSON(raw []byte) error {
+	patch.Set = true
+	if strings.TrimSpace(string(raw)) == "null" {
+		return nil
+	}
+	var value bool
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return err
+	}
+	patch.Value = &value
+	return nil
 }
 
 // NormalizedMaxModelCalls 归一化单轮工具循环上限:0=用默认,有效区间 1..100

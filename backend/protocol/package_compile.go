@@ -978,6 +978,9 @@ func (compiled *Compiled) compilePackageAgent(configuration *ProtocolAgentMappin
 // Activation evidence is checked by the registry, independently of this query.
 func (compiled *Compiled) HasAgentPolicy() bool { return compiled.agentMapping != nil }
 
+// AgentThinkingEfforts lists the thinking efforts this revision's Agent policy accepts.
+func (compiled *Compiled) AgentThinkingEfforts() []string { return slices.Clone(compiled.agentEfforts) }
+
 func compileAgentOutputSetter(name string) (func(*ClientOutput, JSONOutput, *valueReader) error, JSONType, error) {
 	switch name {
 	case "requireContinuationState":

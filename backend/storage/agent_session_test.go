@@ -182,6 +182,7 @@ func TestAgentSessionAPIKeyEncryption(t *testing.T) {
 	}
 }
 
+// 三态思考开关：新建会话不指定（列值 -1）；PATCH 的 null 回到不指定，布尔值显式写入。
 func TestAgentSessionThinkingRoundtrip(t *testing.T) {
 	ctx := context.Background()
 	store := newAgentTestStore(t)
@@ -189,15 +190,52 @@ func TestAgentSessionThinkingRoundtrip(t *testing.T) {
 	sourceID, modelName, effort, allowSave := "src1", "thinker", "high", "never"
 	thinking := true
 	updated, err := store.UpdateAgentSessionSettings(ctx, created.ID, nil, &agent.SettingsPatch{
-		ModelSourceID: &sourceID, ModelName: &modelName, ThinkingEnabled: &thinking,
+		ModelSourceID: &sourceID, ModelName: &modelName, ThinkingEnabled: agent.ThinkingPatch{Set: true, Value: &thinking},
 		ThinkingEffort: &effort, AllowSave: &allowSave,
 	}, nil, false)
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
-	if !updated.Settings.ThinkingEnabled || updated.Settings.ThinkingEffort != "high" || updated.Settings.AllowSave != "never" || updated.Settings.AllowLiveTest != "ask" {
+	if !*updated.Settings.ThinkingEnabled || updated.Settings.ThinkingEffort != "high" || updated.Settings.AllowSave != "never" || updated.Settings.AllowLiveTest != "ask" {
 		t.Fatalf("settings roundtrip: %+v", updated.Settings)
 	}
+	if created.Settings.ThinkingEnabled != nil {
+		t.Fatalf("new session must leave thinking unspecified: %+v", created.Settings)
+	}
+	off := false
+	for _, test := range []struct {
+		patch  agent.ThinkingPatch
+		state  string
+		column int
+	}{
+		{agent.ThinkingPatch{Set: true}, "unset", -1},
+		{agent.ThinkingPatch{Set: true, Value: &thinking}, "on", 1},
+		{agent.ThinkingPatch{Set: true, Value: &off}, "off", 0},
+		{agent.ThinkingPatch{}, "off", 0},
+	} {
+		session, err := store.UpdateAgentSessionSettings(ctx, created.ID, nil, &agent.SettingsPatch{ThinkingEnabled: test.patch}, nil, false)
+		if err != nil {
+			t.Fatalf("patch %+v: %v", test.patch, err)
+		}
+		var stored int
+		if err := store.db.QueryRowContext(ctx, `SELECT thinking_enabled FROM agent_sessions WHERE id = ?`, created.ID).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if got := thinkingState(session.Settings); got != test.state || stored != test.column {
+			t.Fatalf("patch %+v: thinking = %s (column %d), want %s (column %d)", test.patch, got, stored, test.state, test.column)
+		}
+	}
+}
+
+// thinkingState 把三态思考开关折叠成可比较的文本。
+func thinkingState(settings agent.Settings) string {
+	switch {
+	case settings.ThinkingEnabled == nil:
+		return "unset"
+	case *settings.ThinkingEnabled:
+		return "on"
+	}
+	return "off"
 }
 
 func TestAgentSessionDraftRestoreRoundtrip(t *testing.T) {
@@ -264,10 +302,10 @@ func TestAgentSessionPartialSettingsPatchKeepsUnmentionedFields(t *testing.T) {
 	store := newAgentTestStore(t)
 	created, _ := store.CreateAgentSession(ctx, AgentSessionUpsert{Mode: agent.ModeCreate})
 	sourceID, modelName, effort := "src1", "m1", "high"
-	thinking := true
+	thinking, off := true, false
 	if _, err := store.UpdateAgentSessionSettings(ctx, created.ID, nil, &agent.SettingsPatch{
 		ModelSourceID: &sourceID, ModelName: &modelName,
-		ThinkingEnabled: &thinking, ThinkingEffort: &effort,
+		ThinkingEnabled: agent.ThinkingPatch{Set: true, Value: &thinking}, ThinkingEffort: &effort,
 	}, nil, false); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
@@ -280,7 +318,7 @@ func TestAgentSessionPartialSettingsPatchKeepsUnmentionedFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("patch effort: %v", err)
 	}
-	if !updated.Settings.ThinkingEnabled || updated.Settings.ThinkingEffort != "max" {
+	if !*updated.Settings.ThinkingEnabled || updated.Settings.ThinkingEffort != "max" {
 		t.Fatalf("thinking lost: %+v", updated.Settings)
 	}
 	if updated.Settings.ModelSourceID != "src1" || updated.Settings.ModelName != "m1" {
@@ -288,14 +326,13 @@ func TestAgentSessionPartialSettingsPatchKeepsUnmentionedFields(t *testing.T) {
 	}
 
 	// 只关思考，等级保留
-	off := false
 	updated, err = store.UpdateAgentSessionSettings(ctx, created.ID, nil, &agent.SettingsPatch{
-		ThinkingEnabled: &off,
+		ThinkingEnabled: agent.ThinkingPatch{Set: true, Value: &off},
 	}, nil, false)
 	if err != nil {
 		t.Fatalf("patch off: %v", err)
 	}
-	if updated.Settings.ThinkingEnabled || updated.Settings.ThinkingEffort != "max" {
+	if *updated.Settings.ThinkingEnabled || updated.Settings.ThinkingEffort != "max" {
 		t.Fatalf("effort lost: %+v", updated.Settings)
 	}
 }

@@ -40086,9 +40086,18 @@
             "reasoning": {
               "op": "if",
               "when": {
-                "op": "read",
-                "path": "/thinkingEnabled",
-                "required": true
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "read",
+                    "path": "/thinkingEnabled",
+                    "required": true
+                  },
+                  {
+                    "op": "literal",
+                    "value": true
+                  }
+                ]
               },
               "then": {
                 "op": "object",
@@ -40119,9 +40128,29 @@
                 }
               },
               "otherwise": {
-                "op": "literal",
-                "value": {
-                  "mode": "disabled"
+                "op": "if",
+                "when": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "path": "/thinkingEnabled",
+                      "required": true
+                    },
+                    {
+                      "op": "literal",
+                      "value": false
+                    }
+                  ]
+                },
+                "then": {
+                  "op": "literal",
+                  "value": {
+                    "mode": "disabled"
+                  }
+                },
+                "otherwise": {
+                  "op": "omit"
                 }
               }
             }

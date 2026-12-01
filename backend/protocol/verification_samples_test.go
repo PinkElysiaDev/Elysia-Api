@@ -129,7 +129,8 @@ func TestVerificationSampleGettersOwnNestedData(t *testing.T) {
 			actual.models[0].Expected = StringValue("changed")
 			actual.tasks[0].Input = StringValue("changed")
 			actual.agent[0].ExpectedClientOutput = StringValue("changed")
-			actual.agent[0].Preferences.ThinkingEnabled = true
+			enabled := true
+			actual.agent[0].Preferences.ThinkingEnabled = &enabled
 			actual.sessions[0].Context["fixture"] = StringValue("changed")
 			actual.sessions[0].Steps[0].Expected = StringValue("changed")
 			if got := collectVerificationSampleSets(compiled); !reflect.DeepEqual(got, want) {

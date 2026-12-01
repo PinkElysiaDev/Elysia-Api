@@ -56,7 +56,7 @@ func (s *Store) CreateAgentSession(ctx context.Context, input AgentSessionUpsert
 		id, strings.TrimSpace(input.Title), mode, strings.TrimSpace(input.ProtocolID),
 		strings.TrimSpace(input.SeedConfig), draft, strings.TrimSpace(input.TestBaseURL), encryptedKey,
 		input.Settings.ModelSourceID, input.Settings.ModelName,
-		sqlBoolToInt(input.Settings.ThinkingEnabled), strings.TrimSpace(input.Settings.ThinkingEffort),
+		sqlThinkingEnabled(input.Settings.ThinkingEnabled), strings.TrimSpace(input.Settings.ThinkingEffort),
 		sqlBoolToInt(input.Settings.PlanMode),
 		agent.NormalizedPermission(input.Settings.AllowLiveTest), agent.NormalizedPermission(input.Settings.AllowSave),
 		agent.NormalizedPermission(input.Settings.AllowDelete), agent.NormalizedMaxModelCalls(input.Settings.MaxModelCalls),
@@ -173,11 +173,11 @@ func (s *Store) scanAgentSessionRow(row rowScanner, withSecret bool) (*agent.Ses
 		&session.Status, &pending, &session.PlanSummary, &createdAt, &updatedAt); err != nil {
 		return nil, err
 	}
-	return s.assembleAgentSession(session, mode, seed, draft, restore, plan, testBaseURL, testAPIKey, pending.String, thinkingEnabled != 0, planMode != 0, createdAt, updatedAt, withSecret)
+	return s.assembleAgentSession(session, mode, seed, draft, restore, plan, testBaseURL, testAPIKey, pending.String, thinkingEnabled, planMode != 0, createdAt, updatedAt, withSecret)
 }
 
 func (s *Store) assembleAgentSession(session agent.Session, mode, seed, draft, restore, plan, testBaseURL, testAPIKey, pending string,
-	thinkingEnabled, planMode bool, createdAt, updatedAt string, withSecret bool) (*agent.Session, error) {
+	thinkingEnabled int, planMode bool, createdAt, updatedAt string, withSecret bool) (*agent.Session, error) {
 	session.Mode = mode
 	if seed != "" {
 		session.SeedConfig = json.RawMessage(seed)
@@ -195,7 +195,7 @@ func (s *Store) assembleAgentSession(session agent.Session, mode, seed, draft, r
 		}
 	}
 	session.TestBaseURL = testBaseURL
-	session.Settings.ThinkingEnabled = thinkingEnabled
+	session.Settings.ThinkingEnabled = thinkingEnabledFromSQL(thinkingEnabled)
 	session.Settings.PlanMode = planMode
 	session.Settings.AllowLiveTest = agent.NormalizedPermission(session.Settings.AllowLiveTest)
 	session.Settings.AllowSave = agent.NormalizedPermission(session.Settings.AllowSave)
@@ -255,9 +255,9 @@ func (s *Store) UpdateAgentSessionSettings(ctx context.Context, id string, title
 			sets = append(sets, "model_name = ?")
 			args = append(args, strings.TrimSpace(*patch.ModelName))
 		}
-		if patch.ThinkingEnabled != nil {
+		if patch.ThinkingEnabled.Set {
 			sets = append(sets, "thinking_enabled = ?")
-			args = append(args, sqlBoolToInt(*patch.ThinkingEnabled))
+			args = append(args, sqlThinkingEnabled(patch.ThinkingEnabled.Value))
 		}
 		if patch.ThinkingEffort != nil {
 			sets = append(sets, "thinking_effort = ?")

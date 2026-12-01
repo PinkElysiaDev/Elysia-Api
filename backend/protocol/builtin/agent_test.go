@@ -65,7 +65,8 @@ func TestAgentPolicyRequiresTransportEffortAndIndependentEvidence(t *testing.T) 
 	if err != nil || parameters["stream"] != testValue(t, "true") || !parameters["reasoning_effort"].IsZero() {
 		t.Fatal(parameters, err)
 	}
-	preferences.ThinkingEnabled, preferences.ThinkingEffort = true, "undeclared"
+	enabled := true
+	preferences.ThinkingEnabled, preferences.ThinkingEffort = &enabled, "undeclared"
 	if _, err := compiled.BuildAgentParameters(t.Context(), preferences); err == nil {
 		t.Fatal("unknown effort silently defaulted")
 	}
@@ -144,5 +145,27 @@ func TestAgentRequestPreparesOnlyLocalResultsWithoutMutatingHistory(t *testing.T
 	request.Source = compiled.Identity()
 	if _, err := compiled.BuildAgentRequest(t.Context(), request, p.AgentPreferences{MaxOutputTokens: 100}); err == nil {
 		t.Fatal("provider identity accepted as a local Agent author")
+	}
+}
+
+// 不指定思考时四个预置都不产生 reasoning 参数，模型的默认档位保持不变；显式关闭仍是 disabled。
+func TestBuiltinAgentLeavesUnspecifiedThinkingToTheModel(t *testing.T) {
+	off := false
+	for _, fixture := range packageFixtures {
+		for _, test := range []struct {
+			name            string
+			thinkingEnabled *bool
+			want            string
+		}{
+			{"unset", nil, ""},
+			{"off", &off, `{"mode":"disabled"}`},
+		} {
+			t.Run(fixture.name+"-"+test.name, func(t *testing.T) {
+				parameters, err := testCompiled(t, fixture.name).BuildAgentParameters(t.Context(), p.AgentPreferences{MaxOutputTokens: 8192, ThinkingEnabled: test.thinkingEnabled})
+				if err != nil || string(parameters["reasoning"].Bytes()) != test.want {
+					t.Fatalf("reasoning = %s, want %s: %v", parameters["reasoning"].Bytes(), test.want, err)
+				}
+			})
+		}
 	}
 }
