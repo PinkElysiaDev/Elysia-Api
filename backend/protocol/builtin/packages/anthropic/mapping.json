@@ -19356,35 +19356,42 @@
               "value": "/messages/"
             },
             {
-              "op": "equal",
-              "items": [
-                {
-                  "op": "type",
-                  "source": {
+              "op": "if",
+              "when": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "type",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/native/value"
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": "object"
+                  }
+                ]
+              },
+              "then": {
+                "op": "equal",
+                "items": [
+                  {
                     "op": "read",
                     "from": "input",
-                    "path": "/native/value"
+                    "path": "/native/value/role"
+                  },
+                  {
+                    "op": "literal",
+                    "value": "system"
                   }
-                },
-                {
-                  "op": "literal",
-                  "value": "object"
-                }
-              ]
-            },
-            {
-              "op": "equal",
-              "items": [
-                {
-                  "op": "read",
-                  "from": "input",
-                  "path": "/native/value/role"
-                },
-                {
-                  "op": "literal",
-                  "value": "system"
-                }
-              ]
+                ]
+              },
+              "otherwise": {
+                "op": "literal",
+                "value": false
+              }
             },
             {
               "op": "equal",
@@ -19543,35 +19550,42 @@
                     "value": "/messages/"
                   },
                   {
-                    "op": "equal",
-                    "items": [
-                      {
-                        "op": "type",
-                        "source": {
+                    "op": "if",
+                    "when": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "type",
+                          "source": {
+                            "op": "read",
+                            "from": "item",
+                            "path": "/native/value"
+                          }
+                        },
+                        {
+                          "op": "literal",
+                          "value": "object"
+                        }
+                      ]
+                    },
+                    "then": {
+                      "op": "equal",
+                      "items": [
+                        {
                           "op": "read",
                           "from": "item",
-                          "path": "/native/value"
+                          "path": "/native/value/role"
+                        },
+                        {
+                          "op": "literal",
+                          "value": "system"
                         }
-                      },
-                      {
-                        "op": "literal",
-                        "value": "object"
-                      }
-                    ]
-                  },
-                  {
-                    "op": "equal",
-                    "items": [
-                      {
-                        "op": "read",
-                        "from": "item",
-                        "path": "/native/value/role"
-                      },
-                      {
-                        "op": "literal",
-                        "value": "system"
-                      }
-                    ]
+                      ]
+                    },
+                    "otherwise": {
+                      "op": "literal",
+                      "value": false
+                    }
                   },
                   {
                     "op": "equal",
@@ -19818,35 +19832,42 @@
                             "value": "/messages/"
                           },
                           {
-                            "op": "equal",
-                            "items": [
-                              {
-                                "op": "type",
-                                "source": {
+                            "op": "if",
+                            "when": {
+                              "op": "equal",
+                              "items": [
+                                {
+                                  "op": "type",
+                                  "source": {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/native/value"
+                                  }
+                                },
+                                {
+                                  "op": "literal",
+                                  "value": "object"
+                                }
+                              ]
+                            },
+                            "then": {
+                              "op": "equal",
+                              "items": [
+                                {
                                   "op": "read",
                                   "from": "item",
-                                  "path": "/native/value"
+                                  "path": "/native/value/role"
+                                },
+                                {
+                                  "op": "literal",
+                                  "value": "system"
                                 }
-                              },
-                              {
-                                "op": "literal",
-                                "value": "object"
-                              }
-                            ]
-                          },
-                          {
-                            "op": "equal",
-                            "items": [
-                              {
-                                "op": "read",
-                                "from": "item",
-                                "path": "/native/value/role"
-                              },
-                              {
-                                "op": "literal",
-                                "value": "system"
-                              }
-                            ]
+                              ]
+                            },
+                            "otherwise": {
+                              "op": "literal",
+                              "value": false
+                            }
                           },
                           {
                             "op": "equal",

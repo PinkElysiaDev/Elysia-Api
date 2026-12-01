@@ -129,6 +129,59 @@ func TestBuiltinScopedResponseReferenceAndChoiceLimits(t *testing.T) {
 	}
 }
 
+// Responses 的 instructions 是标量原生值：每个目标的 system 布局都要先判类型再读 role。
+func TestBuiltinResponsesInstructionsReachEveryTarget(t *testing.T) {
+	requests := map[string]string{
+		"string-input": `{"model":"m","instructions":"prefix","input":"hello"}`,
+		"array-input":  `{"model":"m","instructions":"prefix","input":[{"role":"user","content":"hello"}]}`,
+	}
+	targets := []struct {
+		name string
+		path func(any) any
+		want string
+	}{
+		{Chat, func(wire any) any { return wire.(map[string]any)["messages"].([]any)[0] }, `{"role":"system","content":"prefix"}`},
+		{Anthropic, func(wire any) any { return wire.(map[string]any)["system"] }, `[{"type":"text","text":"prefix"}]`},
+		{Gemini, func(wire any) any { return wire.(map[string]any)["systemInstruction"] }, `{"parts":[{"text":"prefix"}]}`},
+		{Responses, func(wire any) any { return wire.(map[string]any)["instructions"] }, `"prefix"`},
+	}
+	for requestName, body := range requests {
+		for _, target := range targets {
+			t.Run(requestName+"-"+target.name, func(t *testing.T) {
+				from, to := testCompiled(t, Responses), testCompiled(t, target.name)
+				semantic, err := from.DecodeRequest(t.Context(), []byte(body), fixtureOptions(p.EvaluationContext{Scope: p.Scope{Model: "m"}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				conversion, err := p.ResolveConversion(p.DefaultConversionPolicy(from, to))
+				if err != nil {
+					t.Fatal(err)
+				}
+				projected, err := conversion.Request(t.Context(), semantic, fixtureConversionContext(t, conversion, p.ConversionRequest, from.Identity()), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				setRequestParameter(projected, "max_output_tokens", testValue(t, "64"))
+				output, err := to.EncodeRequest(t.Context(), projected, fixtureOptions(p.EvaluationContext{Scope: p.Scope{Model: "m"}}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var wire any
+				if err := testValue(t, string(output)).Decode(&wire); err != nil {
+					t.Fatal(err)
+				}
+				var want any
+				if err := testValue(t, target.want).Decode(&want); err != nil {
+					t.Fatal(err)
+				}
+				if got := target.path(wire); !reflect.DeepEqual(got, want) {
+					t.Fatalf("system payload = %s, want %s", got, target.want)
+				}
+			})
+		}
+	}
+}
+
 func TestBuiltinFourByFourTextAndFunctionHistory(t *testing.T) {
 	request := p.Request{SchemaVersion: p.ProtocolCoreVersion, Model: p.StringValue("m"), Content: []p.Node{{Kind: p.MessageNode, Role: p.StringValue("user"), Children: []p.Node{{Kind: p.TextNode, Payload: p.StringValue("hello")}}}, {Kind: p.MessageNode, Role: p.StringValue("assistant"), Children: []p.Node{{Kind: p.ToolCallNode, Name: p.StringValue("lookup"), CallID: p.StringValue("c"), Input: &p.ToolInput{Kind: p.JSONInput, Value: testValue(t, `{"n":9007199254740993}`)}}}}, {Kind: p.MessageNode, Role: p.StringValue("user"), Children: []p.Node{{Kind: p.ToolResultNode, Name: p.StringValue("lookup"), CallID: p.StringValue("c"), Payload: testValue(t, `{"ok":true}`)}}}}, Tools: []p.Tool{{Kind: p.FunctionTool, Name: p.StringValue("lookup"), InputSchema: testValue(t, `{"type":"object"}`)}}}
 	for _, source := range packageFixtures {
