@@ -2,11 +2,13 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -69,7 +71,51 @@ func resolveGatewayConversion(policies []storage.ConversionPolicyRecord, binding
 			}
 		}
 	}
-	return protocol.ResolveConversion(layers...)
+	return resolveLayeredConversion(ingress, upstream, layers)
+}
+
+// Resolving a conversion costs a few milliseconds, and startup resolves one per
+// ingress protocol × model × operation to check binding evidence. The result
+// depends only on the two packages and the selected policy layers, so equal
+// layer lists share one compiled conversion.
+var (
+	gatewayConversionMemoMu sync.RWMutex
+	gatewayConversionMemo   = map[[32]byte]*protocol.CompiledConversion{}
+)
+
+const gatewayConversionMemoCapacity = 256
+
+func resolveLayeredConversion(ingress, upstream *protocol.Compiled, layers []protocol.ConversionPolicy) (*protocol.CompiledConversion, error) {
+	hash := sha256.New()
+	_, _ = hash.Write([]byte(ingress.Hash() + upstream.Hash()))
+	for _, layer := range layers {
+		encoded, err := protocol.EncodeValue(layer)
+		if err != nil {
+			return nil, err
+		}
+		_, _ = hash.Write(encoded.Bytes())
+	}
+	var key [32]byte
+	hash.Sum(key[:0])
+	gatewayConversionMemoMu.RLock()
+	conversion, cached := gatewayConversionMemo[key]
+	gatewayConversionMemoMu.RUnlock()
+	if cached {
+		return conversion, nil
+	}
+	conversion, err := protocol.ResolveConversion(layers...)
+	if err != nil {
+		return nil, err
+	}
+	gatewayConversionMemoMu.Lock()
+	next := gatewayConversionMemo
+	if len(next) >= gatewayConversionMemoCapacity {
+		next = map[[32]byte]*protocol.CompiledConversion{}
+	}
+	next[key] = conversion
+	gatewayConversionMemo = next
+	gatewayConversionMemoMu.Unlock()
+	return conversion, nil
 }
 
 type conversionBindingScope struct {

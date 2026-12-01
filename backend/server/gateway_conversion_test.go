@@ -15,6 +15,7 @@ import (
 
 	"github.com/bytedance/sonic"
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/elysia-api/backend/config"
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/storage"
 )
@@ -570,5 +571,36 @@ func TestProviderSignatureProbeRequiresAcceptedScopedEvidence(t *testing.T) {
 		if err != nil || proof["configured-fallback"] != (i == 1) {
 			t.Fatal("probe proof escaped selected account", i, proof, err)
 		}
+	}
+}
+
+// 启动期为每个 入口协议 × 模型 × 操作 解析一次转换策略；层内容相同的解析共用同一个编译结果，
+// 层不同的解析各得其果。
+func TestGatewayConversionMemoSharesEqualLayers(t *testing.T) {
+	s := newAgentIntegrationServer(t)
+	seedAgentModelPlatform(t, s, "http://127.0.0.1:9", protocol.PresetChatCompletionsID)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies, bindings, _, err := s.store.ConversionSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, _ := service.View().Pin(protocol.PresetChatCompletionsID)
+	anthropic, _ := service.View().Pin(protocol.PresetAnthropicID)
+	resolve := func(model config.ModelRef, upstream *protocol.Compiled) *protocol.CompiledConversion {
+		conversion, err := resolveGatewayConversion(policies, bindings, chat, upstream, model, "generate", protocol.SSE)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conversion
+	}
+	first := resolve(config.ModelRef{ID: "a", Name: "model-a", SourceID: "s1"}, anthropic)
+	if second := resolve(config.ModelRef{ID: "b", Name: "model-b", SourceID: "s1"}, anthropic); second != first {
+		t.Fatal("models of one source compiled the same conversion twice")
+	}
+	if other := resolve(config.ModelRef{ID: "a", Name: "model-a", SourceID: "s1"}, chat); other == first {
+		t.Fatal("different policy layers shared one conversion")
 	}
 }
