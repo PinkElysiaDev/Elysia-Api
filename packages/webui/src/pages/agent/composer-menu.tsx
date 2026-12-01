@@ -1,10 +1,15 @@
 import { Check, ChevronDown, Gauge, Shield } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
-import type {
-  AgentPermission,
-  AgentSettings,
-  AgentThinkingEffort,
-} from "@/lib/agent/types";
+import type { AgentReasoningCapability } from "@/lib/agent/model-readiness";
+import {
+  currentEffort,
+  THINKING_EFFORT_LABELS,
+  THINKING_OFF_LABEL,
+  THINKING_UNSET_LABEL,
+  thinkingLabel,
+  thinkingOptions,
+} from "@/lib/agent/thinking";
+import type { AgentPermission, AgentSettings } from "@/lib/agent/types";
 import { cn } from "@/lib/utils";
 import { useDismissable } from "./use-dismissable";
 import { Z_INDEX } from "@/lib/z-index";
@@ -231,36 +236,22 @@ export function PermissionMenu({
   );
 }
 
-/** ---- 思考与推理强度二合一：关闭档 + 等级档 ---- */
-
-const THINKING_EFFORTS: { value: AgentThinkingEffort; label: string }[] = [
-  { value: "", label: "默认" },
-  { value: "low", label: "低" },
-  { value: "medium", label: "中" },
-  { value: "high", label: "高" },
-  { value: "xhigh", label: "极高" },
-  { value: "max", label: "最高" },
-  { value: "adaptive", label: "自适应" },
-];
-
-function effortLabel(effort: AgentThinkingEffort | undefined): string {
-  return (
-    THINKING_EFFORTS.find((item) => item.value === (effort ?? ""))?.label ??
-    "思考"
-  );
-}
+/** ---- 思考与推理强度：跟随模型 + 关闭档 + 模型支持的档位，按模型能力呈现 ---- */
 
 export function ThinkingMenu({
   settings,
+  reasoning,
   disabled,
   onChange,
 }: {
   settings: AgentSettings;
+  /** 所选模型的思考能力；缺省（未选模型或后端未给出）时列出全部档位。 */
+  reasoning?: AgentReasoningCapability;
   disabled?: boolean;
   onChange: (patch: { settings: Partial<AgentSettings> }) => void;
 }) {
-  const enabled = settings.thinkingEnabled;
-  const effort = settings.thinkingEffort ?? "";
+  const enabled = settings.thinkingEnabled === true;
+  const effort = currentEffort(settings);
 
   return (
     <MenuShell
@@ -272,7 +263,7 @@ export function ThinkingMenu({
           )}
         />
       }
-      label={enabled ? effortLabel(effort) : "思考关闭"}
+      label={thinkingLabel(settings)}
       title="思考开关与推理强度"
       panelLabel="思考与推理强度"
       panelClassName="w-[min(220px,86vw)]"
@@ -280,27 +271,32 @@ export function ThinkingMenu({
     >
       {(close) => (
         <>
-          <MenuOption
-            disabled={disabled}
-            selected={!enabled}
-            label="关闭思考"
-            onClick={() => {
-              onChange({ settings: { thinkingEnabled: false } });
-              close();
-            }}
-          />
-          {THINKING_EFFORTS.map((item) => (
+          {thinkingOptions(reasoning).map((option) => (
             <MenuOption
-              key={item.value || "default"}
+              key={option.kind === "effort" ? option.effort : option.kind}
               disabled={disabled}
-              selected={enabled && effort === item.value}
-              label={item.label}
+              selected={
+                option.kind === "unset"
+                  ? settings.thinkingEnabled === null
+                  : option.kind === "off"
+                    ? settings.thinkingEnabled === false
+                    : enabled && effort === option.effort
+              }
+              label={
+                option.kind === "unset"
+                  ? THINKING_UNSET_LABEL
+                  : option.kind === "off"
+                    ? THINKING_OFF_LABEL
+                    : THINKING_EFFORT_LABELS[option.effort]
+              }
               onClick={() => {
                 onChange({
-                  settings: {
-                    thinkingEnabled: true,
-                    thinkingEffort: item.value,
-                  },
+                  settings:
+                    option.kind === "unset"
+                      ? { thinkingEnabled: null }
+                      : option.kind === "off"
+                        ? { thinkingEnabled: false }
+                        : { thinkingEnabled: true, thinkingEffort: option.effort },
                 });
                 close();
               }}

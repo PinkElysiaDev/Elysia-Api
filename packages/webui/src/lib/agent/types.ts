@@ -6,7 +6,7 @@ export type AgentSessionMode = "create" | "edit";
 export type AgentSessionStatus = "idle" | "running" | "waiting_approval";
 export type AgentPermission = "ask" | "always" | "never";
 export type AgentThinkingEffort =
-  "" | "low" | "medium" | "high" | "xhigh" | "max" | "adaptive";
+  "low" | "medium" | "high" | "xhigh" | "max" | "adaptive";
 
 /** 可按需查看的任务资料；工具调用详情留在对话中。 */
 export type AgentContextTab = "plan" | "draft";
@@ -14,8 +14,10 @@ export type AgentContextTab = "plan" | "draft";
 export interface AgentSettings {
   modelSourceId: string;
   modelName: string;
-  thinkingEnabled: boolean;
-  thinkingEffort?: AgentThinkingEffort;
+  /** null = 不指定：请求不带推理意图，由协议取模型的默认档位。 */
+  thinkingEnabled: boolean | null;
+  /** 旧会话可能存着空串，语义等同于 medium（各协议都这样映射）。 */
+  thinkingEffort?: AgentThinkingEffort | "";
   /** 单轮工具循环的模型调用上限;0=默认(30)。 */
   maxModelCalls?: number;
   /** 计划模式：先产出方案，用户确认后才放行修改与出站。 */

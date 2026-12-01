@@ -492,6 +492,7 @@
     "packages/webui/src/lib/agent/mask.ts",
     "packages/webui/src/lib/agent/model-readiness.ts",
     "packages/webui/src/lib/agent/sse.ts",
+    "packages/webui/src/lib/agent/thinking.ts",
     "packages/webui/src/lib/agent/tool-inputs.ts",
     "packages/webui/src/lib/agent/types.ts",
     "packages/webui/src/lib/agent/use-agent-stream.ts",

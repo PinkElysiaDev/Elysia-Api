@@ -2,6 +2,7 @@ import { ArrowUp, FileText, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import type { Model, ModelSource } from "@/lib/types";
+import type { AgentReasoningCapability } from "@/lib/agent/model-readiness";
 import type { AgentDocument, AgentSettings } from "@/lib/agent/types";
 import { cn } from "@/lib/utils";
 import { ContextGauge, type SessionUsageStat } from "./context-gauge";
@@ -22,6 +23,8 @@ export interface ComposerDockProps {
   /** 设置保存中（显示“保存中…”提示）。 */
   saving: boolean;
   settings: AgentSettings;
+  /** 所选模型的思考能力；思考菜单据此只列模型支持的档位。 */
+  reasoning?: AgentReasoningCapability;
   usage: SessionUsageStat | null;
   contextLimit: number;
   /** 编辑历史消息重发的在编消息（null 表示不在编辑态）。 */
@@ -54,6 +57,7 @@ export function ComposerDock({
   needsModel,
   saving,
   settings,
+  reasoning,
   usage,
   contextLimit,
   editingMessage,
@@ -196,6 +200,7 @@ export function ComposerDock({
           />
           <ThinkingMenu
             settings={settings}
+            reasoning={reasoning}
             disabled={busy || saving}
             onChange={(patch) => void onSettingsSave(patch)}
           />

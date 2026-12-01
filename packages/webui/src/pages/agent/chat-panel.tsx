@@ -2,6 +2,8 @@ import { AlertTriangle, ArrowDown, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useToast } from "@/components/ui/use-toast";
 import { useModels } from "@/lib/hooks";
+import { agentModelAPI } from "@/lib/agent/model-readiness";
+import { reconcileThinkingSetting, thinkingReconcileNotice } from "@/lib/agent/thinking";
 import type { Model, ModelSource } from "@/lib/types";
 import {
   agentUsageToTurn,
@@ -13,6 +15,7 @@ import {
 } from "@/lib/agent/types";
 import type { AgentLiveState } from "@/lib/agent/use-agent-stream";
 import { cn } from "@/lib/utils";
+import useSWR from "swr";
 import { useComposerAttachments } from "./use-composer-attachments";
 import { MessageStream } from "./message-stream";
 import { ApprovalCard, PlanConfirmCard, QuestionCard } from "./approval-cards";
@@ -116,6 +119,27 @@ export function ChatPanel({
       model.name === settings.modelName,
   );
   const contextLimit = selectedModel?.maxTokens ?? 0;
+  const { data: readiness } = useSWR("agent-model-readiness", agentModelAPI.list);
+  const reasoning = readiness?.find(
+    (item) =>
+      item.sourceId === settings.modelSourceId &&
+      item.modelName === settings.modelName,
+  )?.reasoning;
+
+  // 所选模型的思考能力到达后，会话里不被支持的思考设置自动改一次（每个组合只尝试一次）。
+  const reconciledKeyRef = useRef("");
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  useEffect(() => {
+    if (turnPending || !reasoning) return;
+    const reconcile = reconcileThinkingSetting(settings, reasoning);
+    if (!reconcile) return;
+    const key = `${session.id}|${settings.modelSourceId}|${settings.modelName}|${String(settings.thinkingEnabled)}|${settings.thinkingEffort ?? ""}`;
+    if (reconciledKeyRef.current === key) return;
+    reconciledKeyRef.current = key;
+    void onSettingsChange({ settings: reconcile.settings });
+    notifyRef.current(thinkingReconcileNotice(settings.modelName, reconcile));
+  }, [onSettingsChange, reasoning, session.id, settings, turnPending]);
 
   // 未发送内容回写本机缓存：300ms 尾随防抖（附件可达数 MB，逐键全量
   // structured clone + 写盘太重）。首次渲染跳过：那时的值就是刚读出的草稿。
@@ -216,9 +240,18 @@ export function ChatPanel({
   }, [live.error, live.running]);
 
   const handleModelSelect = (source: ModelSource, model: Model) => {
+    const target = readiness?.find(
+      (item) => item.sourceId === source.id && item.modelId === model.id,
+    )?.reasoning;
+    const reconcile = reconcileThinkingSetting(settings, target);
     void onSettingsChange({
-      settings: { modelSourceId: source.id, modelName: model.name },
+      settings: {
+        modelSourceId: source.id,
+        modelName: model.name,
+        ...reconcile?.settings,
+      },
     });
+    if (reconcile) notify(thinkingReconcileNotice(model.name, reconcile));
   };
 
   const handleSubmit = () => {
@@ -471,6 +504,7 @@ export function ChatPanel({
             needsModel={needsModel}
             saving={isSavingSettings}
             settings={settings}
+            reasoning={reasoning}
             usage={usageStat}
             contextLimit={contextLimit}
             editingMessage={editingMessage}
