@@ -18,7 +18,7 @@ Status: implemented
 
 续接在转换之前取得父节点切片（`prepareParentNodesSlice`）。只有当模型组只有一个候选、该切片未被保留（`retainsParentNodes()`）、不需要恢复且不涉及缓存合成时，才授予 `WithOwnedInput()`；历史仍在持有期间，转换拿到的是一份不得改写的请求。
 
-`tightenSetupGC` 只从 `New` 与 `initializeProtocolRuntime` 调用。A2A 流 goroutine 改为通过 `logging.Error()` 报告 panic。
+`tightenSetupGC` 只从 `initializeProtocolRuntime` 调用（2026-12-01 起 `New` 不再调用它，预算改为 40 / 48 MiB，见[启动 GC 预算](../performance/2026-11-30-startup-gc-budget-and-conversion-memo.zh.md)）。A2A 流 goroutine 改为通过 `logging.Error()` 报告 panic。
 
 候选以 API key 的 16 字节摘要（`credentialDigest`，取其 SHA-256 的前 16 字节）而非 key 本身为键。两个转换缓存都以 1024 条为上限，沿用计划缓存已有的重置方式：表满之后，下一次插入从只含新条目的新表开始。`shortTokenHashCache` 改为互斥锁保护的表，上限 4096 条，满了整表丢弃。键仍是原始 token，因为这个缓存存在的意义就是省掉每请求一次 SHA-256。
 
@@ -31,7 +31,7 @@ Status: implemented
 ## Testing
 
 - `TestGatewaySingleCandidateKeepsClientRequest` 覆盖 chat 与 Anthropic 入口，上游分别为同协议与跨协议。它要求响应 `model` 是所请求的模型组，用量记录的 `systemStructure.before` 是客户端的结构。
-- `TestSetupGCTighteningStaysOutsideServingHandlers` 解析包内每个非测试文件，要求 `tightenSetupGC` 的调用者恰好是 `New` 与 `initializeProtocolRuntime`：一个 `internal/architecture` 风格的源码守卫。
+- `TestSetupGCTighteningStaysOutsideServingHandlers` 解析包内每个非测试文件，要求 `tightenSetupGC` 的调用者恰好是 `initializeProtocolRuntime`：一个 `internal/architecture` 风格的源码守卫。
 - `TestA2AStreamPanicIsLoggedAtDefaultLevel` 使用事件迭代器会 panic 的 handler，要求默认级别下有报告，且客户端收到 `-32603`。
 - `TestShutdownFlushesQueuedUsage` 跨多个批次排入 300 条记录，要求关停时全部落库。
 
@@ -49,4 +49,4 @@ Status: implemented
 
 别名、结构诊断和续接父节点摘要重新描述客户端的请求。管理端保存不再拖慢推理，A2A 流的 panic 在默认日志级别可见。每次候选查询多付出几纳秒的 hash 计算，明文 provider key 也不再长期留在 map 键里。同一代际内经历多次发布之后，转换缓存会重建而不再无限增长；重建很便宜（`makeGatewayCandidate`）。`shortTokenHashCache` 仍以原始 token 为键，最多 4096 个，写满时丢掉全部历史。
 
-一项观察保持未决、未修复：以 Gemini 为后端时，Agent 默认的会话设置（关闭思考、effort 为空）会被映射以 `invalid thinking level` 拒绝；显式设置 `thinkingEnabled` 与 `thinkingEffort` 则可用。`TestAgentTurnAcrossPresetBackends` 显式设置了两者。
+本 note 曾记录一项未决观察：以 Gemini 为后端时，Agent 默认的会话设置会被以 `invalid thinking level` 拒绝。2026-12-01 已解决，见[预置包的两处长期缺陷](2026-11-30-preset-thinking-and-system-guard.zh.md)与[Agent 思考三态](../feature/2026-11-30-agent-thinking-tri-state.zh.md)。

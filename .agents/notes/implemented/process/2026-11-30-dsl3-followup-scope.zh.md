@@ -43,7 +43,7 @@ Owner 于 2026-11-30 决定：schema 5 / DSL 3 引擎是权威实现。
 - `TestAuthDomainsAreIsolated`；
 - `TestGatewayErrorClassesReachEveryClientProtocol`：32 个精确信封，八个错误类别乘四个入口。
 
-没有写的——曾计划，后因缺少廉价夹具而放弃：A2A `message/send` 直至 `completed`、WebSocket 会话回放、资源限制的恰好命中与 +1 边界。
+A2A `message/send` 直至 `completed`、WebSocket 会话回放、资源限制的恰好命中与 +1 边界最初因缺少廉价夹具而没有写；2026-12-01 补齐：`TestA2AMessageSendCompletes`（两种线协议版本）、`TestGatewayWebSocketSessionReplay`（真实回环上的双向帧与用量）、`TestProtocolResourceLimitBoundaries`。
 
 ## Alternatives considered
 

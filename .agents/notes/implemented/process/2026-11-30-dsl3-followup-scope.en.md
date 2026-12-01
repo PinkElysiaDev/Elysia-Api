@@ -43,7 +43,7 @@ Added, each guarding a fix or a high-risk path:
 - `TestAuthDomainsAreIsolated`;
 - `TestGatewayErrorClassesReachEveryClientProtocol`: 32 exact envelopes, eight error classes over four ingresses.
 
-Not written — planned, then dropped for lack of a cheap fixture: A2A `message/send` through to `completed`, WebSocket session replay, and the exact and +1 boundaries of resource limits.
+A2A `message/send` through to `completed`, WebSocket session replay and the exact and +1 boundaries of resource limits were first left out for lack of a cheap fixture; they were added on 2026-12-01: `TestA2AMessageSendCompletes` (both wire versions), `TestGatewayWebSocketSessionReplay` (frames both ways over a real loopback, plus usage) and `TestProtocolResourceLimitBoundaries`.
 
 ## Alternatives considered
 

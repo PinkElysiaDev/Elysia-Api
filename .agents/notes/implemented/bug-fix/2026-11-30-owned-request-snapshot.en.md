@@ -18,7 +18,7 @@ The same PR added three more defects:
 
 The continuation takes its parent-node slice before the conversion (`prepareParentNodesSlice`). `WithOwnedInput()` is granted only when the group has one candidate, that slice is not retained (`retainsParentNodes()`), no recovery is needed and no cache synthesis applies; while the history is held, the conversion receives a request it may not rewrite.
 
-`tightenSetupGC` is called only from `New` and `initializeProtocolRuntime`. The A2A stream goroutine reports its panic through `logging.Error()`.
+Since 2026-12-01 `tightenSetupGC` is called only from `initializeProtocolRuntime` (with a 40 / 48 MiB budget; see [the startup GC budget note](../performance/2026-11-30-startup-gc-budget-and-conversion-memo.en.md)). The A2A stream goroutine reports its panic through `logging.Error()`.
 
 Candidates are keyed by a 16-byte digest of the API key (`credentialDigest`, the first 16 bytes of its SHA-256) instead of the key itself. Both conversion caches are capped at 1024 entries with the reset the plan cache already uses: once a table is full, the next insert starts a new table holding only the new entry. `shortTokenHashCache` becomes a mutex-guarded table capped at 4096 entries and dropped whole when full. Its key stays the raw token, because the cache exists to skip one SHA-256 per request.
 
@@ -31,7 +31,7 @@ Candidates are keyed by a 16-byte digest of the API key (`credentialDigest`, the
 ## Testing
 
 - `TestGatewaySingleCandidateKeepsClientRequest` covers chat and Anthropic ingress with same- and cross-protocol upstreams. It requires the response `model` to be the requested group and the usage record's `systemStructure.before` to be the client's structure.
-- `TestSetupGCTighteningStaysOutsideServingHandlers` parses every non-test file of the package and requires the callers of `tightenSetupGC` to be exactly `New` and `initializeProtocolRuntime`: a source guard in the style of `internal/architecture`.
+- `TestSetupGCTighteningStaysOutsideServingHandlers` parses every non-test file of the package and requires the callers of `tightenSetupGC` to be exactly `initializeProtocolRuntime`: a source guard in the style of `internal/architecture`.
 - `TestA2AStreamPanicIsLoggedAtDefaultLevel` serves a handler whose event iterator panics, and requires the report at the default level and the `-32603` reply.
 - `TestShutdownFlushesQueuedUsage` queues 300 records across more than one batch and requires all of them persisted at shutdown.
 
@@ -49,4 +49,4 @@ Each was checked to fail on the unfixed code first; the request test does so wit
 
 The alias, the structure diagnostic and the continuation parent digest describe the client's request again. Admin saves no longer throttle inference, and an A2A stream panic is visible at the default log level. Each candidate lookup pays a few nanoseconds of hashing, and raw provider keys no longer sit in long-lived map keys. After many publications within one generation the conversion caches are rebuilt rather than grown without bound; rebuilding is cheap (`makeGatewayCandidate`). `shortTokenHashCache` still keeps raw tokens as keys, up to 4096 of them, and loses its whole history when it fills.
 
-One observation stays open and unfixed: with a Gemini backend, the Agent's default session settings (thinking off, empty effort) are rejected by the mapping with `invalid thinking level`; explicit `thinkingEnabled` and `thinkingEffort` work. `TestAgentTurnAcrossPresetBackends` sets both.
+This note used to record one open observation: with a Gemini backend, the Agent's default session settings were rejected with `invalid thinking level`. It was resolved on 2026-12-01; see [two long-standing preset defects](2026-11-30-preset-thinking-and-system-guard.en.md) and [the tri-state thinking setting](../feature/2026-11-30-agent-thinking-tri-state.en.md).
