@@ -24,7 +24,7 @@ Owner 于 2026-11-30 决定：schema 5 / DSL 3 引擎是权威实现。
 
 ### 生成代码
 
-`backend/protocol/builtin/packages.go` 中的 `//go:generate go run ../../internal/protocolgen` 重新生成预置编解码器。`protocolgen` 与 `expressionencode` 都接受 `--check` 以报告过期输出；编解码器检查与 `TestNativeCodecsAreUpToDate` 背后都是 `codegen.StaleCodecs`。CI 有两步守卫：“Generated codecs are up to date”（`go generate .` 加 `git diff --exit-code`）与“Expression encoder is up to date”（`--check`）。`coreplan` 与 `semanticmeter` 生成器目前无法重新生成各自的输出：它们会产出带包限定名的 `diagnostic.` 类型名却不导入该包，结果无法编译。这些生成文件继续手工维护，CI 步骤也不运行它们。
+`backend/protocol/builtin/packages.go` 中的 `//go:generate go run ../../internal/protocolgen` 重新生成预置编解码器。`protocolgen` 与 `expressionencode` 都接受 `--check` 以报告过期输出；编解码器检查与 `TestNativeCodecsAreUpToDate` 背后都是 `codegen.StaleCodecs`。CI 有四步守卫：“Generated codecs are up to date”（`go generate .` 加 `git diff --exit-code`）、“Core plan is up to date”、“Semantic meter is up to date” 与 “Expression encoder is up to date”（后三步为 `--check`）。`coreplan` 与 `semanticmeter` 曾无法复现各自的输出：它们靠字符串替换剥 `protocol.` 前缀，`diagnostic` 子包拆分后 `diagnostic.` 限定名留在了输出里，结果无法编译。2026-12-01 改为按 `PkgPath` 识别来源包并使用包内别名后，五个生成文件与已提交内容逐字节一致。
 
 ### 历史文档与 CI
 
@@ -57,4 +57,4 @@ Owner 于 2026-11-30 决定：schema 5 / DSL 3 引擎是权威实现。
 
 ## Consequences
 
-测试套件小而信号强。引擎没有对等性证据，被问到时必须如实说明。为 DSL 2 编写的自定义协议若不能迁移，只能手工重写。两个生成器在修正其输出之前仍不可复现。
+测试套件小而信号强。引擎没有对等性证据，被问到时必须如实说明。为 DSL 2 编写的自定义协议若不能迁移，只能手工重写。

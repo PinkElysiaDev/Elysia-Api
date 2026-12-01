@@ -30,7 +30,26 @@ func (g *generator) id(t reflect.Type) int {
 	g.types = append(g.types, t)
 	return id
 }
-func local(t reflect.Type) string                    { return strings.ReplaceAll(t.String(), "protocol.", "") }
+
+// local names a core type the way package protocol spells it: core and
+// diagnostic types through their local aliases, composites element by element.
+func local(t reflect.Type) string {
+	switch t.PkgPath() {
+	case reflect.TypeFor[p.Value]().PkgPath(), reflect.TypeFor[p.Direction]().PkgPath():
+		return t.Name()
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		return "*" + local(t.Elem())
+	case reflect.Slice:
+		return "[]" + local(t.Elem())
+	case reflect.Array:
+		return "[" + strconv.Itoa(t.Len()) + "]" + local(t.Elem())
+	case reflect.Map:
+		return "map[" + local(t.Key()) + "]" + local(t.Elem())
+	}
+	return t.String()
+}
 func (g *generator) line(format string, args ...any) { fmt.Fprintf(&g.output, format+"\n", args...) }
 
 func main() {

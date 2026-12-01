@@ -77,4 +77,4 @@ Whole-document `visit` / `reject` stopped being an obstacle: a region declaratio
 
 ## Deferred
 
-There is no byte-for-byte parity oracle and no differential fuzzing against the old engine, and the `coreplan` and `semanticmeter` generators cannot reproduce their outputs. [DSL 3 follow-up scope](../process/2026-11-30-dsl3-followup-scope.en.md) records why these stay open.
+There is no byte-for-byte parity oracle and no differential fuzzing against the old engine. [DSL 3 follow-up scope](../process/2026-11-30-dsl3-followup-scope.en.md) records why these stay open.

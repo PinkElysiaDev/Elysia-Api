@@ -24,7 +24,7 @@ Legacy drafts that cannot migrate are no longer supported. The panel shows them 
 
 ### Generated code
 
-`//go:generate go run ../../internal/protocolgen` in `backend/protocol/builtin/packages.go` regenerates the shipped codecs. `protocolgen` and `expressionencode` both take `--check` to report stale output, and `codegen.StaleCodecs` is the comparison behind the codec check and behind `TestNativeCodecsAreUpToDate`. Two CI steps guard this: "Generated codecs are up to date" (`go generate .` then `git diff --exit-code`) and "Expression encoder is up to date" (`--check`). The `coreplan` and `semanticmeter` generators cannot regenerate their outputs today: they emit package-qualified `diagnostic.` type names without importing the package, so the result does not compile. Those generated files stay hand-maintained, and the CI steps do not run them.
+`//go:generate go run ../../internal/protocolgen` in `backend/protocol/builtin/packages.go` regenerates the shipped codecs. `protocolgen` and `expressionencode` both take `--check` to report stale output, and `codegen.StaleCodecs` is the comparison behind the codec check and behind `TestNativeCodecsAreUpToDate`. Four CI steps guard this: "Generated codecs are up to date" (`go generate .` then `git diff --exit-code`), "Core plan is up to date", "Semantic meter is up to date" and "Expression encoder is up to date" (the last three run `--check`). `coreplan` and `semanticmeter` could not reproduce their outputs: they stripped the `protocol.` prefix by string replacement, so after the `diagnostic` subpackage split the `diagnostic.` qualifier stayed in the output and the result did not compile. Since 2026-12-01 they identify the defining package through `PkgPath` and use the local aliases; the five generated files now match the committed content byte for byte.
 
 ### Historical docs and CI
 
@@ -57,4 +57,4 @@ Not written — planned, then dropped for lack of a cheap fixture: A2A `message/
 
 ## Consequences
 
-The suite is small and high-signal. There is no parity evidence for the engine, and that has to be said whenever it is asked about. Custom protocols authored for DSL 2 must be rewritten by hand when they do not migrate. Two generators remain non-reproducible until their emission is fixed.
+The suite is small and high-signal. There is no parity evidence for the engine, and that has to be said whenever it is asked about. Custom protocols authored for DSL 2 must be rewritten by hand when they do not migrate.

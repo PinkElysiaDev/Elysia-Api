@@ -40,6 +40,12 @@ jobs:
       - name: Expression encoder is up to date
         working-directory: backend/protocol
         run: go run ../internal/expressionencode --check
+      - name: Core plan is up to date
+        working-directory: backend/protocol
+        run: go run -tags=coreplan_bootstrap ../internal/coreplan --check
+      - name: Semantic meter is up to date
+        working-directory: backend/protocol
+        run: go run -tags=semanticmeter_bootstrap ../internal/semanticmeter --check
       - id: protocol-check
         name: Full non-race suite (bounded independent server shards)
         run: |

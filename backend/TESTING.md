@@ -88,11 +88,14 @@ go test ./server -run '^TestShutdownFlushesQueuedUsage$' -count=1
 go test ./protocol/builtin -run '^TestNativeCodecsAreUpToDate$' -count=1
 # 修改内置包的 spec.json / mapping.json 之后重新生成 AOT 编解码器
 (cd protocol/builtin && go generate .)
-# Expression 写入器
+# 核心计划、语义计量器与 Expression 写入器；修改核心模型后用 go generate 重新生成
+(cd protocol && go generate)
+(cd protocol && go run -tags=coreplan_bootstrap ../internal/coreplan --check)
+(cd protocol && go run -tags=semanticmeter_bootstrap ../internal/semanticmeter --check)
 (cd protocol && go run ../internal/expressionencode --check)
 ```
 
-CI 运行同样的两步检查。`coreplan` 与 `semanticmeter` 生成器目前无法复现其产物（输出早于 `diagnostic` 子包拆分，重新生成后不能编译），对应的 `*_generated.go` 按手写代码对待。
+CI 运行同样的四步检查。`coreplan` 与 `semanticmeter` 按包路径为类型命名：`protocol` 与 `diagnostic` 的类型使用包内别名，其余类型带限定名。
 
 ## 并行与隔离
 

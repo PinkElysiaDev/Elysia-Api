@@ -77,4 +77,4 @@ Status: implemented
 
 ## Deferred
 
-没有针对旧引擎的逐字节对等性 oracle，也没有差分 fuzz；`coreplan` 与 `semanticmeter` 生成器无法复现各自的输出。为何保持未决见 [DSL 3 后续范围](../process/2026-11-30-dsl3-followup-scope.zh.md)。
+没有针对旧引擎的逐字节对等性 oracle，也没有差分 fuzz。为何保持未决见 [DSL 3 后续范围](../process/2026-11-30-dsl3-followup-scope.zh.md)。
