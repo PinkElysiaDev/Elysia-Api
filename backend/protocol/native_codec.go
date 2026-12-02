@@ -3039,9 +3039,6 @@ func NativeEncodeAnthropicResponse(ctx context.Context, compiled *Compiled, resp
 	return Value{}, false, nil
 }
 
-// suppress unused import warning if strings is not directly called
-var _ = strings.Clone
-
 // --- native_codec_streams.go ---
 
 func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidation, frame Value, options EvaluationContext, cfg NativeAnthropicStreamConfig) (*EventFrame, bool, error) {

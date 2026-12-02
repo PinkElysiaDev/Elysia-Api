@@ -3,7 +3,6 @@
 package builtin
 
 import (
-	"embed"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,13 +13,14 @@ import (
 const mappingSeparator = `,"mapping":`
 
 //go:generate go run ../../internal/protocolgen
-//go:embed packages/*/spec.json packages/*/mapping.json
-var packagesFS embed.FS
+
+// The sources are embedded once, by the protocol package.
+var packagesFS = p.EmbeddedPresetSources()
 
 // Packages returns the shipped Spec/Mapping pairs as complete authored packages.
 // Their static samples still require verification before a revision is activated.
 func Packages() ([]p.Value, error) {
-	entries, err := packagesFS.ReadDir("packages")
+	entries, err := packagesFS.ReadDir("builtin/packages")
 	if err != nil {
 		return nil, err
 	}
@@ -36,11 +36,11 @@ func Packages() ([]p.Value, error) {
 }
 
 func readPackage(name string) (p.Value, error) {
-	spec, err := packagesFS.ReadFile("packages/" + name + "/spec.json")
+	spec, err := packagesFS.ReadFile("builtin/packages/" + name + "/spec.json")
 	if err != nil {
 		return p.Value{}, err
 	}
-	mapping, err := packagesFS.ReadFile("packages/" + name + "/mapping.json")
+	mapping, err := packagesFS.ReadFile("builtin/packages/" + name + "/mapping.json")
 	if err != nil {
 		return p.Value{}, err
 	}

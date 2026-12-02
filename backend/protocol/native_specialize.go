@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strconv"
 	"unsafe"
 
 	"github.com/elysia-api/backend/protocol/native"
@@ -1101,6 +1100,3 @@ func NativeEncodeGenericResponse(ctx context.Context, compiled *Compiled, respon
 	}
 	return Value{}, false, nil
 }
-
-// Keep unused strconv reference out — helper for future generated codecs.
-var _ = strconv.Itoa

@@ -1013,7 +1013,7 @@ func decodeProtocolPackageValue(value Value, limits Limits) (ProtocolPackage, er
 	if value.Len() > limits.BufferBytes {
 		return ProtocolPackage{}, fmt.Errorf("protocol package exceeds buffer limit")
 	}
-	if !jsonutil.Valid([]byte(value.raw)) {
+	if !jsonutil.ValidString(value.raw) {
 		return ProtocolPackage{}, fmt.Errorf("invalid JSON value")
 	}
 	return decodeValidatedPackageSource(value, limits)

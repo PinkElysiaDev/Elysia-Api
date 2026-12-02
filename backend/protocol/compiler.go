@@ -674,6 +674,13 @@ type presetCompilation struct {
 //go:embed builtin/packages/*/spec.json builtin/packages/*/mapping.json
 var embeddedPresetSources embed.FS
 
+// EmbeddedPresetSources returns the shipped package sources under
+// builtin/packages. Package builtin reads this copy instead of embedding the
+// same bytes again.
+func EmbeddedPresetSources() embed.FS {
+	return embeddedPresetSources
+}
+
 type embeddedPresetSource struct {
 	folder string
 	hash   [32]byte

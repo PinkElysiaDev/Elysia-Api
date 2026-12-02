@@ -236,13 +236,7 @@ func (compiler *expressionCompiler) compile(expression Expression, path string, 
 	if depth > compiler.limits.Depth || compiler.nodes > definitionLimits(compiler.limits).Nodes {
 		return nil, fmt.Errorf("%s exceeds expression depth or node limit (depth %d/%d, nodes %d/%d)", path, depth, compiler.limits.Depth, compiler.nodes, compiler.limits.Nodes)
 	}
-	var operation *OperationInfo
-	for index := range expressionOperations {
-		if expressionOperations[index].Name == expression.Op {
-			operation = &expressionOperations[index]
-			break
-		}
-	}
+	operation := expressionOperationInfo[expression.Op]
 	if operation == nil {
 		return nil, fmt.Errorf("%s/op: unsupported mapping operation %q", path, expression.Op)
 	}
@@ -1081,6 +1075,16 @@ var expressionFieldBits = func() map[string]expressionFieldMask {
 		fields[name] = 1 << index
 	}
 	return fields
+}()
+
+var expressionOperationInfo = func() map[string]*OperationInfo {
+	info := make(map[string]*OperationInfo, len(expressionOperations))
+	for index := range expressionOperations {
+		if _, seen := info[expressionOperations[index].Name]; !seen {
+			info[expressionOperations[index].Name] = &expressionOperations[index]
+		}
+	}
+	return info
 }()
 
 type expressionFieldContract struct{ allowed, required expressionFieldMask }
