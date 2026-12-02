@@ -18,16 +18,18 @@ var nativeAnthropicMessagesRespCfg = p.NativeResponseCodecConfig{
 }
 
 var nativeAnthropicMessagesStreamCfg = p.NativeAnthropicStreamConfig{
-	DecodeSlotResponse:  3,
-	DecodeIdxItems:      0,
-	DecodeNSContentBlk:  0,
-	DecodeEntTextBlock:  1,
-	EncodeSlotResponse:  9,
-	EncodeSlotModel:     6,
-	EncodeSlotHasFailed: 1,
-	EncodeIdxItems:      0,
-	EncodeNSContentBlk:  0,
-	EncodeEntTextBlock:  1,
+	DecodeSlotResponse:         3,
+	DecodeIdxItems:             0,
+	DecodeNSContentBlk:         0,
+	DecodeEntTextBlock:         1,
+	EncodeSlotResponse:         9,
+	EncodeSlotModel:            6,
+	EncodeSlotHasFailed:        1,
+	EncodeSlotTerminal:         10,
+	EncodeSlotMessageContainer: 5,
+	EncodeIdxItems:             0,
+	EncodeNSContentBlk:         0,
+	EncodeEntTextBlock:         1,
 }
 
 func init() {
@@ -50,6 +52,12 @@ func init() {
 		},
 		DecodeStreamFrame: func(ctx context.Context, v *p.WireStreamValidation, frame p.Value, options p.EvaluationContext) (*p.EventFrame, bool, error) {
 			return p.NativeDecodeAnthropicStreamFrame(ctx, v, frame, options, nativeAnthropicMessagesStreamCfg)
+		},
+		EncodeStreamEvent: func(ctx context.Context, compiled *p.Compiled, event *p.Event, options p.EvaluationContext) ([]p.Value, bool, error) {
+			return p.NativeEncodeAnthropicStreamEvent(ctx, compiled, event, options, nativeAnthropicMessagesStreamCfg)
+		},
+		ConsumeStreamReceipt: func(v *p.WireStreamValidation, receipt *p.NativeEventDeliveryReceipt) (bool, error) {
+			return p.NativeConsumeAnthropicReceipt(v, receipt, nativeAnthropicMessagesStreamCfg)
 		},
 	})
 }

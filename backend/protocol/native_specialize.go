@@ -72,16 +72,18 @@ func analyzeNativeIR(compiled *Compiled) *native.CompiledIR {
 	} else if isStructurallyAnthropic(compiled, meta, ir.Request) {
 		ir.Kernel = native.KernelAnthropic
 		ir.AnthropicStream = native.AnthropicStreamConfig{
-			DecodeSlotResponse:  meta.DecodeEventSlots["response"],
-			DecodeIdxItems:      meta.DecodeEventIndexes["items"],
-			DecodeNSContentBlk:  meta.DecodeStreamNS["content_block"],
-			DecodeEntTextBlock:  meta.DecodeStreamEntities["text_block"],
-			EncodeSlotResponse:  meta.EncodeEventSlots["response"],
-			EncodeSlotModel:     meta.EncodeEventSlots["model"],
-			EncodeSlotHasFailed: meta.EncodeEventSlots["hasFailed"],
-			EncodeIdxItems:      meta.EncodeEventIndexes["items"],
-			EncodeNSContentBlk:  meta.EncodeStreamNS["content_block"],
-			EncodeEntTextBlock:  meta.EncodeStreamEntities["text_block"],
+			DecodeSlotResponse:         meta.DecodeEventSlots["response"],
+			DecodeIdxItems:             meta.DecodeEventIndexes["items"],
+			DecodeNSContentBlk:         meta.DecodeStreamNS["content_block"],
+			DecodeEntTextBlock:         meta.DecodeStreamEntities["text_block"],
+			EncodeSlotResponse:         meta.EncodeEventSlots["response"],
+			EncodeSlotModel:            meta.EncodeEventSlots["model"],
+			EncodeSlotHasFailed:        meta.EncodeEventSlots["hasFailed"],
+			EncodeSlotTerminal:         meta.EncodeEventSlots["terminal"],
+			EncodeSlotMessageContainer: meta.EncodeEventSlots["messageContainer"],
+			EncodeIdxItems:             meta.EncodeEventIndexes["items"],
+			EncodeNSContentBlk:         meta.EncodeStreamNS["content_block"],
+			EncodeEntTextBlock:         meta.EncodeStreamEntities["text_block"],
 		}
 	}
 	return ir
@@ -526,6 +528,12 @@ func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
 			},
 			DecodeStreamFrame: func(ctx context.Context, v *WireStreamValidation, frame Value, options EvaluationContext) (*EventFrame, bool, error) {
 				return NativeDecodeAnthropicStreamFrame(ctx, v, frame, options, streamCfg)
+			},
+			EncodeStreamEvent: func(ctx context.Context, c *Compiled, ev *Event, options EvaluationContext) ([]Value, bool, error) {
+				return NativeEncodeAnthropicStreamEvent(ctx, c, ev, options, streamCfg)
+			},
+			ConsumeStreamReceipt: func(v *WireStreamValidation, receipt *NativeEventDeliveryReceipt) (bool, error) {
+				return NativeConsumeAnthropicReceipt(v, receipt, streamCfg)
 			},
 		}
 	default:

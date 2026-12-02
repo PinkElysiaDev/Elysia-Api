@@ -3,6 +3,10 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -264,4 +268,268 @@ func jsonEqual(t *testing.T, a, b string) bool {
 	ab, _ := json.Marshal(av)
 	bb, _ := json.Marshal(bv)
 	return string(ab) == string(bb)
+}
+
+func compileEmbeddedPreset(t *testing.T, folder string) *Compiled {
+	t.Helper()
+	value, err := embeddedPresetPackage(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler, err := NewCompiler(DefaultLimits(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, issues := compiler.Compile(value.Bytes())
+	if err := IssuesError(issues); err != nil {
+		t.Fatal(err)
+	}
+	return compiled
+}
+
+// relayToAnthropic relays raw source frames to the Anthropic target the way the
+// gateway does and returns the emitted frames with the output validation and
+// the encoder state left after delivery. mapping runs the declarative program
+// for every frame instead of the native text delta hooks.
+func relayToAnthropic(t *testing.T, source, target *Compiled, frames []string, mapping bool) ([]string, []NativeReceiptKind, *packageStreamValidation, *packageStreamState) {
+	t.Helper()
+	ctx := t.Context()
+	conv, err := ResolveConversionForPair(target, source, DefaultConversionPolicy(target, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := (EvaluationContext{Scope: Scope{Model: "m"}}).WithOperation("parity", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.State = NewEvaluationState()
+	defer base.State.Release()
+	base.Diagnostics = &DiagnosticSink{}
+	base.ClientOutput = &ClientOutput{}
+	route := (ConversionContext{Source: source.Identity(), Target: target.Identity(), Model: "m", Transport: SSE}).WithOperation(base).WithOwnedInput()
+	options := base.WithConversion(conv, route)
+	in, err := source.NewWireInputStreamValidation(options.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := target.NewWireStreamValidation(options.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options = options.WithOutputStream(out)
+	scope := NewWireValidationScope()
+	var emitted []string
+	var receipts []NativeReceiptKind
+	for _, raw := range frames {
+		value, err := ParseValueText(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := in.DecodeFrame(ctx, value, options.WithCrossProtocolStream())
+		if err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		frameRoute, err := conv.WithFrameUsage(route, frame.Events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var invocations []EventInvocation
+		for _, event := range frame.Events {
+			next, err := conv.Event(ctx, event, frameRoute, options.Diagnostics)
+			if err != nil {
+				t.Fatalf("convert %s: %v", raw, err)
+			}
+			invocations = append(invocations, EventInvocation{Event: next, ClientOutput: options.ClientOutput})
+		}
+		scope.Reset()
+		encodeOptions := options.WithSharedWireValidationScope(scope)
+		encodeOptions.disableNativeRegions = mapping
+		encoded, err := target.EncodeProjectedEvents(ctx, frame, invocations, encodeOptions)
+		if err != nil {
+			t.Fatalf("encode %s: %v", raw, err)
+		}
+		receipts = append(receipts, scope.receipt.Kind)
+		for _, outFrame := range encoded {
+			emitted = append(emitted, outFrame.Value.JSONString())
+			if err := out.ConsumeTransformed(ctx, outFrame.Value, outFrame.Value, encodeOptions); err != nil {
+				t.Fatalf("consume %s: %v", outFrame.Value.JSONString(), err)
+			}
+			if err := out.CommitDelivery(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return emitted, receipts, out.packageStream, base.State.packageStates[executionStateKey{compiled: target, direction: EncodeEvent}]
+}
+
+// The Anthropic text delta hooks must leave exactly what the mapping leaves:
+// the same frame bytes, the same output validation and the same encoder state,
+// for a same-protocol stream and for a cross-protocol one. The stream then
+// goes on through the mapping, so a hook-moved state has to stay usable.
+func TestAnthropicStreamTextDeltaMatchesMapping(t *testing.T) {
+	target := compileEmbeddedPreset(t, "anthropic")
+	// Plain ASCII, a non-ASCII letter, JSON escapes and an emoji outside the
+	// BMP, all as they appear on the wire.
+	deltas := []string{`Hello`, ` wörld`, `\n\"quoted\"`, ` 👋`}
+	anthropic := []string{
+		`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+	}
+	chat := []string{`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""}}]}`}
+	for _, delta := range deltas {
+		anthropic = append(anthropic, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"`+delta+`"}}`)
+		chat = append(chat, `{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"`+delta+`"}}]}`)
+	}
+	chat = append(chat,
+		`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}}`)
+	anthropic = append(anthropic,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}`,
+		`{"type":"message_stop"}`)
+	// Each pairing lists the source frames whose single event is a steady text
+	// delta: the hooks must take exactly those and leave the rest to the mapping.
+	for _, test := range []struct {
+		name   string
+		source *Compiled
+		frames []string
+		deltas []int
+	}{
+		{"anthropic to anthropic", target, anthropic, []int{2, 3, 4, 5}},
+		// The first chat content chunk also opens the item, so the mapping keeps it.
+		{"chat to anthropic", compileEmbeddedPreset(t, "openai-chat"), chat, []int{2, 3, 4}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mapping, mappingReceipts, mappingOut, mappingState := relayToAnthropic(t, test.source, target, test.frames, true)
+			native, nativeReceipts, nativeOut, nativeState := relayToAnthropic(t, test.source, target, test.frames, false)
+			hooked := map[int]bool{}
+			for _, index := range test.deltas {
+				hooked[index] = true
+			}
+			for index := range test.frames {
+				want := NativeReceiptNone
+				if hooked[index] {
+					want = NativeReceiptAnthropicTextDelta
+				}
+				if mappingReceipts[index] != NativeReceiptNone || nativeReceipts[index] != want {
+					t.Fatalf("source frame %d: receipts mapping %v, native %v; want none and %v", index, mappingReceipts[index], nativeReceipts[index], want)
+				}
+			}
+			if len(mapping) != len(native) {
+				t.Fatalf("frames: mapping %d, native %d", len(mapping), len(native))
+			}
+			for index := range mapping {
+				if mapping[index] != native[index] {
+					t.Fatalf("frame %d: mapping %s, native %s", index, mapping[index], native[index])
+				}
+			}
+			for _, state := range []struct {
+				name    string
+				mapping any
+				native  any
+			}{
+				{"output validation", mappingOut, nativeOut},
+				{"encoder state", mappingState, nativeState},
+			} {
+				mapping, native := reflect.ValueOf(state.mapping), reflect.ValueOf(state.native)
+				if differences := stateDifferences(state.name, mapping.Elem(), native.Elem()); len(differences) != 0 {
+					t.Fatalf("native stream hooks diverge from the mapping: %s", strings.Join(differences, "; "))
+				}
+			}
+		})
+	}
+}
+
+// stateDifferences names the leaf paths where two stream states disagree, so a
+// parity failure points at the field instead of dumping both states.
+func stateDifferences(path string, a, b reflect.Value) []string {
+	if !a.IsValid() || !b.IsValid() {
+		if a.IsValid() != b.IsValid() {
+			return []string{path}
+		}
+		return nil
+	}
+	if a.Type() != b.Type() {
+		return []string{path + " (type)"}
+	}
+	switch a.Kind() {
+	case reflect.Pointer:
+		if a.IsNil() || b.IsNil() || a.Pointer() == b.Pointer() {
+			if a.IsNil() != b.IsNil() {
+				return []string{path}
+			}
+			return nil
+		}
+		return stateDifferences(path, a.Elem(), b.Elem())
+	case reflect.Interface:
+		if a.IsNil() || b.IsNil() {
+			if a.IsNil() != b.IsNil() {
+				return []string{path}
+			}
+			return nil
+		}
+		return stateDifferences(path, a.Elem(), b.Elem())
+	case reflect.Struct:
+		var differences []string
+		for index := 0; index < a.NumField(); index++ {
+			differences = append(differences, stateDifferences(path+"."+a.Type().Field(index).Name, a.Field(index), b.Field(index))...)
+		}
+		return differences
+	case reflect.Slice, reflect.Array:
+		if a.Len() != b.Len() {
+			if a.Kind() == reflect.Slice && a.IsNil() != b.IsNil() {
+				return []string{fmt.Sprintf("%s (nil %v vs %v)", path, a.IsNil(), b.IsNil())}
+			}
+			return []string{fmt.Sprintf("%s (len %d vs %d)", path, a.Len(), b.Len())}
+		}
+		var differences []string
+		for index := 0; index < a.Len(); index++ {
+			differences = append(differences, stateDifferences(fmt.Sprintf("%s[%d]", path, index), a.Index(index), b.Index(index))...)
+		}
+		return differences
+	case reflect.Map:
+		if a.Len() != b.Len() || a.IsNil() != b.IsNil() {
+			return []string{fmt.Sprintf("%s (len %d vs %d)", path, a.Len(), b.Len())}
+		}
+		var differences []string
+		for _, key := range a.MapKeys() {
+			differences = append(differences, stateDifferences(path+"["+stateKey(key)+"]", a.MapIndex(key), b.MapIndex(key))...)
+		}
+		return differences
+	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
+		if a.Pointer() != b.Pointer() {
+			return []string{path}
+		}
+	case reflect.String:
+		if a.String() != b.String() {
+			return []string{fmt.Sprintf("%s (%q vs %q)", path, a.String(), b.String())}
+		}
+	case reflect.Bool:
+		if a.Bool() != b.Bool() {
+			return []string{fmt.Sprintf("%s (%v vs %v)", path, a.Bool(), b.Bool())}
+		}
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		if a.Int() != b.Int() {
+			return []string{fmt.Sprintf("%s (%d vs %d)", path, a.Int(), b.Int())}
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		if a.Uint() != b.Uint() {
+			return []string{fmt.Sprintf("%s (%d vs %d)", path, a.Uint(), b.Uint())}
+		}
+	case reflect.Float32, reflect.Float64:
+		if a.Float() != b.Float() {
+			return []string{fmt.Sprintf("%s (%v vs %v)", path, a.Float(), b.Float())}
+		}
+	}
+	return nil
+}
+
+func stateKey(key reflect.Value) string {
+	switch key.Kind() {
+	case reflect.String:
+		return key.String()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return strconv.FormatInt(key.Int(), 10)
+	}
+	return "?"
 }

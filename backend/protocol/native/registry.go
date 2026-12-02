@@ -35,9 +35,14 @@ type AnthropicStreamConfig struct {
 	EncodeSlotResponse  int
 	EncodeSlotModel     int
 	EncodeSlotHasFailed int
-	EncodeIdxItems      int
-	EncodeNSContentBlk  int
-	EncodeEntTextBlock  int
+	// EncodeSlotTerminal and EncodeSlotMessageContainer bound the steady-state
+	// text delta encoder: no frame follows a terminal, and a delta belongs to
+	// the open message container.
+	EncodeSlotTerminal         int
+	EncodeSlotMessageContainer int
+	EncodeIdxItems             int
+	EncodeNSContentBlk         int
+	EncodeEntTextBlock         int
 }
 
 // OpenAIChatStreamConfig holds compile-time slot, index, and entity IDs

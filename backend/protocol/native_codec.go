@@ -3533,6 +3533,213 @@ func NativeConsumeOpenAIChatReceipt(v *WireStreamValidation, receipt *NativeEven
 }
 
 // ============================================================================
+// Anthropic — Native Stream Text Delta Encoder & Receipt (relay steady state)
+// ============================================================================
+
+// anthropicBodyChannel and anthropicTextDeltaPath name the mapping's own
+// trackers: the item body that track_text maintains, and the payload location
+// that validation records on the content block.
+const (
+	anthropicBodyChannel   = "body"
+	anthropicTextDeltaPath = "/delta/text"
+)
+
+// nativeSlotUnset reports a state slot that still holds no value: absent, an
+// empty string, false or null all mean the slot's update has not run.
+func nativeSlotUnset(raw string) bool {
+	return raw == "" || raw == `""` || raw == "false" || raw == "null"
+}
+
+// NativeEncodeAnthropicStreamEvent writes a steady-state text delta straight to
+// an Anthropic content_block_delta frame. Once the mapping has opened the
+// message and the block, such a delta only advances the item's body tracker;
+// every other event is left to the mapping.
+func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, event *Event, options EvaluationContext, cfg NativeAnthropicStreamConfig) ([]Value, bool, error) {
+	if !NativeCanFastPath(ctx, options) || event == nil || options.State == nil {
+		return nil, false, nil
+	}
+	if event.Type != ItemDelta || event.SchemaVersion != ProtocolCoreVersion ||
+		event.Native != nil || event.Item != nil || event.Response != nil || event.Request != nil ||
+		event.Usage != nil || event.Media != nil || !event.Error.IsZero() || event.Unmapped != nil ||
+		len(event.Metadata) != 0 || event.Collection != "" || event.rangeOrigin != nil ||
+		event.omittedAuxiliary != nil || event.omittedControl != nil || event.auxiliary != nil || event.controlReceipt != nil ||
+		event.continuation != nil || event.Control != nil || event.prelude != nil || !event.CallID.IsZero() ||
+		!event.Delta.IsStringValue() || event.ItemID.IsZero() {
+		return nil, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, true, err
+	}
+	limits := compiled.wireLimits(ctx, EncodeEvent)
+	if len(event.Delta.raw) > limits.BufferBytes || len(compiled.mappings[EncodeEvent].deliveryRanges) != 0 ||
+		len(compiled.mappings[EncodeEvent].semanticRanges) != 0 {
+		return nil, false, nil
+	}
+	key := executionStateKey{compiled: compiled, direction: EncodeEvent}
+	prevState := options.State.packageStates[key]
+	if prevState == nil || prevState.scope != options.Scope || len(prevState.slotRegions) != 0 || prevState.hasTerminal ||
+		prevState.primitives == nil || prevState.primitives.identities == nil {
+		return nil, false, nil
+	}
+	slots := prevState.slots
+	if cfg.EncodeSlotHasFailed >= len(slots) || cfg.EncodeSlotTerminal >= len(slots) ||
+		cfg.EncodeSlotMessageContainer >= len(slots) || cfg.EncodeSlotResponse >= len(slots) || cfg.EncodeIdxItems >= len(prevState.indexes) {
+		return nil, false, nil
+	}
+	if slots[cfg.EncodeSlotHasFailed].raw == "true" || !nativeSlotUnset(slots[cfg.EncodeSlotTerminal].raw) {
+		return nil, false, nil
+	}
+	if !event.ResponseID.IsZero() && slots[cfg.EncodeSlotResponse].raw != event.ResponseID.raw {
+		return nil, false, nil
+	}
+	container := slots[cfg.EncodeSlotMessageContainer].raw
+	if !nativeHasBoolField(container, "isFinished", false) {
+		return nil, false, nil
+	}
+	itemIDStr, ok := NativeUnwrapPlainString(event.ItemID.raw)
+	if !ok || itemIDStr == "" {
+		return nil, false, nil
+	}
+	aliases := prevState.primitives.identities.aliases
+	itemKey := aliases["item:"+itemIDStr]
+	if itemKey == "" {
+		return nil, false, nil
+	}
+	if event.Index != nil {
+		if *event.Index < 0 {
+			return nil, false, nil
+		}
+		if bound := aliases["index:"+strconv.Itoa(*event.Index)]; bound != "" && bound != itemKey {
+			return nil, false, nil
+		}
+	}
+	if !event.ParentID.IsZero() {
+		parent, plain := NativeUnwrapPlainString(event.ParentID.raw)
+		if !plain || !nativeHasStringField(container, "id", parent) {
+			return nil, false, nil
+		}
+	}
+	record, exists := prevState.indexes[cfg.EncodeIdxItems][itemKey]
+	if !exists || !nativeHasStringField(record.raw, "kind", "text") || !nativeHasBoolField(record.raw, "hasStarted", true) ||
+		!nativeHasBoolField(record.raw, "isFinished", false) {
+		return nil, false, nil
+	}
+	indexRaw, ok := nativeExtractRawField(record.raw, "index")
+	if !ok {
+		return nil, false, nil
+	}
+	if index, ok := NativeParseInt64(indexRaw); !ok || index < 0 {
+		return nil, false, nil
+	}
+	tracker := prevState.primitives.texts[streamTrackKey{channel: anthropicBodyChannel, item: itemKey}]
+	if tracker == nil {
+		// Let the mapping open the block and create the tracker.
+		return nil, false, nil
+	}
+	textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
+	if !textPlain {
+		var err error
+		textStr, err = readString(event.Delta)
+		if err != nil {
+			return nil, false, nil
+		}
+	}
+	if textStr == "" {
+		return nil, false, nil
+	}
+	var frameVal Value
+	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
+		// Same-protocol clean native replay: preserve exact upstream wire bytes.
+		frameVal = options.observedNativeFrame
+	} else {
+		est := 64 + len(event.Delta.raw) + len(indexRaw)
+		if est > limits.BufferBytes {
+			return nil, false, nil
+		}
+		buf := make([]byte, 0, est)
+		buf = append(buf, `{"delta":{"text":`...)
+		if textPlain && wireSpanStringUnchanged(textStr) {
+			buf = append(buf, event.Delta.raw...)
+		} else {
+			buf = NativeAppendJSONString(buf, textStr)
+		}
+		buf = append(buf, `,"type":"text_delta"},"index":`...)
+		buf = append(buf, indexRaw...)
+		buf = append(buf, `,"type":"content_block_delta"}`...)
+		if len(buf) > limits.BufferBytes {
+			return nil, false, nil
+		}
+		frameVal = Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}
+	}
+
+	// Advance the only tracker this event moves; nothing can fail after here.
+	tracker.Append(textStr)
+	prevState.hasRendered = true
+
+	// Record NativeEventDeliveryReceipt so ConsumeTransformed skips re-parsing.
+	if scope := options.wireValidation; scope != nil {
+		respIDStr, _ := NativeUnwrapPlainString(slots[cfg.EncodeSlotResponse].raw)
+		scope.mu.Lock()
+		scope.receipt = NativeEventDeliveryReceipt{
+			Span:            spanIdentity(frameVal.raw),
+			ProtocolHash:    compiled.hash,
+			Kind:            NativeReceiptAnthropicTextDelta,
+			ResponseID:      respIDStr,
+			EntityNamespace: cfg.EncodeNSContentBlk,
+			EntityKey:       indexRaw,
+			Text:            textStr,
+			DeliveryPath:    anthropicTextDeltaPath,
+		}
+		scope.mu.Unlock()
+	}
+	return []Value{frameVal}, true, nil
+}
+
+// NativeConsumeAnthropicReceipt advances WireStreamValidation.packageStream
+// from a verified NativeEventDeliveryReceipt, skipping JSON re-parsing and
+// spec validation for a frame this codec has just written. It mirrors what
+// the mapping's validator does to a text delta on an open text block.
+func NativeConsumeAnthropicReceipt(v *WireStreamValidation, receipt *NativeEventDeliveryReceipt, cfg NativeAnthropicStreamConfig) (bool, error) {
+	ps := v.packageStream
+	if ps == nil || v.deliveryAborted || ps.hasRejectedFrame || !ps.accepted.hasStarted || ps.accepted.isTerminal {
+		return false, nil
+	}
+	if receipt.Kind != NativeReceiptAnthropicTextDelta {
+		return false, nil
+	}
+	if ps.accepted.responseID != "" && receipt.ResponseID != "" && ps.accepted.responseID != receipt.ResponseID {
+		return false, nil
+	}
+	if receipt.EntityNamespace >= len(ps.entities) {
+		return false, nil
+	}
+	entity := ps.entities[receipt.EntityNamespace][receipt.EntityKey]
+	if entity == nil || entity.definition != cfg.EncodeEntTextBlock || entity.isFinished || entity.sealed {
+		return false, nil
+	}
+	prior := ps.accepted
+	// Advance packageStreamValidation exactly as a consumed content_block_delta
+	// does: the delta is a generated observation, and it moves the block's
+	// recorded payload location to its own text field.
+	ps.frameNumber++
+	ps.frameClass = wireFrameGenerated
+	entity.text.Append(receipt.Text)
+	pathBytes := len(anthropicTextDeltaPath) - len(entity.payloadPath)
+	if err := ps.checkRetainedBytes(ps.identityBytes+pathBytes, anthropicTextDeltaPath); err != nil {
+		return true, err
+	}
+	entity.payloadPath = anthropicTextDeltaPath
+	ps.identityBytes += pathBytes
+	ps.frameHadResponse, ps.frameResponseID = prior.hasStarted, prior.responseID
+	ps.frameHasSequence, ps.frameSequence = false, prior.sequence
+	if err := ps.commitRetention(); err != nil {
+		return true, v.rejectPackageFrame(ps.issue("/state", "stream owners exceed their shared budget", err))
+	}
+	ps.hasPendingDelivery = true
+	return true, nil
+}
+
+// ============================================================================
 // OpenAI Chat — Native Stream Delta Decoder (for stream256 same-protocol!)
 // ============================================================================
 
