@@ -73,13 +73,14 @@ func (h *healthChecker) start() {
 		}
 		go func() {
 			defer close(h.done)
-			interval := h.probeInterval()
-			timer := time.NewTimer(interval)
-			defer timer.Stop()
 			if h.settings().Enabled {
 				// 启动后先跑一轮，不必等第一个 interval。
 				h.runOnce()
 			}
+			// The interval starts after the first pass, so a slow first pass
+			// does not run straight into the second one.
+			timer := time.NewTimer(h.probeInterval())
+			defer timer.Stop()
 			for {
 				select {
 				case <-h.ctx.Done():

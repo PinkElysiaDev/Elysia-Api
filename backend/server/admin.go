@@ -1078,13 +1078,13 @@ type usageAssetsUsage struct {
 const assetsUsageCacheTTL = 30 * time.Second
 
 func (s *Server) usageAssetsUsage() usageAssetsUsage {
+	// Callers that arrive after the TTL wait for one walk instead of each
+	// walking the attachment tree.
 	s.assetsUsageMu.Lock()
+	defer s.assetsUsageMu.Unlock()
 	if time.Since(s.assetsUsageAt) < assetsUsageCacheTTL {
-		cached := s.assetsUsage
-		s.assetsUsageMu.Unlock()
-		return cached
+		return s.assetsUsage
 	}
-	s.assetsUsageMu.Unlock()
 
 	usage := usageAssetsUsage{}
 	_ = filepath.WalkDir(s.usageAssetsRoot(), func(path string, d os.DirEntry, err error) error {
@@ -1104,7 +1104,6 @@ func (s *Server) usageAssetsUsage() usageAssetsUsage {
 
 	s.assetsUsageMu.Lock()
 	s.assetsUsage, s.assetsUsageAt = usage, time.Now()
-	s.assetsUsageMu.Unlock()
 	return usage
 }
 

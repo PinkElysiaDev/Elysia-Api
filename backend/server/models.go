@@ -875,6 +875,10 @@ type modelFetchResult struct {
 	outcomes  []keyFetchOutcome
 }
 
+// keyFetchConcurrency bounds the upstream requests a single source refresh
+// makes at once when it fetches the model list through every enabled key.
+const keyFetchConcurrency = 8
+
 func (s *Server) fetchSourceModelsByKey(ctx context.Context, source storage.ModelSource) (modelFetchResult, error) {
 	result := modelFetchResult{keyModels: make(map[int][]string)}
 	if len(source.APIKeys) == 0 {
@@ -884,6 +888,8 @@ func (s *Server) fetchSourceModelsByKey(ctx context.Context, source storage.Mode
 	}
 	jobs := make(map[int]*keyFetchJob)
 	var wg sync.WaitGroup
+	// Every enabled key is fetched, at most keyFetchConcurrency at a time.
+	semaphore := make(chan struct{}, keyFetchConcurrency)
 	for index, entry := range source.APIKeys {
 		if entry.Disabled || strings.TrimSpace(entry.Value) == "" {
 			continue
@@ -893,6 +899,8 @@ func (s *Server) fetchSourceModelsByKey(ctx context.Context, source storage.Mode
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
 			job.fetched, job.err = s.fetchModelsFromSource(ctx, source, entry.Value)
 		}()
 	}

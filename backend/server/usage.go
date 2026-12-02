@@ -1465,10 +1465,12 @@ func (s *Server) saveUsageBatchToStore(records []*usageRecord) (result error) {
 		if err == nil || ctx.Err() != nil || remaining == 1 {
 			break
 		}
+		timer := time.NewTimer(usageRetryInterval)
 		select {
 		case <-ctx.Done():
-		case <-time.After(usageRetryInterval):
+		case <-timer.C:
 		}
+		timer.Stop()
 	}
 	s.usageStatsMu.Lock()
 	s.usageStats.LastBatchDurationMS = time.Since(started).Milliseconds()

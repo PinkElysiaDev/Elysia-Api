@@ -1821,10 +1821,12 @@ func setUsageError(record *usageRecord, ctx context.Context, err error) {
 // waitForRetryOrCancel 等待重试间隔；客户端在等待期断开时返回 false
 // （调用方负责落库并终止，见 abortRetryOnClientCancel）。
 func waitForRetryOrCancel(ctx context.Context, retryIntervalMs int) bool {
+	timer := time.NewTimer(time.Duration(retryIntervalMs) * time.Millisecond)
+	defer timer.Stop()
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(time.Duration(retryIntervalMs) * time.Millisecond):
+	case <-timer.C:
 		return true
 	}
 }

@@ -1141,7 +1141,9 @@ func (t *updateGroupTool) Execute(ctx context.Context, tctx CLIContext, args jso
 	if group.ID == "" {
 		return missingGroup
 	}
-	// 成员增删走原子接口；其余字段整体覆盖。
+	// 成员增删走原子接口；其余字段整体覆盖。各步分别提交，中途失败时
+	// 已生效的改动也要让路由缓存失效。
+	defer t.server.invalidateRouteCache()
 	if len(params.RemoveModels) > 0 {
 		if _, err := store.RemoveGroupMembers(ctx, group.ID, params.RemoveModels); err != nil {
 			return CLIError("移除成员失败: "+err.Error(), "members_update_failed")
@@ -1163,7 +1165,6 @@ func (t *updateGroupTool) Execute(ctx context.Context, tctx CLIContext, args jso
 			return CLIError("保存失败: "+err.Error(), "persist_failed")
 		}
 	}
-	t.server.invalidateRouteCache()
 	updated, failedRead := requireGroup(ctx, store, group.ID)
 	if updated.ID == "" {
 		return failedRead

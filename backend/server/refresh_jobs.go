@@ -116,8 +116,12 @@ func (j *sourceRefreshJobs) run(parent context.Context, sourceID string) (refres
 			j.mu.Unlock()
 			continue
 		}
+		j.mu.Unlock()
+		// The source lookup reads the database and the log write can block;
+		// neither runs under the state lock that begin and state wait on.
 		logCtx, logCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		found, lookupErr := j.exists(logCtx, sourceID)
+		logCancel()
 		if found && lookupErr == nil {
 			state := sourceRefreshState{
 				LastCount: summary.Count, LastAdded: len(summary.Added), LastRemoved: len(summary.Removed),
@@ -128,13 +132,13 @@ func (j *sourceRefreshJobs) run(parent context.Context, sourceID string) (refres
 				state.LastError = err.Error()
 				level, message = "warn", "model source refresh failed"
 			}
+			j.mu.Lock()
 			j.last[sourceID] = state
+			j.mu.Unlock()
 			j.log(level, message, map[string]any{
 				"sourceId": sourceID, "count": summary.Count, "error": state.LastError,
 			})
 		}
-		logCancel()
-		j.mu.Unlock()
 		return summary, err
 	}
 }
