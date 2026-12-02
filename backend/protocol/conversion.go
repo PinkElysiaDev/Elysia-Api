@@ -1679,6 +1679,12 @@ type CompiledConversion struct {
 	limits                Limits
 }
 
+// SameProtocolFastPaths reports which phases leave a clean native-decoded
+// document of the same protocol unchanged without running its rules.
+func (c *CompiledConversion) SameProtocolFastPaths() (request, response, event bool) {
+	return c.sameProtoNativeReq, c.sameProtoNativeResp, c.cleanDeltaEventNoop
+}
+
 // ForExecution shares immutable compiled policy data but gives each execution
 // its own provider-evidence and verification slots. Policy metadata must not be
 // mutated after compilation.
@@ -1691,7 +1697,19 @@ func (c *CompiledConversion) ForExecution() *CompiledConversion {
 
 // ResolveConversion applies complete rule replacement by stable ID; no implicit
 // concatenation or duplicate execution. Equal order in a phase is ambiguous.
+// Without the compiled packages the same-protocol native fast paths stay off.
 func ResolveConversion(layers ...ConversionPolicy) (*CompiledConversion, error) {
+	return resolveConversion(nil, nil, layers)
+}
+
+// ResolveConversionForPair also binds the compiled packages the conversion
+// serves. The same-protocol native fast paths skip a package's default rules,
+// which only a codec generated for that package can vouch for.
+func ResolveConversionForPair(ingress, upstream *Compiled, layers ...ConversionPolicy) (*CompiledConversion, error) {
+	return resolveConversion(ingress, upstream, layers)
+}
+
+func resolveConversion(ingress, upstream *Compiled, layers []ConversionPolicy) (*CompiledConversion, error) {
 	effective := ConversionPolicy{SchemaVersion: ConversionPolicySchemaVersion, ID: "resolved", Name: "Resolved", Mode: "compatible", Rules: []ConversionRule{}}
 	rules := map[string]ConversionRule{}
 	origins := map[string]string{}
@@ -1736,7 +1754,7 @@ func ResolveConversion(layers ...ConversionPolicy) (*CompiledConversion, error) 
 		}
 		return effective.Rules[i].Order < effective.Rules[j].Order
 	})
-	c, err := CompileConversion(effective)
+	c, err := compileConversion(effective, ingress, upstream)
 	if err != nil {
 		return nil, err
 	}
@@ -1746,6 +1764,10 @@ func ResolveConversion(layers ...ConversionPolicy) (*CompiledConversion, error) 
 }
 
 func CompileConversion(p ConversionPolicy) (*CompiledConversion, error) {
+	return compileConversion(p, nil, nil)
+}
+
+func compileConversion(p ConversionPolicy, ingress, upstream *Compiled) (*CompiledConversion, error) {
 	if p.SchemaVersion != ConversionPolicySchemaVersion || !definitionIdentifier.MatchString(p.ID) {
 		return nil, fmt.Errorf("invalid conversion policy schema or id")
 	}
@@ -1943,12 +1965,16 @@ func CompileConversion(p ConversionPolicy) (*CompiledConversion, error) {
 		}
 	}
 	compiler.releaseGraph()
-	c.analyzeSameProtocolNativeFastPath()
+	c.analyzeSameProtocolNativeFastPath(ingress, upstream)
 	return c, nil
 }
 
-func (c *CompiledConversion) analyzeSameProtocolNativeFastPath() {
-	if c.Policy.Mode != "compatible" {
+// analyzeSameProtocolNativeFastPath marks the phases whose rules are known to
+// leave a clean native-decoded document of the same protocol unchanged. The
+// packages' codecs vouch for their own default rules; the rules themselves must
+// be of kinds that cannot touch such a document.
+func (c *CompiledConversion) analyzeSameProtocolNativeFastPath(ingress, upstream *Compiled) {
+	if c.Policy.Mode != "compatible" || !ingress.NativePassthrough() || !upstream.NativePassthrough() {
 		return
 	}
 	isCleanMatch := func(m ConversionMatch) bool {
@@ -1959,9 +1985,6 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath() {
 	}
 	var target Identity
 	setTarget := func(id Identity) bool {
-		if id.DefinitionID != "openai-chat-completions" && id.DefinitionID != "anthropic-messages" {
-			return false
-		}
 		if target.DefinitionID == "" {
 			target = id
 			return true
@@ -2021,9 +2044,6 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath() {
 		okResp := true
 		var respTarget Identity
 		setRespTarget := func(id Identity) bool {
-			if id.DefinitionID != "openai-chat-completions" && id.DefinitionID != "anthropic-messages" {
-				return false
-			}
 			if respTarget.DefinitionID == "" {
 				respTarget = id
 				return true
@@ -2059,9 +2079,6 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath() {
 		okEv := true
 		var evTarget Identity
 		setEvTarget := func(id Identity) bool {
-			if id.DefinitionID != "openai-chat-completions" && id.DefinitionID != "anthropic-messages" {
-				return false
-			}
 			if evTarget.DefinitionID == "" {
 				evTarget = id
 				return true
@@ -2305,7 +2322,7 @@ func (view RegistryView) resolvePreviewConversion(route ConversionContext, phase
 	if policy != nil {
 		layers = append(layers, *policy)
 	}
-	c, err := ResolveConversion(layers...)
+	c, err := ResolveConversionForPair(ingress, upstream, layers...)
 	return c, route, err
 }
 

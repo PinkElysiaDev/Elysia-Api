@@ -103,7 +103,7 @@ func resolveLayeredConversion(ingress, upstream *protocol.Compiled, layers []pro
 	if cached {
 		return conversion, nil
 	}
-	conversion, err := protocol.ResolveConversion(layers...)
+	conversion, err := protocol.ResolveConversionForPair(ingress, upstream, layers...)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func (s *Server) adminConversionVerify(ctx context.Context, c *app.RequestContex
 				if !upstream.Supports(protocol.EncodeRequest) {
 					continue
 				}
-				policy, e := protocol.ResolveConversion(protocol.DefaultConversionPolicy(ingress, upstream), record.Policy)
+				policy, e := protocol.ResolveConversionForPair(ingress, upstream, protocol.DefaultConversionPolicy(ingress, upstream), record.Policy)
 				if e != nil {
 					respondFail(ctx, c, http.StatusBadRequest, "invalid_conversion_policy", e.Error())
 					return

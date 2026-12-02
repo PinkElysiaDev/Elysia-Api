@@ -642,7 +642,7 @@ func verifyCombination(ctx context.Context, ingress, upstream *Compiled, capabil
 	}
 	conversion, _ := ctx.Value(conversionVerificationKey{}).(*CompiledConversion)
 	if conversion == nil {
-		conversion, _ = ResolveConversion(DefaultConversionPolicy(ingress, upstream))
+		conversion, _ = ResolveConversionForPair(ingress, upstream, DefaultConversionPolicy(ingress, upstream))
 	}
 	ctx = context.WithValue(ctx, conversionVerificationKey{}, conversion)
 	sink := &DiagnosticSink{}
@@ -913,7 +913,7 @@ func replayRequestCombination(ctx context.Context, ingress, upstream *Compiled, 
 	}
 	conversion, _ := ctx.Value(conversionVerificationKey{}).(*CompiledConversion)
 	if conversion == nil {
-		conversion, err = ResolveConversion(DefaultConversionPolicy(ingress, upstream))
+		conversion, err = ResolveConversionForPair(ingress, upstream, DefaultConversionPolicy(ingress, upstream))
 		if err != nil {
 			return nil, err
 		}
@@ -1001,7 +1001,7 @@ func replayResponseCombination(ctx context.Context, ingress, upstream *Compiled,
 	}
 	conversion, _ := ctx.Value(conversionVerificationKey{}).(*CompiledConversion)
 	if conversion == nil {
-		conversion, err = ResolveConversion(DefaultConversionPolicy(ingress, upstream))
+		conversion, err = ResolveConversionForPair(ingress, upstream, DefaultConversionPolicy(ingress, upstream))
 		if err != nil {
 			return err
 		}
@@ -1770,7 +1770,7 @@ func CapabilityContractHash(capabilities CapabilitySet) string {
 func VerifyBindingProfiles(ctx context.Context, ingress, upstream *Compiled, capabilities CapabilitySet, policies ...*CompiledConversion) []CombinationReport {
 	ctx = context.WithValue(ctx, combinationSampleScopeKey{}, newCombinationSampleScope(ingress, upstream))
 	if len(policies) == 0 && ctx.Value(conversionVerificationKey{}) == nil {
-		if conv, err := ResolveConversion(DefaultConversionPolicy(ingress, upstream)); err == nil && conv != nil {
+		if conv, err := ResolveConversionForPair(ingress, upstream, DefaultConversionPolicy(ingress, upstream)); err == nil && conv != nil {
 			ctx = context.WithValue(ctx, conversionVerificationKey{}, conv)
 		}
 	}

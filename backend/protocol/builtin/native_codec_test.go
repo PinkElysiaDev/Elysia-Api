@@ -1,6 +1,7 @@
 package builtin_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -38,9 +39,12 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 
 	// 1. chat-short & history256k: openai-chat -> openai-chat
 	t.Run("openai-chat-roundtrip", func(t *testing.T) {
-		conv, err := p.ResolveConversion(p.DefaultConversionPolicy(oai, oai))
+		conv, err := p.ResolveConversionForPair(oai, oai, p.DefaultConversionPolicy(oai, oai))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if request, response, event := conv.SameProtocolFastPaths(); !request || !response || !event {
+			t.Fatalf("openai-chat pair fast paths = %v/%v/%v, want all", request, response, event)
 		}
 		reqBody := `{"max_completion_tokens":128,"messages":[{"content":"hello","role":"user"}],"model":"grp","stream":false}`
 		inVal, err := p.ParseValueText(reqBody)
@@ -56,14 +60,10 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 			t.Fatalf("expected handled=true, got handled=%v err=%v", handled, err)
 		}
 		route := (p.ConversionContext{Source: oai.Identity(), Target: oai.Identity(), Model: "m", Transport: p.HTTPJSON}).WithOperation(opOpts).WithOwnedInput()
-		t.Logf("oai before conv: clientOut=%+v params=%+v", req.ClientOutput, req.Parameters)
-		t.Logf("ant before conv: clientOut=%+v params=%+v", req.ClientOutput, req.Parameters)
 		proj, err := conv.Request(ctx, req, route, &p.DiagnosticSink{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("ant after conv: samePtr=%v clientOut=%+v params=%+v", proj == req, proj.ClientOutput, proj.Parameters)
-		t.Logf("oai after conv: samePtr=%v clientOut=%+v params=%+v", proj == req, proj.ClientOutput, proj.Parameters)
 		proj.Model = p.StringValue("m")
 		encOpts := opOpts.WithWireValidationScope()
 		encOpts.ClientOutput = proj.ClientOutput
@@ -98,7 +98,6 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("oai resp after conv: samePtr=%v id=%s attrs=%+v", resp2 == resp, resp2.ID.JSONString(), resp2.Attributes)
 			resp2.Model = p.StringValue("grp")
 			outR, handled, err := p.NativeEncodeOpenAIChatResponse(ctx, oai, resp2, encOpts, p.NativeResponseCodecConfig{ProtocolID: "openai-chat-completions"})
 			t.Logf("oai EncodeResponse handled=%v err=%v out=%s", handled, err, outR.JSONString())
@@ -110,9 +109,12 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 
 	// 2. image2: anthropic -> anthropic
 	t.Run("anthropic-image2-roundtrip", func(t *testing.T) {
-		conv, err := p.ResolveConversion(p.DefaultConversionPolicy(ant, ant))
+		conv, err := p.ResolveConversionForPair(ant, ant, p.DefaultConversionPolicy(ant, ant))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if request, response, event := conv.SameProtocolFastPaths(); !request || !response || !event {
+			t.Fatalf("anthropic pair fast paths = %v/%v/%v, want all", request, response, event)
 		}
 		reqBody := `{"model":"grp","stream":false,"max_tokens":64,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + strings.Repeat("A", 1024) + `"}}]}]}]}`
 		inVal, err := p.ParseValueText(reqBody)
@@ -128,14 +130,10 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 			t.Fatalf("ant DecodeRequest MISSED!")
 		}
 		route := (p.ConversionContext{Source: ant.Identity(), Target: ant.Identity(), Model: "m", Transport: p.HTTPJSON}).WithOperation(opOpts).WithOwnedInput()
-		t.Logf("oai before conv: clientOut=%+v params=%+v", req.ClientOutput, req.Parameters)
-		t.Logf("ant before conv: clientOut=%+v params=%+v", req.ClientOutput, req.Parameters)
 		proj, err := conv.Request(ctx, req, route, &p.DiagnosticSink{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("ant after conv: samePtr=%v clientOut=%+v params=%+v", proj == req, proj.ClientOutput, proj.Parameters)
-		t.Logf("oai after conv: samePtr=%v clientOut=%+v params=%+v", proj == req, proj.ClientOutput, proj.Parameters)
 		proj.Model = p.StringValue("m")
 		encOpts := opOpts.WithWireValidationScope()
 		encOpts.ClientOutput = proj.ClientOutput
@@ -148,7 +146,7 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 
 	// 3. stream256-cross: anthropic decode_event -> openai-chat encode_event -> ConsumeTransformed
 	t.Run("stream256-cross", func(t *testing.T) {
-		conv, err := p.ResolveConversion(p.DefaultConversionPolicy(oai, ant))
+		conv, err := p.ResolveConversionForPair(oai, ant, p.DefaultConversionPolicy(oai, ant))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,6 +250,98 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The same-protocol fast path is granted by a codec generated for the exact
+// package, never by the protocol's ID: a runtime-specialized codec shares the
+// kernel but cannot vouch for the package's default rules.
+func TestSameProtocolFastPathFollowsCodecPassthrough(t *testing.T) {
+	oai := compileBuiltinForTest(t, "openai-chat-completions")
+	if !oai.NativePassthrough() {
+		t.Fatal("a generated codec must vouch for its package")
+	}
+
+	pkgs, err := builtin.Packages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clone []byte
+	for _, raw := range pkgs {
+		if head := raw.JSONString()[:80]; strings.Contains(head, `"openai-chat-completions"`) {
+			clone = []byte(strings.ReplaceAll(raw.JSONString(), "openai-chat-completions", "custom-chat-clone"))
+		}
+	}
+	if len(clone) == 0 {
+		t.Fatal("openai-chat-completions package missing")
+	}
+	// A different limit set keeps the process-wide compilation cache from
+	// handing back the first graph when the clone is compiled a second time.
+	odd := p.DefaultLimits()
+	odd.BufferBytes++
+	runtimeCompiler, err := p.NewCompiler(odd, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeClone, issues := runtimeCompiler.CompilePackage(clone)
+	if err := p.IssuesError(issues); err != nil {
+		t.Fatal(err)
+	}
+	if runtimeClone.NativePassthrough() {
+		t.Fatal("a codec specialized at runtime must not vouch for default rules")
+	}
+
+	// What a generator emits for the clone: the kernel plus the voucher, under
+	// any protocol ID.
+	p.RegisterNativeCodec(&p.NativeProtocolCodec{
+		PackageHash:             runtimeClone.Hash(),
+		ProtocolID:              "custom-chat-clone",
+		ContinuationMarker:      "elysia_continuation",
+		SameProtocolPassthrough: true,
+		DecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {
+			return p.NativeDecodeOpenAIChatRequest(ctx, compiled, input, options, p.NativeRequestCodecConfig{ProtocolID: "custom-chat-clone"})
+		},
+	})
+	compiler, err := p.NewCompiler(p.DefaultLimits(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedClone, issues := compiler.CompilePackage(clone)
+	if err := p.IssuesError(issues); err != nil {
+		t.Fatal(err)
+	}
+	if generatedClone.Hash() != runtimeClone.Hash() || !generatedClone.NativePassthrough() {
+		t.Fatal("the clone's generated codec must vouch for it")
+	}
+
+	tests := []struct {
+		name     string
+		pkg      *p.Compiled
+		pair     bool
+		fastPath bool
+	}{
+		{name: "builtin package without the pair", pkg: oai},
+		{name: "runtime-specialized clone", pkg: runtimeClone, pair: true},
+		{name: "clone with a generated codec", pkg: generatedClone, pair: true, fastPath: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(test.pkg, test.pkg)
+			var conv *p.CompiledConversion
+			var err error
+			if test.pair {
+				conv, err = p.ResolveConversionForPair(test.pkg, test.pkg, policy)
+			} else {
+				conv, err = p.ResolveConversion(policy)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			request, response, event := conv.SameProtocolFastPaths()
+			if request != test.fastPath || response != test.fastPath || event != test.fastPath {
+				t.Fatalf("fast paths = %v/%v/%v, want %v for all", request, response, event, test.fastPath)
+			}
+		})
+	}
 }
 
 func mustVal(t *testing.T, raw string) p.Value {

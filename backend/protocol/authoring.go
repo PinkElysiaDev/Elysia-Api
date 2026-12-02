@@ -116,7 +116,7 @@ func (service *Service) PreviewWorkflow(ctx context.Context, input PreviewInput)
 			if input.ConversionPolicy != nil {
 				layers = append(layers, *input.ConversionPolicy)
 			}
-			conversion, err := ResolveConversion(layers...)
+			conversion, err := ResolveConversionForPair(compiled, compiled, layers...)
 			if err != nil {
 				return PreviewResult{Issues: sampleIssues(compiled, Sample{}, "/conversionPolicy", err)}
 			}

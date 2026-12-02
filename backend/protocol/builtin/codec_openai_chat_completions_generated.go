@@ -39,9 +39,10 @@ var nativeOpenaiChatCompletionsStreamCfg = p.NativeOpenAIChatStreamConfig{
 
 func init() {
 	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:        "c832efb9df9a2f523330a074ea434da5f0914be27ddeaa421e6273fa123f8225",
-		ProtocolID:         "openai-chat-completions",
-		ContinuationMarker: "elysia_continuation",
+		PackageHash:             "c832efb9df9a2f523330a074ea434da5f0914be27ddeaa421e6273fa123f8225",
+		ProtocolID:              "openai-chat-completions",
+		ContinuationMarker:      "elysia_continuation",
+		SameProtocolPassthrough: true,
 		DecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {
 			return p.NativeDecodeOpenAIChatRequest(ctx, compiled, input, options, nativeOpenaiChatCompletionsReqCfg)
 		},

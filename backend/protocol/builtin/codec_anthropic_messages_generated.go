@@ -32,9 +32,10 @@ var nativeAnthropicMessagesStreamCfg = p.NativeAnthropicStreamConfig{
 
 func init() {
 	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:        "a646a372b798e23fb8be0dc25c2a4a78d687412e11068f46c54eeb453b6091d6",
-		ProtocolID:         "anthropic-messages",
-		ContinuationMarker: "signature",
+		PackageHash:             "a646a372b798e23fb8be0dc25c2a4a78d687412e11068f46c54eeb453b6091d6",
+		ProtocolID:              "anthropic-messages",
+		ContinuationMarker:      "signature",
+		SameProtocolPassthrough: true,
 		DecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {
 			return p.NativeDecodeAnthropicRequest(ctx, compiled, input, options, nativeAnthropicMessagesReqCfg)
 		},

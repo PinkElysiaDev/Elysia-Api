@@ -20,16 +20,30 @@ import (
 // --- native_codec.go ---
 
 type NativeProtocolCodec struct {
-	PackageHash          string
-	ProtocolID           string
-	ContinuationMarker   string
-	DecodeRequest        func(ctx context.Context, compiled *Compiled, input Value, options EvaluationContext) (*Request, bool, error)
-	EncodeRequest        func(ctx context.Context, compiled *Compiled, request *Request, options EvaluationContext) (Value, bool, error)
-	DecodeResponse       func(ctx context.Context, compiled *Compiled, input Value, options EvaluationContext) (*Response, bool, error)
-	EncodeResponse       func(ctx context.Context, compiled *Compiled, response *Response, options EvaluationContext) (Value, bool, error)
-	DecodeStreamFrame    func(ctx context.Context, v *WireStreamValidation, frame Value, options EvaluationContext) (*EventFrame, bool, error)
-	EncodeStreamEvent    func(ctx context.Context, compiled *Compiled, event *Event, options EvaluationContext) ([]Value, bool, error)
-	ConsumeStreamReceipt func(v *WireStreamValidation, receipt *NativeEventDeliveryReceipt) (bool, error)
+	PackageHash string
+	ProtocolID  string
+	// ContinuationMarker names the wire key that may carry a continuation.
+	ContinuationMarker string
+	// SameProtocolPassthrough vouches that this codec's proof logic was written
+	// against the package's default conversion rules, so a clean same-protocol
+	// document may skip them. Only a codec generated for that exact package may
+	// set it; a runtime-specialized codec shares the kernel but not that knowledge.
+	SameProtocolPassthrough bool
+	DecodeRequest           func(ctx context.Context, compiled *Compiled, input Value, options EvaluationContext) (*Request, bool, error)
+	EncodeRequest           func(ctx context.Context, compiled *Compiled, request *Request, options EvaluationContext) (Value, bool, error)
+	DecodeResponse          func(ctx context.Context, compiled *Compiled, input Value, options EvaluationContext) (*Response, bool, error)
+	EncodeResponse          func(ctx context.Context, compiled *Compiled, response *Response, options EvaluationContext) (Value, bool, error)
+	DecodeStreamFrame       func(ctx context.Context, v *WireStreamValidation, frame Value, options EvaluationContext) (*EventFrame, bool, error)
+	EncodeStreamEvent       func(ctx context.Context, compiled *Compiled, event *Event, options EvaluationContext) ([]Value, bool, error)
+	ConsumeStreamReceipt    func(v *WireStreamValidation, receipt *NativeEventDeliveryReceipt) (bool, error)
+}
+
+// NativePassthrough reports whether a clean same-protocol document may skip this
+// package's default conversion rules. Only a codec generated for this exact
+// package can vouch for that; a protocol whose codec was specialized at runtime
+// keeps applying its rules.
+func (compiled *Compiled) NativePassthrough() bool {
+	return compiled != nil && compiled.nativeCodec != nil && compiled.nativeCodec.SameProtocolPassthrough
 }
 
 var nativeCodecRegistry native.Registry[*NativeProtocolCodec]
@@ -49,12 +63,12 @@ func lookupNativeCodec(hash string) *NativeProtocolCodec {
 
 // Type aliases exported for AOT-generated codecs under protocol/builtin and protocol/codegen.
 type (
-	NativeReceiptKind           = native.ReceiptKind
-	NativeRequestCodecConfig    = native.RequestCodecConfig
-	NativeResponseCodecConfig   = native.ResponseCodecConfig
-	NativeAnthropicStreamConfig = native.AnthropicStreamConfig
+	NativeReceiptKind            = native.ReceiptKind
+	NativeRequestCodecConfig     = native.RequestCodecConfig
+	NativeResponseCodecConfig    = native.ResponseCodecConfig
+	NativeAnthropicStreamConfig  = native.AnthropicStreamConfig
 	NativeOpenAIChatStreamConfig = native.OpenAIChatStreamConfig
-	NativePackageMetadata       = native.PackageMetadata
+	NativePackageMetadata        = native.PackageMetadata
 )
 
 const (
@@ -2752,12 +2766,12 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 	}
 	nodes := 1
 	var (
-		idVal, modelVal, stopReasonVal, textVal Value
-		modelSpan                               [2]int
+		idVal, modelVal, stopReasonVal, textVal                 Value
+		modelSpan                                               [2]int
 		hasID, hasModel, hasType, hasRole, hasContent, hasUsage bool
-		inTok, outTok                           int64
-		hasInTok, hasOutTok                     bool
-		textBlockRaw                            string
+		inTok, outTok                                           int64
+		hasInTok, hasOutTok                                     bool
+		textBlockRaw                                            string
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
 		nodes++
@@ -3533,11 +3547,11 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 		return nil, false, nil
 	}
 	var (
-		idVal, modelVal, createdVal Value
-		textRaw                     string
-		textPlain                   bool
+		idVal, modelVal, createdVal         Value
+		textRaw                             string
+		textPlain                           bool
 		hasID, hasModel, hasObj, hasChoices bool
-		hasCreated                  bool
+		hasCreated                          bool
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(k string, vs, ve int) bool {
 		vr := raw[vs:ve]
@@ -4476,18 +4490,18 @@ type nativeRegionReceipt struct {
 }
 
 type nativeRegionReplay struct {
-	regions      []nativeRegion
-	receipts     []nativeRegionReceipt
-	currentReq   *Request
-	baselineReq  *Request
-	currentResp  *Response
-	baselineResp *Response
-	known, dirty uint64
-	context      Value
-	runtime      evaluationRuntime
-	native       *nativeEvaluation
-	workLimits   Limits
-	outputLimits Limits
+	regions       []nativeRegion
+	receipts      []nativeRegionReceipt
+	currentReq    *Request
+	baselineReq   *Request
+	currentResp   *Response
+	baselineResp  *Response
+	known, dirty  uint64
+	context       Value
+	runtime       evaluationRuntime
+	native        *nativeEvaluation
+	workLimits    Limits
+	outputLimits  Limits
 	isBaseline    bool
 	reused        int
 	ownerValid    bool

@@ -205,7 +205,7 @@ func verifyAgentSamples(ctx context.Context, compiled *Compiled, report *Verific
 	hasStream := false
 	covered := map[string]bool{}
 	resolve := sync.OnceValues(func() (*CompiledConversion, error) {
-		return ResolveConversion(DefaultConversionPolicy(compiled, compiled))
+		return ResolveConversionForPair(compiled, compiled, DefaultConversionPolicy(compiled, compiled))
 	})
 	for _, sample := range compiled.verificationAgentSamples() {
 		prepared, err := compiled.prepareAgentSettings(ctx, sample.Preferences, nil)

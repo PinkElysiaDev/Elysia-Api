@@ -136,6 +136,7 @@ func GenerateCodecFromIR(ir native.CompiledIR, pkgName string) ([]byte, error) {
 		if ir.ContinuationMarker != "" {
 			fmt.Fprintf(&b, "\t\tContinuationMarker: %q,\n", ir.ContinuationMarker)
 		}
+		fmt.Fprintf(&b, "\t\tSameProtocolPassthrough: true,\n")
 		fmt.Fprintf(&b, "\t\tDecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {\n")
 		fmt.Fprintf(&b, "\t\t\treturn p.NativeDecodeOpenAIChatRequest(ctx, compiled, input, options, native%sReqCfg)\n", sym)
 		fmt.Fprintf(&b, "\t\t},\n")
@@ -189,6 +190,7 @@ func GenerateCodecFromIR(ir native.CompiledIR, pkgName string) ([]byte, error) {
 		if ir.ContinuationMarker != "" {
 			fmt.Fprintf(&b, "\t\tContinuationMarker: %q,\n", ir.ContinuationMarker)
 		}
+		fmt.Fprintf(&b, "\t\tSameProtocolPassthrough: true,\n")
 		fmt.Fprintf(&b, "\t\tDecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {\n")
 		fmt.Fprintf(&b, "\t\t\treturn p.NativeDecodeAnthropicRequest(ctx, compiled, input, options, native%sReqCfg)\n", sym)
 		fmt.Fprintf(&b, "\t\t},\n")

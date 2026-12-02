@@ -1001,7 +1001,7 @@ func (s *Server) probeProtocol(ctx context.Context, input protocolProbeInput) (*
 }
 
 func (candidate *gatewayCandidate) prepareProbeRequest(ctx context.Context, request *protocol.Request) (*protocol.Request, error) {
-	conversion, err := protocol.ResolveConversion(protocol.DefaultConversionPolicy(candidate.compiled, candidate.compiled))
+	conversion, err := protocol.ResolveConversionForPair(candidate.compiled, candidate.compiled, protocol.DefaultConversionPolicy(candidate.compiled, candidate.compiled))
 	if err != nil {
 		return nil, err
 	}
@@ -1932,7 +1932,7 @@ func (s *Server) adminProtocolCombination(ctx context.Context, c *app.RequestCon
 		return
 	}
 	if input.ConversionPolicy != nil {
-		conversion, err := protocol.ResolveConversion(protocol.DefaultConversionPolicy(ingress, upstream), *input.ConversionPolicy)
+		conversion, err := protocol.ResolveConversionForPair(ingress, upstream, protocol.DefaultConversionPolicy(ingress, upstream), *input.ConversionPolicy)
 		if err != nil {
 			respondFail(ctx, c, http.StatusBadRequest, "invalid_conversion_policy", err.Error())
 			return
