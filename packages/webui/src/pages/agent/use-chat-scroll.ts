@@ -53,9 +53,19 @@ export function useChatScroll({
     return () => region.removeEventListener("wheel", onWheel);
   }, []);
 
+  // 流式增量（text/toolCards 变化）用 'auto' 直接贴底：smooth 会在每个
+  // token 上重启动画，长输出时持续抖动且代价高。落库新消息（messages.length
+  // 单独变化）仍按原有意图平滑滚入。
+  const lastStreamLengthRef = useRef(0);
   useEffect(() => {
+    const streamLength = live.text.length + live.toolCards.length;
+    const isStreamDelta = streamLength !== lastStreamLengthRef.current;
+    lastStreamLengthRef.current = streamLength;
     if (!stickToBottomRef.current) return;
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    bottomRef.current?.scrollIntoView({
+      behavior: isStreamDelta ? "auto" : "smooth",
+      block: "end",
+    });
   }, [messages.length, live.text, live.toolCards.length]);
 
   /** 轮数条跳转：滚动到目标消息。 */

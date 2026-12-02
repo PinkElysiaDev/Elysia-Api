@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useToast } from "@/components/ui/use-toast";
@@ -20,13 +20,25 @@ import {
   type AgentStreamEvent,
 } from "@/lib/agent/types";
 import { useAgentStream } from "@/lib/agent/use-agent-stream";
-import { ChatPanel } from "./chat-panel";
 import { ContextPanel } from "./context-panel";
 import { SessionOverview } from "./session-overview";
 import { TurnRail } from "./turn-rail";
 import { WorkspaceHeader } from "./workspace-header";
 import { useAgentSession } from "./use-agent-session";
 import { useAgentDrafts } from "./use-agent-drafts";
+
+// 聊天面板按需加载：会话总览首屏不再下载消息流/输入区（及经它引入的重组件）。
+const ChatPanel = lazy(() =>
+  import("./chat-panel").then((m) => ({ default: m.ChatPanel })),
+);
+/** 聊天面板 chunk 加载中的占位：与登录前外壳同一骨架语言。 */
+function ChatPanelFallback() {
+  return (
+    <div className="flex flex-1 items-center justify-center" aria-busy="true">
+      <span className="skeleton h-10 w-10 rounded-full" />
+    </div>
+  );
+}
 
 /**
  * AI 助手页：总览（会话卡片网格）⇄ 工作区（轮数条 | 聊天 | 按需打开的任务资料）。
@@ -413,45 +425,47 @@ export function AgentPage() {
 
         {session && draftLoadedFor === session.id ? (
           <div className="-mx-6 flex min-h-0 flex-1 overflow-hidden max-rail:-mx-4">
-            <ChatPanel
-              key={session.id}
-              session={session}
-              turnRail={
-                <TurnRail
-                  messages={messages}
-                  live={live}
-                  activeSeq={activeTurnSeq}
-                  onJump={handleJumpTurn}
-                />
-              }
-              initialDraft={activeDraft}
-              onDraftChange={handleDraftChange}
-              messages={messages}
-              live={live}
-              isSavingSettings={isSavingSettings}
-              canSend={() => !hasPendingUpdate(session.id)}
-              onSettingsChange={handleSettingsChange}
-              onDismissError={dismissError}
-              onDismissResult={dismissResult}
-              onSend={(input: {
-                content?: string;
-                documents?: AgentDocument[];
-                afterSeq?: number;
-              }) => {
-                if (hasPendingUpdate(session.id)) return;
-                if (input.afterSeq != null) {
-                  setMessages((current) =>
-                    current.filter((message) => message.seq <= input.afterSeq!),
-                  );
+            <Suspense fallback={<ChatPanelFallback />}>
+              <ChatPanel
+                key={session.id}
+                session={session}
+                turnRail={
+                  <TurnRail
+                    messages={messages}
+                    live={live}
+                    activeSeq={activeTurnSeq}
+                    onJump={handleJumpTurn}
+                  />
                 }
-                send(input);
-              }}
-              onApprove={handleApprove}
-              onStop={handleStop}
-              onOpenContextTab={setActiveTab}
-              jumpTarget={jumpTarget}
-              onActiveTurn={handleActiveTurn}
-            />
+                initialDraft={activeDraft}
+                onDraftChange={handleDraftChange}
+                messages={messages}
+                live={live}
+                isSavingSettings={isSavingSettings}
+                canSend={() => !hasPendingUpdate(session.id)}
+                onSettingsChange={handleSettingsChange}
+                onDismissError={dismissError}
+                onDismissResult={dismissResult}
+                onSend={(input: {
+                  content?: string;
+                  documents?: AgentDocument[];
+                  afterSeq?: number;
+                }) => {
+                  if (hasPendingUpdate(session.id)) return;
+                  if (input.afterSeq != null) {
+                    setMessages((current) =>
+                      current.filter((message) => message.seq <= input.afterSeq!),
+                    );
+                  }
+                  send(input);
+                }}
+                onApprove={handleApprove}
+                onStop={handleStop}
+                onOpenContextTab={setActiveTab}
+                jumpTarget={jumpTarget}
+                onActiveTurn={handleActiveTurn}
+              />
+            </Suspense>
             {panelMounted && lastPanel ? (
               <ContextPanel
                 key={session.id}

@@ -2,7 +2,7 @@ import { Bot, Check, ChevronDown, Eye, Search } from "lucide-react";
 import { useDismissable } from "./use-dismissable";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Z_INDEX } from "@/lib/z-index";
-import { useModels, useSources } from "@/lib/hooks";
+import { defaultConfig, useModels, useSources } from "@/lib/hooks";
 import type { Model, ModelSource } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import useSWR, { useSWRConfig } from 'swr';
@@ -32,7 +32,7 @@ export function ModelPicker({
   const [repairing, setRepairing] = useState(false);
   const [repairError, setRepairError] = useState('');
   const { mutate: mutateCache } = useSWRConfig();
-  const { data: readiness, error: readinessError, mutate: refreshReadiness } = useSWR('agent-model-readiness', agentModelAPI.list);
+  const { data: readiness, error: readinessError, mutate: refreshReadiness } = useSWR('agent-model-readiness', agentModelAPI.list, defaultConfig);
   const statusOf = (model: Model) => readiness?.find((item) => item.sourceId === model.sourceId && item.modelId === model.id);
   const verify = async () => {
     if (disabled || !repair || repairing) return;

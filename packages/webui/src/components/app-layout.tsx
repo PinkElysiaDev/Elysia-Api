@@ -4,7 +4,7 @@ import { Outlet, useLocation } from 'react-router-dom'
 import { Menu, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { Sidebar } from './sidebar'
-import { useUsageLive } from '@/lib/hooks'
+import { ErrorBoundary } from './error-boundary'
 import { ARRIVED_FROM_LOGIN_KEY, readArrivedFromLogin } from '@/lib/auth'
 import { ROLE_ANCHOR_CLASS, roleMaskStyle } from '@/lib/role-presentation'
 import { cn } from '@/lib/utils'
@@ -34,7 +34,6 @@ export function AppLayout() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const location = useLocation()
   const mainRef = useRef<HTMLElement>(null)
-  useUsageLive()
 
   // 仅登录到达时外壳渐显（app-fade）；刷新与普通路由跳转保持无动画。
   // 初始化器读取标记，移除由 ElysiaStage 的 effect 负责。
@@ -124,21 +123,25 @@ export function AppLayout() {
         tabIndex={-1}
         className="min-w-0 w-full space-y-6 px-6 pb-[max(72px,env(safe-area-inset-bottom))] pt-[30px] outline-none max-rail:px-4 max-rail:pt-[72px]"
       >
+        {/* 路由级错误边界：单页渲染崩溃只降级内容区（key 随路径重置，换页即恢复），
+         *  侧栏/导航不受牵连。根部还有一道兜底边界（main.tsx）。 */}
         <div key={location.pathname} className="page-enter relative w-full">
-          <Suspense
-            fallback={
-              <div role="status" aria-label="正在加载页面" className="space-y-6" aria-busy="true">
-                <div className="skeleton h-9 w-40 rounded-md" />
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  {[0, 1, 2].map((key) => <div key={key} className="skeleton h-28 rounded-xl" />)}
+          <ErrorBoundary>
+            <Suspense
+              fallback={
+                <div role="status" aria-label="正在加载页面" className="space-y-6" aria-busy="true">
+                  <div className="skeleton h-9 w-40 rounded-md" />
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    {[0, 1, 2].map((key) => <div key={key} className="skeleton h-28 rounded-xl" />)}
+                  </div>
+                  <div className="skeleton h-64 rounded-xl" />
+                  <span className="sr-only">正在加载页面…</span>
                 </div>
-                <div className="skeleton h-64 rounded-xl" />
-                <span className="sr-only">正在加载页面…</span>
-              </div>
-            }
-          >
-            <Outlet />
-          </Suspense>
+              }
+            >
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </main>
     </div>

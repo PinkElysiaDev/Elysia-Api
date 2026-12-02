@@ -13,9 +13,10 @@ import { uniqueSorted } from './utils'
 export const POLL = {
   LIST: 60_000,
   USAGE: 30_000,
-  HEALTH_SLOW: 10_000,
+  /** 诊断页健康轮询：无 DB 子状态卡片，比总览页的 HEALTH_FAST 更新更慢一档。 */
+  HEALTH_SLOW: 15_000,
   /** 总览页健康卡:含 DB 子状态展示,比诊断页的 HEALTH_SLOW 更新更快一档。 */
-  HEALTH_FAST: 15_000,
+  HEALTH_FAST: 10_000,
   SEQ: 2_000,
   SOURCE_FAST: 3_000,
   /** 会话列表轻轮询：运行中轮次的状态可感知。 */
@@ -25,7 +26,9 @@ export const POLL = {
   AGENT_SESSION_IDLE: 15_000,
 } as const
 
-const defaultConfig: SWRConfiguration = {
+/** 全站管理端查询共用的 SWR 行为：不聚焦重拉、出错不自动重试、2s 去重。
+ *  hooks 之外的零散 useSWR（如 Agent 的就绪列表）也应复用，保持行为一致。 */
+export const defaultConfig: SWRConfiguration = {
   revalidateOnFocus: false,
   shouldRetryOnError: false,
   dedupingInterval: 2000,
@@ -144,17 +147,23 @@ export function useUsageLive() {
   }, [seq])
 }
 
-/** Usage KPI 汇总（params 见 serializeUsage）。 */
-export function useUsageStats(params: UsageQueryParams, options?: Pick<SWRConfiguration, 'keepPreviousData'>) {
-  return useSWR(['usage-stats', params], () => api.usageStats(params), options ? { ...usageConfig, ...options } : usageConfig)
+/** Usage KPI 汇总（params 见 serializeUsage）。params 为 null 时键为 null：
+ *  SWR 跳过请求，隐藏/未选中的面板不再拉数据。 */
+export function useUsageStats(params: UsageQueryParams | null, options?: Pick<SWRConfiguration, 'keepPreviousData'>) {
+  return useSWR(params ? ['usage-stats', params] : null, () => api.usageStats(params!), options ? { ...usageConfig, ...options } : usageConfig)
 }
 
-/**
- * 按日趋势聚合（后端按固定 UTC offset 换算为本地日，不受明细 limit 钳制影响）。
- * 查询参数只有 from（日内内容稳定，SWR 键全天不变），由 usageConfig 轮询刷新当日桶。
- */
-export function useUsageTrend(params: UsageQueryParams & { utcOffsetMinutes: number }) {
-  return useSWR(['usage-trend', params], () => api.usageTrend(params), usageConfig)
+/** 不可变历史窗口（昨日对比等固定区间）：键不参与 usage-seq 的批量重拉，
+ *  只保留 usageConfig 的常规间隔轮询——序号每变一次不必重拉恒定历史桶。 */
+export function useUsageStatsFixedDay(params: UsageQueryParams | null) {
+  return useSWR(params ? ['usage-stats-fixed-day', params] : null, () => api.usageStats(params!), usageConfig)
+}
+
+/** 按日趋势聚合（后端按固定 UTC offset 换算为本地日，不受明细 limit 钳制影响）。
+ *  查询参数只有 from（日内内容稳定，SWR 键全天不变），由 usageConfig 轮询刷新当日桶。
+ *  params 为 null 时键为 null：SWR 跳过请求（未选中的透视页不拉数据）。 */
+export function useUsageTrend(params: (UsageQueryParams & { utcOffsetMinutes: number }) | null) {
+  return useSWR(params ? ['usage-trend', params] : null, () => api.usageTrend(params!), usageConfig)
 }
 
 /** 按模型聚合（热门模型 / 明细表）。 */
@@ -167,8 +176,8 @@ export function useUsagePulse(params: UsageQueryParams & { from: string; to: str
   return useSWR(['usage-pulse', params], async () => ({ query: params, result: await api.usagePulse(params) }), usageConfig)
 }
 
-export function useUsageByModelDaily(params: UsageQueryParams & { utcOffsetMinutes: number; top?: number }) {
-  return useSWR(['usage-by-model-daily', params], () => api.usageByModelDaily(params), usageConfig)
+export function useUsageByModelDaily(params: (UsageQueryParams & { utcOffsetMinutes: number; top?: number }) | null) {
+  return useSWR(params ? ['usage-by-model-daily', params] : null, () => api.usageByModelDaily(params!), usageConfig)
 }
 
 /** Usage 调用日志分页（params 含 limit/offset）。 */

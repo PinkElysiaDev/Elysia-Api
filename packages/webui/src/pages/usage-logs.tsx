@@ -14,7 +14,7 @@ import { AsyncState } from '@/components/ui/states'
 import { UsageFilterBar } from '@/components/usage-filter-bar'
 import { useConfirm } from '@/components/ui/confirm-dialog'
 import { useToast } from '@/components/ui/use-toast'
-import { useUsageLogs, revalidate, useDebouncedValue } from '@/lib/hooks'
+import { useUsageLogs, revalidate, useDebouncedValue, useUsageLive } from '@/lib/hooks'
 import { useUsageFilters } from '@/lib/usage-filters'
 import { api } from '@/lib/api'
 import { downloadJSON, formatCacheCreationTokens, formatDateTime, formatDuration, formatNumber, isCacheCreationReported, isSuccessStatus } from '@/lib/utils'
@@ -28,6 +28,8 @@ export function UsageLogsPage() {
   const { confirm, dialog } = useConfirm()
   const location = useLocation()
   const navigate = useNavigate()
+  // usage 序号探测只挂在真正消费用量数据的页面（原先挂在外壳，每个路由都在轮询）。
+  useUsageLive()
   const [statusCodeInput, setStatusCodeInput] = useState('')
   const statusCode = useDebouncedValue(statusCodeInput)
   const [statusView, setStatusView] = useState<StatusView>('all')

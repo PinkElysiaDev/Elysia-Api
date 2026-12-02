@@ -1,6 +1,6 @@
 import type { AgentAssistantContent, AgentMessage, AgentToolResultContent } from "@/lib/agent/types";
 import type { AgentLiveState } from "@/lib/agent/use-agent-stream";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { withToolInputs } from "@/lib/agent/tool-inputs";
 import { RefreshCw } from "lucide-react";
 import { CopyButton } from "@/components/copy-button";
@@ -35,6 +35,9 @@ export function MessageStream({
   turnPending?: boolean;
   children?: ReactNode;
 }) {
+  // 流式期间每次 text_delta 都会重渲染；tool-input 回填只随 messages 变化，
+  // 缓存结果避免每个 token 重扫全量历史。
+  const messagesWithInputs = useMemo(() => withToolInputs(messages), [messages]);
   const items: StreamItem[] = [];
   const persistedCalls = new Set<string>();
   let turnSeq = 0;
@@ -50,7 +53,7 @@ export function MessageStream({
     if (last?.kind === "tools") last.calls.push(call);
     else items.push({ kind: "tools", key: `tools:${call.id}`, calls: [call] });
   };
-  for (const message of withToolInputs(messages)) {
+  for (const message of messagesWithInputs) {
     if (message.role === "user") {
       appendTurnActions();
       turnUser = message;

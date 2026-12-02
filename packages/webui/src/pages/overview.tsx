@@ -21,7 +21,9 @@ import { EmptyText, ErrorState } from '@/components/ui/states'
 import { CodePill, PlatformBadge } from '@/components/badges'
 import {
   useHealth,
+  useUsageLive,
   useUsageStats,
+  useUsageStatsFixedDay,
   useUsageByModel,
   useUsageLogs,
   useSources,
@@ -134,6 +136,8 @@ function SourceHealthScroller({
     return (
       <tr
         key={`${keyPrefix}-${source.id}`}
+        // 无缝轮播的复制行（keyPrefix 'b'）对读屏隐藏，避免每行念两遍。
+        aria-hidden={keyPrefix === 'b' || undefined}
         onClick={() => navigate('/sources', { state: { openSource: source.id } })}
         title={`查看「${source.name}」配置`}
         className="cursor-pointer border-b border-border/30 last:border-b-0 hover:bg-wash transition-colors"
@@ -275,6 +279,8 @@ function summarizeTopModels(models: readonly UsageModelStat[]) {
 export function OverviewPage() {
   const minuteTick = useMinuteTick()
   const navigate = useNavigate()
+  // usage 序号探测只挂在真正消费用量数据的页面（原先挂在外壳，每个路由都在轮询）。
+  useUsageLive()
   // KPI 档位（累计/今日，localStorage 记忆）：默认累计，隔天进入不再归零。
   const kpiRange = useOverviewKpiRange()
 
@@ -294,15 +300,18 @@ export function OverviewPage() {
     }
   }, [minuteTick])
 
-  const { data: todayData, error: todayError } = useUsageStats(todayParams)
-  const { data: yesterdayData, error: yesterdayError } = useUsageStats(yesterdayParams)
+  // 只拉当前档位可见的查询：累计档不请求今日/昨日，今日档不请求累计
+  // （原先三路无条件并发）。昨日窗口不可变，走 fixed-day 键——不参与
+  // useUsageLive 序号变化的批量重拉，只保留常规间隔轮询。
+  const { data: todayData, error: todayError } = useUsageStats(kpiRange === 'today' ? todayParams : null)
+  const { data: yesterdayData, error: yesterdayError } = useUsageStatsFixedDay(kpiRange === 'today' ? yesterdayParams : null)
   const today = todayError ? undefined : todayData
   const yesterday = yesterdayError ? undefined : yesterdayData
 
   // 累计档：不带 from/to 的全量汇总（后端走 rollup，毫秒级；retention 清理
   // 明细不清汇总，累计不丢）。key 恒定，靠 30s 轮询与 useUsageLive 的序号
   // 变化重拉保持新鲜。
-  const { data: allData, error: allError } = useUsageStats({})
+  const { data: allData, error: allError } = useUsageStats(kpiRange === 'all' ? {} : null)
   const cumulative = allError ? undefined : allData
   // 当前档位生效的统计对象与错误态；今日档沿用上方今日/昨日环比链路。
   const kpi = kpiRange === 'today' ? today : cumulative

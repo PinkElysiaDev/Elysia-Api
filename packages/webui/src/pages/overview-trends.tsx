@@ -103,7 +103,7 @@ export function TemporalTrendSection({ minuteTick }: { minuteTick: number }) {
     error: trendError,
     isValidating: trendValidating,
     mutate: retryTrend,
-  } = useUsageTrend(trendParams)
+  } = useUsageTrend(perspective === 'overview' ? trendParams : null)
 
   // 2. Breakdown 模型日调用（to 取下一 5 分钟边界，包含当前桶内新记录）
   //    status=success：调用分布只反映成功请求，失败调用不折算成"调用量"。
@@ -129,7 +129,7 @@ export function TemporalTrendSection({ minuteTick }: { minuteTick: number }) {
     error: breakdownError,
     isValidating: breakdownValidating,
     mutate: retryBreakdown,
-  } = useUsageByModelDaily(breakdownParams)
+  } = useUsageByModelDaily(perspective === 'breakdown' ? breakdownParams : null)
 
   const chartRange = useCommittedRange(range, perspective === 'overview' ? !trendValidating : !breakdownValidating)
   const reqAnimate = useEnterAnimation(`${chartRange}-req-${reqGen}-${perspective}`)
@@ -146,7 +146,7 @@ export function TemporalTrendSection({ minuteTick }: { minuteTick: number }) {
 
   // 综合趋势图时序数据
   const trendSeries = useMemo(() => {
-    const byDay = new Map((trendBuckets ?? []).map((b) => [b.date, b]))
+    const byDay = new Map((Array.isArray(trendBuckets) ? trendBuckets : []).map((b) => [b.date, b]))
     const days = chartRange === '7d' ? 7 : 30
     const now = new Date(dayAnchorMs)
     const offsetMinutes = -now.getTimezoneOffset()
@@ -191,7 +191,7 @@ export function TemporalTrendSection({ minuteTick }: { minuteTick: number }) {
     const offsetMinutes = -now.getTimezoneOffset()
     const totals = new Map<string, number>()
     const byDate = new Map<string, Map<string, number>>()
-    for (const row of breakdownData ?? []) {
+    for (const row of Array.isArray(breakdownData) ? breakdownData : []) {
       const key = seriesKey(row)
       totals.set(key, (totals.get(key) ?? 0) + row.requests)
       let day = byDate.get(row.date)

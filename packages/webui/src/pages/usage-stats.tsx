@@ -32,7 +32,7 @@ import { EmptyText, ErrorState } from '@/components/ui/states'
 import { LegendChip } from '@/components/ui/legend-chip'
 import { UsageFilterBar } from '@/components/usage-filter-bar'
 import { ModelBreakdownTooltip } from '@/components/model-breakdown-tooltip'
-import { useUsageStats, useUsageTrend, useUsageByModel, useMinuteTick } from '@/lib/hooks'
+import { useUsageStats, useUsageTrend, useUsageByModel, useMinuteTick, useUsageLive } from '@/lib/hooks'
 import { useUsageFilters } from '@/lib/usage-filters'
 import { CHART_TICK, compactNumber, formatDuration, formatHitRate, formatNumber, percent } from '@/lib/utils'
 import type { UsageStats } from '@/lib/types'
@@ -44,6 +44,8 @@ export function UsageStatsPage() {
   const filters = useUsageFilters()
   const { params } = filters
   const minuteTick = useMinuteTick()
+  // usage 序号探测只挂在真正消费用量数据的页面（原先挂在外壳，每个路由都在轮询）。
+  useUsageLive()
   const [showReqLine, setShowReqLine] = useState(true)
   const [showTokBar, setShowTokBar] = useState(true)
 

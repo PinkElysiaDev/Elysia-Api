@@ -4,6 +4,7 @@ import {
   Pencil,
   ShieldCheck,
 } from "lucide-react";
+import { memo } from "react";
 import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { MessageImages } from "./message-images";
@@ -25,8 +26,9 @@ export interface MessageActions {
   onEditResend: (message: AgentMessage) => void;
 }
 
-/** 持久化消息卡片。 */
-export function MessageCard({
+/** 持久化消息卡片。memo：流式期间 messages 数组高频更新，未变的历史卡片
+ *  （props 均为稳定引用——actions 在父级 useMemo）不随之重渲染。 */
+export const MessageCard = memo(function MessageCard({
   message,
   actions,
 }: {
@@ -63,7 +65,7 @@ export function MessageCard({
           ) : null}
         </div>
         {actions ? (
-          <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+          <div className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
             <CopyButton value={text} aria-label="复制" />
             <Button
               variant="ghost"
@@ -129,4 +131,4 @@ export function MessageCard({
       <span className="line-clamp-3">{content?.text ?? ""}</span>
     </div>
   );
-}
+});

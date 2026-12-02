@@ -1,13 +1,22 @@
-import { memo, useMemo, type ComponentProps } from "react";
+import { lazy, memo, Suspense, useMemo, type ComponentProps } from "react";
 import ReactMarkdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import { colorize } from "@/lib/json-highlight";
 import { highlightCode } from "@/lib/prism-highlight";
 import { CopyButton } from "@/components/copy-button";
-import { ChartBlock } from "./chart-block";
 import { Collapse } from "./ui-blocks";
 import { parseChartSpec } from "@/lib/agent/chart";
+
+// 图表块（连同 recharts）按需加载：纯文本轮次的首屏不为图表库付费。
+const ChartBlock = lazy(() =>
+  import("./chart-block").then((m) => ({ default: m.ChartBlock })),
+);
+
+/** 图表 chunk 加载中的占位：与全站骨架屏同一语言。 */
+function ChartFallback() {
+  return <div role="status" aria-label="正在加载图表" className="skeleton my-1 h-40 rounded-lg" />;
+}
 
 function MarkdownCode({ className, children, node: _node, ...props }: ComponentProps<"code"> & ExtraProps) {
   const raw = String(children ?? "");
@@ -19,7 +28,13 @@ function MarkdownCode({ className, children, node: _node, ...props }: ComponentP
     () => (language === "json" || language === "" ? colorize(raw) : highlightCode(raw, language ?? "")),
     [language, raw],
   );
-  if (spec) return <ChartBlock spec={spec} />;
+  if (spec) {
+    return (
+      <Suspense fallback={<ChartFallback />}>
+        <ChartBlock spec={spec} />
+      </Suspense>
+    );
+  }
   if (/language-/.test(className ?? "")) {
     // JSON 走既有 colorize（观感不变），其余语言用 Prism token（配色见
     // index.css 的 .agent-markdown .token 规则）；块级 code 自带完整容器，
