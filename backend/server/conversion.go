@@ -32,7 +32,11 @@ func conversionPolicyRank(selector protocol.ConversionMatch) int {
 }
 
 func resolveGatewayConversion(policies []storage.ConversionPolicyRecord, bindings []storage.ProtocolBinding, ingress, upstream *protocol.Compiled, model config.ModelRef, operation string, transport protocol.Transport) (*protocol.CompiledConversion, error) {
-	layers := []protocol.ConversionPolicy{protocol.DefaultConversionPolicy(ingress, upstream)}
+	def, err := pairDefaultLayer(ingress, upstream)
+	if err != nil {
+		return nil, err
+	}
+	var layers []protocol.ConversionPolicy
 	revisions := make(map[storage.ConversionRevisionKey]protocol.ConversionPolicy, len(policies))
 	for _, record := range policies {
 		revisions[record.Key()] = record.Policy
@@ -71,7 +75,7 @@ func resolveGatewayConversion(policies []storage.ConversionPolicyRecord, binding
 			}
 		}
 	}
-	return resolveLayeredConversion(ingress, upstream, layers)
+	return resolveLayeredConversion(ingress, upstream, def, layers)
 }
 
 // Resolving a conversion costs a few milliseconds, and startup resolves one per
@@ -85,9 +89,51 @@ var (
 
 const gatewayConversionMemoCapacity = 256
 
-func resolveLayeredConversion(ingress, upstream *protocol.Compiled, layers []protocol.ConversionPolicy) (*protocol.CompiledConversion, error) {
+// A pair's default policy is a pure function of the two packages. Building it
+// re-encodes the target's model controls and hashing it re-encoded the largest
+// layer on every memo lookup, together 660 µs and 1.5 MB per call, so each
+// pair's policy and its digest are computed once and shared as immutable values.
+type gatewayDefaultLayer struct {
+	policy protocol.ConversionPolicy
+	digest [32]byte
+}
+
+var (
+	gatewayDefaultLayerMu   sync.RWMutex
+	gatewayDefaultLayerMemo = map[string]gatewayDefaultLayer{}
+)
+
+const gatewayDefaultLayerMemoCapacity = 256
+
+func pairDefaultLayer(ingress, upstream *protocol.Compiled) (gatewayDefaultLayer, error) {
+	key := ingress.Hash() + upstream.Hash()
+	gatewayDefaultLayerMu.RLock()
+	layer, cached := gatewayDefaultLayerMemo[key]
+	gatewayDefaultLayerMu.RUnlock()
+	if cached {
+		return layer, nil
+	}
+	layer.policy = protocol.DefaultConversionPolicy(ingress, upstream)
+	encoded, err := protocol.EncodeValue(layer.policy)
+	if err != nil {
+		return gatewayDefaultLayer{}, err
+	}
+	layer.digest = sha256.Sum256(encoded.Bytes())
+	gatewayDefaultLayerMu.Lock()
+	if len(gatewayDefaultLayerMemo) >= gatewayDefaultLayerMemoCapacity {
+		gatewayDefaultLayerMemo = map[string]gatewayDefaultLayer{}
+	}
+	gatewayDefaultLayerMemo[key] = layer
+	gatewayDefaultLayerMu.Unlock()
+	return layer, nil
+}
+
+// resolveLayeredConversion shares one compiled conversion between equal layer
+// lists: the pair's default policy followed by the layers a selection adds.
+func resolveLayeredConversion(ingress, upstream *protocol.Compiled, def gatewayDefaultLayer, layers []protocol.ConversionPolicy) (*protocol.CompiledConversion, error) {
 	hash := sha256.New()
 	_, _ = hash.Write([]byte(ingress.Hash() + upstream.Hash()))
+	_, _ = hash.Write(def.digest[:])
 	for _, layer := range layers {
 		encoded, err := protocol.EncodeValue(layer)
 		if err != nil {
@@ -103,7 +149,7 @@ func resolveLayeredConversion(ingress, upstream *protocol.Compiled, layers []pro
 	if cached {
 		return conversion, nil
 	}
-	conversion, err := protocol.ResolveConversionForPair(ingress, upstream, layers...)
+	conversion, err := protocol.ResolveConversionForPair(ingress, upstream, append([]protocol.ConversionPolicy{def.policy}, layers...)...)
 	if err != nil {
 		return nil, err
 	}

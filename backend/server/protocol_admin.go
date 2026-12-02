@@ -1076,16 +1076,18 @@ func (s *Server) refreshAndPublishProtocols(ctx context.Context, service *protoc
 
 func (s *Server) refreshProtocolCompilation(ctx context.Context, compilation *protocol.CompilationSession, isPresetOnly bool) error {
 	started := time.Now()
+	plan, definitions, changed, err := s.prepareProtocolRefresh(ctx, compilation, isPresetOnly)
+	if err != nil || !changed {
+		return err
+	}
+	// The baselines hash whole tables, protocol history included. A healthy
+	// restart changes nothing, so they are only read when a plan will commit.
 	baseline, err := s.store.ProtocolUpgradeBaseline(ctx)
 	if err != nil {
 		return err
 	}
 	evidence, err := s.store.ProtocolRefreshEvidenceBaseline(ctx)
 	if err != nil {
-		return err
-	}
-	plan, definitions, changed, err := s.prepareProtocolRefresh(ctx, compilation, isPresetOnly)
-	if err != nil || !changed {
 		return err
 	}
 	plan.Baseline, plan.EvidenceBaseline = baseline, evidence
