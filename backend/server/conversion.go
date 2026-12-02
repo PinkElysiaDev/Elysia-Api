@@ -89,7 +89,10 @@ var (
 
 const gatewayConversionMemoCapacity = 256
 
-// A pair's default policy is a pure function of the two packages. Building it
+// A pair's default policy is a pure function of the two compiled documents:
+// counting operations compile their own programs under one package hash, so the
+// memo keys use the operation-level execution hash rather than the package hash.
+// Building it
 // re-encodes the target's model controls and hashing it re-encoded the largest
 // layer on every memo lookup, together 660 µs and 1.5 MB per call, so each
 // pair's policy and its digest are computed once and shared as immutable values.
@@ -106,7 +109,7 @@ var (
 const gatewayDefaultLayerMemoCapacity = 256
 
 func pairDefaultLayer(ingress, upstream *protocol.Compiled) (gatewayDefaultLayer, error) {
-	key := ingress.Hash() + upstream.Hash()
+	key := ingress.ExecutionHash() + upstream.ExecutionHash()
 	gatewayDefaultLayerMu.RLock()
 	layer, cached := gatewayDefaultLayerMemo[key]
 	gatewayDefaultLayerMu.RUnlock()
@@ -132,7 +135,7 @@ func pairDefaultLayer(ingress, upstream *protocol.Compiled) (gatewayDefaultLayer
 // lists: the pair's default policy followed by the layers a selection adds.
 func resolveLayeredConversion(ingress, upstream *protocol.Compiled, def gatewayDefaultLayer, layers []protocol.ConversionPolicy) (*protocol.CompiledConversion, error) {
 	hash := sha256.New()
-	_, _ = hash.Write([]byte(ingress.Hash() + upstream.Hash()))
+	_, _ = hash.Write([]byte(ingress.ExecutionHash() + upstream.ExecutionHash()))
 	_, _ = hash.Write(def.digest[:])
 	for _, layer := range layers {
 		encoded, err := protocol.EncodeValue(layer)

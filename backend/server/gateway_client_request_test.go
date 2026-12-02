@@ -135,3 +135,49 @@ func TestGatewayCacheSynthesisReachesTheWire(t *testing.T) {
 		t.Fatalf("the system block carries no breakpoint: %s", upstreamBody)
 	}
 }
+
+// A counting operation compiles its own request programs under the same package
+// hash as generation. Resolving both through the gateway conversion memo once
+// mixed them up, so a counted request inherited generation's parameter defaults
+// and the counting wire validation rejected it.
+func TestGatewayCountTokensAfterGenerateKeepsItsOwnConversion(t *testing.T) {
+	t.Parallel()
+	var countBody []byte
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "count_tokens") {
+			countBody, _ = io.ReadAll(r.Body)
+			_, _ = io.WriteString(w, `{"input_tokens":123}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"upstream-model","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+	}))
+	defer provider.Close()
+	s, _ := newProtocolAdminTestServer(t)
+	activateDiscoveryPresets(t, s)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	anthropic, _ := service.Pin(protocol.PresetAnthropicID)
+	setupGatewayModel(t, s, anthropic, provider.URL)
+
+	generate := httptest.NewRequest(http.MethodPost, "/gateway/"+protocol.PresetAnthropicID+"/v1/messages", strings.NewReader(`{"model":"group","max_tokens":100,"stream":false,"messages":[{"role":"user","content":"hi"}]}`))
+	generate.Header.Set("Authorization", "Bearer gateway-test-token")
+	rec := httptest.NewRecorder()
+	serveTestHTTP(s.engine, rec, generate)
+	if rec.Code != 200 {
+		t.Fatalf("generate: %d %s", rec.Code, rec.Body)
+	}
+
+	count := httptest.NewRequest(http.MethodPost, "/gateway/"+protocol.PresetAnthropicID+"/v1/messages/count_tokens", strings.NewReader(`{"model":"group","messages":[{"role":"user","content":"hi"}]}`))
+	count.Header.Set("Authorization", "Bearer gateway-test-token")
+	rec = httptest.NewRecorder()
+	serveTestHTTP(s.engine, rec, count)
+	if rec.Code != 200 {
+		t.Fatalf("count_tokens: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(string(countBody), "max_tokens") {
+		t.Fatalf("the counting wire carries a generation parameter: %s", countBody)
+	}
+}
