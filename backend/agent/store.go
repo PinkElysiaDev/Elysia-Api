@@ -15,6 +15,18 @@ const (
 	StatusWaitingApproval = "waiting_approval"
 )
 
+// ReconciledStatus 按库里的状态与引擎的运行态给出会话状态：库里残留的
+// running 而引擎已无此轮（Stop 收尾曾因取消写库失败）按 idle 呈现。
+func ReconciledStatus(stored string, running bool) string {
+	if running {
+		return StatusRunning
+	}
+	if stored == StatusRunning {
+		return StatusIdle
+	}
+	return stored
+}
+
 // 权限策略值。
 const (
 	PermissionAsk    = "ask"

@@ -1609,12 +1609,13 @@ func protocolManagementInputError(err error) error {
 }
 
 func respondProtocolError(ctx context.Context, c *app.RequestContext, err error) {
-	status, code := http.StatusInternalServerError, "protocol_service_error"
-	if errors.Is(err, protocol.ErrRevisionConflict) {
-		status, code = http.StatusConflict, "revision_conflict"
-	}
-	if errors.Is(err, protocol.ErrNotFound) {
-		status, code = http.StatusNotFound, "not_found"
+	status, code := protocolErrorStatus(err), "protocol_service_error"
+	if code == "protocol_service_error" {
+		if errors.Is(err, protocol.ErrRevisionConflict) {
+			code = "revision_conflict"
+		} else if errors.Is(err, protocol.ErrNotFound) {
+			code = "not_found"
+		}
 	}
 	var conversion *protocol.ConversionError
 	if errors.As(err, &conversion) {
@@ -1623,6 +1624,20 @@ func respondProtocolError(ctx context.Context, c *app.RequestContext, err error)
 		return
 	}
 	respondFail(ctx, c, status, code, err.Error())
+}
+
+// protocolErrorStatus is the HTTP status a protocol service error answers with.
+func protocolErrorStatus(err error) int {
+	var conversion *protocol.ConversionError
+	switch {
+	case errors.As(err, &conversion):
+		return http.StatusBadRequest
+	case errors.Is(err, protocol.ErrRevisionConflict):
+		return http.StatusConflict
+	case errors.Is(err, protocol.ErrNotFound):
+		return http.StatusNotFound
+	}
+	return http.StatusInternalServerError
 }
 
 func (s *Server) adminProtocolDrafts(ctx context.Context, c *app.RequestContext) {

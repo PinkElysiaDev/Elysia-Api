@@ -222,6 +222,50 @@ func TestRemoteAgentSessionInheritsThinkingSetting(t *testing.T) {
 	}
 }
 
+// REST 远程面与 MCP、A2A 同一口径：未带设置的新会话继承最近会话；非法设置
+// 得到 400；库里残留的 running 按引擎运行态对账；更新不存在的会话得到 404。
+func TestRemoteRESTAgentSessionEndpoints(t *testing.T) {
+	s := newAgentIntegrationServer(t)
+	ctx := t.Context()
+	recent, err := s.store.CreateAgentSession(ctx, storage.AgentSessionUpsert{Mode: agent.ModeCreate, Settings: agent.Settings{ModelSourceID: "s", ModelName: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, rec := adminProtocolContext(http.MethodPost, "/api/agent/sessions", `{}`)
+	s.remoteCreateAgentSession(ctx, c)
+	flushTestResponse(c)
+	settings := decodeAdminData(t, rec)["settings"].(map[string]any)
+	if settings["modelSourceId"] != "s" || settings["modelName"] != "m" {
+		t.Fatalf("REST session did not inherit the recent model: %v", settings)
+	}
+
+	c, rec = adminProtocolContext(http.MethodPost, "/api/agent/sessions", `{"settings":{"thinkingEffort":"bogus"}}`)
+	s.remoteCreateAgentSession(ctx, c)
+	flushTestResponse(c)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("an invalid effort created a session: status %d %s", rec.Code, rec.Body)
+	}
+
+	running := agent.StatusRunning
+	if err := s.store.UpdateSessionState(ctx, recent.ID, agent.SessionStateUpdate{Status: &running}); err != nil {
+		t.Fatal(err)
+	}
+	if _, total, err := s.listRemoteAgentSessions(ctx, remoteAgentListFilter{Status: agent.StatusRunning}); err != nil || total != 0 {
+		t.Fatalf("a stale running session matched the running filter: total %d, err %v", total, err)
+	}
+	if session, _, err := s.getRemoteAgentSession(ctx, recent.ID); err != nil || session.Status != agent.StatusIdle {
+		t.Fatalf("remote detail status = %q, err %v; want idle", session.Status, err)
+	}
+
+	c, rec = adminProtocolContext(http.MethodPatch, "/api/admin/agent/sessions/missing", `{}`)
+	s.adminUpdateAgentSession(ctx, c)
+	flushTestResponse(c)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("updating a missing session answered %d %s", rec.Code, rec.Body)
+	}
+}
+
 func thinkingLabel(enabled *bool) string {
 	switch {
 	case enabled == nil:

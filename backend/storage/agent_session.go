@@ -53,7 +53,7 @@ func (s *Store) CreateAgentSession(ctx context.Context, input AgentSessionUpsert
 		 model_source_id, model_name, thinking_enabled, thinking_effort, plan_mode, allow_live_test, allow_save, allow_delete, max_model_calls,
 		 status, pending_action, created_at, updated_at)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-		id, strings.TrimSpace(input.Title), mode, strings.TrimSpace(input.ProtocolID),
+		id, clampSessionTitle(input.Title), mode, strings.TrimSpace(input.ProtocolID),
 		strings.TrimSpace(input.SeedConfig), draft, strings.TrimSpace(input.TestBaseURL), encryptedKey,
 		input.Settings.ModelSourceID, input.Settings.ModelName,
 		sqlThinkingEnabled(input.Settings.ThinkingEnabled), strings.TrimSpace(input.Settings.ThinkingEffort),
@@ -370,7 +370,7 @@ func (s *Store) UpdateSessionState(ctx context.Context, id string, update agent.
 		return err
 	}
 	if affected, _ := result.RowsAffected(); affected == 0 {
-		return fmt.Errorf("agent session %q not found", id)
+		return fmt.Errorf("agent session %q: %w", id, agent.ErrSessionNotFound)
 	}
 	return nil
 }

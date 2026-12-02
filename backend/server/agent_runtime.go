@@ -350,22 +350,26 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 		s.recordUsage(record)
 	}()
 	fail := func(status int, code, reason string) {
-		record.StatusCode = status
+		record.StatusCode, record.Error = status, reason
 		respondFail(ctx, c, status, code, reason)
+	}
+	localFailure := func(err error) {
+		record.StatusCode, record.Error = protocolErrorStatus(err), err.Error()
+		respondProtocolError(ctx, c, err)
 	}
 	nonce := rand.Text()
 	schema, _ := protocol.EncodeValue(map[string]any{"type": "object", "properties": map[string]any{"nonce": map[string]string{"type": "string"}}, "required": []string{"nonce"}, "additionalProperties": false})
 	choice, _ := protocol.EncodeValue(map[string]string{"mode": "required"})
 	request, err := compiled.BuildAgentRequest(ctx, protocol.Request{SchemaVersion: compiled.CoreVersion(), Source: protocol.AgentIdentity(), Model: protocol.StringValue(model.Name), Content: []protocol.Node{{Kind: protocol.MessageNode, Role: protocol.StringValue("user"), Children: []protocol.Node{{Kind: protocol.TextNode, Payload: protocol.StringValue("Call elysia_capability_probe once with nonce " + nonce + ". This is a capability test; no tool will be executed.")}}}}, Tools: []protocol.Tool{{Kind: protocol.FunctionTool, Name: protocol.StringValue("elysia_capability_probe"), InputSchema: schema}}, ToolChoice: choice}, protocol.AgentPreferences{MaxOutputTokens: 128, Stream: candidate.operation.Transport != protocol.HTTPJSON})
 	if err != nil {
-		respondProtocolError(ctx, c, err)
+		localFailure(err)
 		return
 	}
 	// A tool capability probe leaves the provider's thinking defaults in effect.
 	request.Reasoning = nil
 	request, err = candidate.prepareProbeRequest(ctx, request)
 	if err != nil {
-		respondProtocolError(ctx, c, err)
+		localFailure(err)
 		return
 	}
 	response, err := s.collectProtocolGeneration(ctx, candidate, request, record, nil)
@@ -749,10 +753,17 @@ func (tool *protocolV2Tool) Execute(ctx context.Context, tctx CLIContext, raw js
 		if edit := tctx.EditProtocolID(); edit != "" && edit != input.ID {
 			return CLIError("Edit mode must preserve the protocol ID", "id_mismatch")
 		}
-		activation, err := service.Activate(ctx, input.ID, input.Hash, input.Expected)
+		// Rollback verifies and restores an earlier revision; it is not an
+		// activation of an arbitrary one.
+		selectRevision := service.Activate
+		if tool.action == "rollback" {
+			selectRevision = service.Rollback
+		}
+		activation, err := selectRevision(ctx, input.ID, input.Hash, input.Expected)
 		if err != nil {
 			return protocolCLIError(err)
 		}
+		tool.server.invalidateRouteCache()
 		return CLIResult{OK: true, Summary: "Verified revision activated", Data: activation}
 	}
 	definition := tctx.Draft()
@@ -950,7 +961,7 @@ func protocolV2DraftDetail() string {
 
 func (s *Server) setupAgentRemoteRoutes(group *route.RouterGroup) {
 	group.GET("/agent/sessions", s.listAgentSessionsFiltered)
-	group.POST("/agent/sessions", s.adminCreateAgentSession)
+	group.POST("/agent/sessions", s.remoteCreateAgentSession)
 	group.GET("/agent/sessions/:id", s.adminGetAgentSession)
 	group.PATCH("/agent/sessions/:id", s.adminUpdateAgentSession)
 	group.DELETE("/agent/sessions/:id", s.adminDeleteAgentSession)
@@ -1141,6 +1152,12 @@ func (s *Server) adminCreateAgentSession(ctx context.Context, c *app.RequestCont
 		}
 		seed = string(draft.Definition.Bytes())
 	}
+	if payload.Settings != nil {
+		if err := normalizeAgentSettings(payload.Settings); err != nil {
+			respondFail(ctx, c, http.StatusBadRequest, "invalid_settings", err.Error())
+			return
+		}
+	}
 	upsert := storage.AgentSessionUpsert{
 		Title:      strings.TrimSpace(payload.Title),
 		Mode:       mode,
@@ -1177,13 +1194,7 @@ func (s *Server) adminGetAgentSession(ctx context.Context, c *app.RequestContext
 	}
 	view := agentSessionView(session)
 	if engine := s.protocolAgentEngine(); engine != nil {
-		// 内存口径对账：DB=running 但引擎已无此轮（Stop 收尾曾因 ctx 取消
-		// 写库失败留下的脏状态）时按 idle 呈现，让卡住的会话自愈。
-		if engine.IsRunning(id) {
-			view["status"] = agent.StatusRunning
-		} else if view["status"] == agent.StatusRunning {
-			view["status"] = agent.StatusIdle
-		}
+		view["status"] = agent.ReconciledStatus(session.Status, engine.IsRunning(id))
 	}
 	respondOK(ctx, c, utils.H{"session": view, "messages": messages})
 }
@@ -1235,10 +1246,58 @@ func (s *Server) adminUpdateAgentSession(ctx context.Context, c *app.RequestCont
 	session, err := store.UpdateAgentSessionSettings(ctx, strings.TrimSpace(c.Param("id")),
 		payload.Title, payload.Settings, payload.APIKey, payload.ClearAPIKey)
 	if err != nil {
+		if errors.Is(err, agent.ErrSessionNotFound) {
+			respondFail(ctx, c, http.StatusNotFound, "not_found", fmt.Sprintf("会话 %q 不存在", strings.TrimSpace(c.Param("id"))))
+			return
+		}
 		respondFail(ctx, c, http.StatusInternalServerError, "update_failed", err.Error())
 		return
 	}
 	respondOK(ctx, c, agentSessionView(session))
+}
+
+// remoteCreateAgentSession 建远程会话：未显式给出设置时继承最近会话，与
+// MCP、A2A 的建会话一致。
+func (s *Server) remoteCreateAgentSession(ctx context.Context, c *app.RequestContext) {
+	if _, ok := s.requireStore(ctx, c); !ok {
+		return
+	}
+	var payload agentSessionCreatePayload
+	if err := bindAdminJSON(c, &payload); err != nil {
+		respondFail(ctx, c, http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if payload.Settings != nil {
+		if err := normalizeAgentSettings(payload.Settings); err != nil {
+			respondFail(ctx, c, http.StatusBadRequest, "invalid_settings", err.Error())
+			return
+		}
+	}
+	mode := strings.TrimSpace(payload.Mode)
+	if mode == "" {
+		mode = agent.ModeCreate
+	}
+	session, err := s.createRemoteAgentSession(ctx, payload.Title, mode, payload.ProtocolID, payload.Settings)
+	if err != nil {
+		respondFail(ctx, c, http.StatusInternalServerError, "create_failed", err.Error())
+		return
+	}
+	respondOK(ctx, c, agentSessionView(session))
+}
+
+// normalizeAgentSettings 校验并归一新建会话携带的设置，口径与增量更新一致。
+func normalizeAgentSettings(settings *agent.Settings) error {
+	if settings.MaxModelCalls < 0 || settings.MaxModelCalls > 100 {
+		return fmt.Errorf("maxModelCalls 取值 0-100（0=默认）")
+	}
+	effort := strings.ToLower(strings.TrimSpace(settings.ThinkingEffort))
+	switch effort {
+	case "", "low", "medium", "high", "xhigh", "max", "adaptive":
+	default:
+		return fmt.Errorf("thinkingEffort 可选值：low/medium/high/xhigh/max/adaptive")
+	}
+	settings.ThinkingEffort = effort
+	return nil
 }
 
 // adminRestoreAgentDraft 把草稿回滚到最近一轮修改前的还原点。
@@ -1582,8 +1641,8 @@ func (s *Server) listRemoteAgentSessions(ctx context.Context, filter remoteAgent
 	statusFilter := strings.TrimSpace(filter.Status)
 	filtered := make([]agent.Session, 0, len(sessions))
 	for i := range sessions {
-		if engine != nil && engine.IsRunning(sessions[i].ID) {
-			sessions[i].Status = agent.StatusRunning
+		if engine != nil {
+			sessions[i].Status = agent.ReconciledStatus(sessions[i].Status, engine.IsRunning(sessions[i].ID))
 		}
 		if statusFilter != "" && sessions[i].Status != statusFilter {
 			continue
@@ -1623,6 +1682,10 @@ func (s *Server) getRemoteAgentSession(ctx context.Context, id string) (*agent.S
 	if err != nil {
 		return nil, nil, err
 	}
+	// 与面板同一口径：库里残留的 running 在引擎已无此轮时按 idle 呈现。
+	if engine := s.protocolAgentEngine(); engine != nil && session.Status == agent.StatusRunning && !engine.IsRunning(session.ID) {
+		session.Status = agent.StatusIdle
+	}
 	return session, messages, nil
 }
 
@@ -1630,6 +1693,11 @@ func (s *Server) getRemoteAgentSession(ctx context.Context, id string) (*agent.S
 func (s *Server) createRemoteAgentSession(ctx context.Context, title, mode, protocolID string, settings *agent.Settings) (*agent.Session, error) {
 	if s.store == nil {
 		return nil, errors.New("storage unavailable")
+	}
+	if settings != nil {
+		if err := normalizeAgentSettings(settings); err != nil {
+			return nil, err
+		}
 	}
 	mode = strings.TrimSpace(mode)
 	if mode == "" {
