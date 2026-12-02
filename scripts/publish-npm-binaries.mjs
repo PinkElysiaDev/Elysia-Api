@@ -28,6 +28,12 @@ if (!/^v\d+\.\d+\.\d+(-[\w.]+)?$/.test(tag)) {
   process.exit(1)
 }
 const version = tag.replace(/^v/, '')
+// 平台包 license 跟随仓库根 package.json，不在此重复维护。
+const rootLicense = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).license
+if (typeof rootLicense !== 'string' || rootLicense.length === 0) {
+  console.error('根 package.json 缺少 license 字段')
+  process.exit(1)
+}
 
 // goos/goarch → npm 的 os/cpu 标准值（注意不是 go 命名：win32/x64）。
 const targets = [
@@ -95,7 +101,7 @@ for (const target of targets) {
     name,
     version,
     description: `Elysia-API standalone backend binary (${target.suffix}).`,
-    license: 'MIT',
+    license: rootLicense,
     os: [target.npmOs],
     cpu: [target.npmCpu],
     files: ['bin'],
