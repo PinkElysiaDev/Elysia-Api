@@ -839,9 +839,9 @@ func (c *CompiledConversion) convertEvent(ctx context.Context, event Event, rout
 		if route.ownedInput && event.nativeDecoded && event.Item == nil && event.Response == nil && event.Request == nil && event.Usage == nil && event.Media == nil && len(event.Metadata) == 0 && len(event.Delta.raw) <= budget.BufferBytes {
 			owned = event
 			checkedLimits = budget
-			if (len(c.phases[ConversionEvent]) == 0 && route.frameUsage == nil) ||
+			if (len(c.phases[ConversionEvent]) == 0 && route.frameUsage.isEmpty()) ||
 				(c.cleanDeltaEventNoop && event.Type == ItemDelta && event.Error.IsZero() && event.Unmapped == nil &&
-					route.Target == c.eventTarget && route.frameUsage == nil &&
+					route.Target == c.eventTarget && route.frameUsage.isEmpty() &&
 					ctx.Value(materializationTraceKey{}) == nil) {
 				return owned, nil
 			}

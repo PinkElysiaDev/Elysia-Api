@@ -3214,11 +3214,8 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 			Source: Provenance{Protocol: v.compiled.identity, Direction: DecodeEvent, Scope: options.Scope},
 			Value:  frame,
 		}
-		digest, err := digestSemanticEvents(ef.Events)
-		if err != nil {
-			return nil, true, err
-		}
-		ef.digest = digest
+		ef.nativeCleanDelta = true
+		ef.nativeOrigEvent = ev
 	}
 	return ef, true, nil
 }
@@ -3226,6 +3223,88 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 // ============================================================================
 // OpenAI Chat Completions — Native Stream Delta Encoder + Delivery Receipt
 // ============================================================================
+
+// nativeScanOpenAIChatTextDeltaWire validates that raw is exactly the chat
+// chunk the encode hook can take responsibility for: one choice at index 0
+// whose delta carries only a content string, a null finish reason at most,
+// and no unknown keys at any level. The encode hook uses it on a
+// proven-equivalent native replay frame; the fixed receipt constants are
+// accurate only for this shape, and every other frame is left to the mapping.
+func nativeScanOpenAIChatTextDeltaWire(raw string) bool {
+	var hasObj, hasChoices bool
+	endPos, ok := nativeScanObjectFields(raw, 0, func(k string, vs, ve int) bool {
+		vr := raw[vs:ve]
+		switch k {
+		case "object":
+			if hasObj || vr != `"chat.completion.chunk"` {
+				return false
+			}
+			hasObj = true
+		case "choices":
+			if hasChoices || raw[vs] != '[' {
+				return false
+			}
+			ci := skipJSONSpace(raw, vs+1)
+			if ci >= ve || raw[ci] != '{' {
+				return false
+			}
+			var hasIdx, hasDelta bool
+			cEnd, cOk := nativeScanObjectFields(raw, ci, func(ck string, cvs, cve int) bool {
+				cv := raw[cvs:cve]
+				switch ck {
+				case "index":
+					if hasIdx || cv != "0" {
+						return false
+					}
+					hasIdx = true
+				case "finish_reason":
+					if cv != "null" {
+						return false
+					}
+				case "delta":
+					if hasDelta || raw[cvs] != '{' {
+						return false
+					}
+					var hasContent bool
+					var dFields int
+					dEnd, dOk := nativeScanObjectFields(raw, cvs, func(dk string, dvs, dve int) bool {
+						dFields++
+						if dk != "content" || hasContent || raw[dvs] != '"' {
+							return false
+						}
+						se, _, sOK := NativeScanStringStrict(raw, dvs)
+						if !sOK || se != dve {
+							return false
+						}
+						hasContent = true
+						return true
+					})
+					if !dOk || dEnd != cve || !hasContent || dFields != 1 {
+						return false
+					}
+					hasDelta = true
+				default:
+					return false
+				}
+				return true
+			})
+			if !cOk || !hasIdx || !hasDelta {
+				return false
+			}
+			ci = skipJSONSpace(raw, cEnd)
+			if ci >= ve || raw[ci] != ']' || ci+1 != ve {
+				return false
+			}
+			hasChoices = true
+		case "id", "model", "created":
+			// Envelope keys the receipt does not depend on.
+		default:
+			return false
+		}
+		return true
+	})
+	return ok && hasObj && hasChoices && skipJSONSpace(raw, endPos) == len(raw)
+}
 
 // NativeEncodeOpenAIChatStreamEvent encodes steady-state ItemDelta text events
 // directly into OpenAI Chat Completions SSE JSON bytes, advancing package state,
@@ -3251,6 +3330,39 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 	limits := compiled.wireLimits(ctx, EncodeEvent)
 	if len(event.Delta.raw) > limits.BufferBytes {
 		return nil, false, nil
+	}
+	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
+		// Same-protocol clean replay: the conversion already proved this event
+		// is the frame's exact meaning, so the emission must be the frame
+		// itself and the encoder state — which pure replay never initializes —
+		// has nothing to add. The scan pins the receipt's fixed shape; every
+		// other frame is left to the mapping, whose verbatim replay emits the
+		// same bytes without a receipt.
+		if !nativeScanOpenAIChatTextDeltaWire(options.observedNativeFrame.raw) {
+			return nil, false, nil
+		}
+		textStr, textErr := readString(event.Delta)
+		if textErr != nil {
+			return nil, false, nil
+		}
+		if scope := options.wireValidation; scope != nil {
+			respIDStr, _ := NativeUnwrapPlainString(event.ResponseID.raw)
+			scope.mu.Lock()
+			scope.receipt = NativeEventDeliveryReceipt{
+				Span:            spanIdentity(options.observedNativeFrame.raw),
+				ProtocolHash:    compiled.hash,
+				Kind:            NativeReceiptOpenAIChatTextDelta,
+				ResponseID:      respIDStr,
+				EntityNamespace: cfg.EncodeNSChoiceContent,
+				EntityKey:       "text",
+				Text:            textStr,
+				DeliveryChannel: cfg.EncodeDeliveryChannel,
+				DeliveryKey:     "0",
+				DeliveryPath:    "/choices/0/delta/content",
+			}
+			scope.mu.Unlock()
+		}
+		return []Value{options.observedNativeFrame}, true, nil
 	}
 	// Check encoder packageState already started, not failed, no global metadata
 	key := executionStateKey{compiled: compiled, direction: EncodeEvent}
@@ -3550,6 +3662,80 @@ func nativeSlotUnset(raw string) bool {
 	return raw == "" || raw == `""` || raw == "false" || raw == "null"
 }
 
+// nativeScanAnthropicTextDeltaWire validates that raw is exactly an Anthropic
+// content_block_delta text frame — no other keys, a two-key delta and a
+// non-negative index — and returns the wire index. The encode hook uses it on
+// a proven-equivalent native replay frame: the decoded event already tells
+// what the frame means, and the scan tells where the receipt's entity lives.
+// A frame in any other shape is left to the mapping.
+func nativeScanAnthropicTextDeltaWire(raw string) (indexRaw string, ok bool) {
+	var (
+		hasType, hasIndex, hasDelta bool
+		fieldCount                  int
+	)
+	endPos, scanOK := nativeScanObjectFields(raw, 0, func(k string, vs, ve int) bool {
+		fieldCount++
+		vr := raw[vs:ve]
+		switch k {
+		case "type":
+			if hasType || vr != `"content_block_delta"` {
+				return false
+			}
+			hasType = true
+		case "index":
+			if hasIndex {
+				return false
+			}
+			n, nOK := NativeParseInt64(vr)
+			if !nOK || n < 0 {
+				return false
+			}
+			indexRaw = vr
+			hasIndex = true
+		case "delta":
+			if hasDelta || raw[vs] != '{' {
+				return false
+			}
+			var hasDT, hasText bool
+			var dFields int
+			dEnd, dOk := nativeScanObjectFields(raw, vs, func(dk string, dvs, dve int) bool {
+				dFields++
+				dv := raw[dvs:dve]
+				switch dk {
+				case "type":
+					if hasDT || dv != `"text_delta"` {
+						return false
+					}
+					hasDT = true
+				case "text":
+					if hasText || raw[dvs] != '"' {
+						return false
+					}
+					se, _, sOK := NativeScanStringStrict(raw, dvs)
+					if !sOK || se != dve {
+						return false
+					}
+					hasText = true
+				default:
+					return false
+				}
+				return true
+			})
+			if !dOk || dEnd != ve || !hasDT || !hasText || dFields != 2 {
+				return false
+			}
+			hasDelta = true
+		default:
+			return false
+		}
+		return true
+	})
+	if !scanOK || !hasType || !hasIndex || !hasDelta || fieldCount != 3 || skipJSONSpace(raw, endPos) != len(raw) {
+		return "", false
+	}
+	return indexRaw, true
+}
+
 // NativeEncodeAnthropicStreamEvent writes a steady-state text delta straight to
 // an Anthropic content_block_delta frame. Once the mapping has opened the
 // message and the block, such a delta only advances the item's body tracker;
@@ -3574,6 +3760,38 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 	if len(event.Delta.raw) > limits.BufferBytes || len(compiled.mappings[EncodeEvent].deliveryRanges) != 0 ||
 		len(compiled.mappings[EncodeEvent].semanticRanges) != 0 {
 		return nil, false, nil
+	}
+	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
+		// Same-protocol clean replay: the conversion already proved this event
+		// is the frame's exact meaning, so the emission must be the frame
+		// itself and the encoder state — which pure replay never initializes —
+		// has nothing to add. The scan pins the receipt's entity to the wire
+		// index; every other shape is left to the mapping, whose verbatim
+		// replay emits the same bytes without a receipt.
+		textStr, textErr := readString(event.Delta)
+		if textErr != nil {
+			return nil, false, nil
+		}
+		indexRaw, scanOK := nativeScanAnthropicTextDeltaWire(options.observedNativeFrame.raw)
+		if !scanOK {
+			return nil, false, nil
+		}
+		if scope := options.wireValidation; scope != nil {
+			respIDStr, _ := NativeUnwrapPlainString(event.ResponseID.raw)
+			scope.mu.Lock()
+			scope.receipt = NativeEventDeliveryReceipt{
+				Span:            spanIdentity(options.observedNativeFrame.raw),
+				ProtocolHash:    compiled.hash,
+				Kind:            NativeReceiptAnthropicTextDelta,
+				ResponseID:      respIDStr,
+				EntityNamespace: cfg.EncodeNSContentBlk,
+				EntityKey:       indexRaw,
+				Text:            textStr,
+				DeliveryPath:    anthropicTextDeltaPath,
+			}
+			scope.mu.Unlock()
+		}
+		return []Value{options.observedNativeFrame}, true, nil
 	}
 	key := executionStateKey{compiled: compiled, direction: EncodeEvent}
 	prevState := options.State.packageStates[key]

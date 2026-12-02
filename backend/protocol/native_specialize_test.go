@@ -320,12 +320,18 @@ func relayToAnthropic(t *testing.T, source, target *Compiled, frames []string, m
 	scope := NewWireValidationScope()
 	var emitted []string
 	var receipts []NativeReceiptKind
+	// Mirror the gateway: a same-protocol relay keeps the native fingerprint of
+	// each source frame, a cross-protocol one omits it.
+	decodeOptions := options
+	if !CanPreserveNative(Provenance{Protocol: source.Identity(), Direction: DecodeEvent, Scope: options.Scope}, Target{Protocol: target.Identity(), Direction: EncodeEvent}) {
+		decodeOptions = decodeOptions.WithCrossProtocolStream()
+	}
 	for _, raw := range frames {
 		value, err := ParseValueText(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		frame, err := in.DecodeFrame(ctx, value, options.WithCrossProtocolStream())
+		frame, err := in.DecodeFrame(ctx, value, decodeOptions)
 		if err != nil {
 			t.Fatalf("decode %s: %v", raw, err)
 		}

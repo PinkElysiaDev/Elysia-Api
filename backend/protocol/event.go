@@ -1556,6 +1556,10 @@ type frameUsageObservation struct {
 	onlyResponse   string
 }
 
+func (f *frameUsageObservation) isEmpty() bool {
+	return f == nil || (len(f.byResponse) == 0 && f.unassigned == nil)
+}
+
 // WithFrameUsage binds an immutable numeric snapshot of this source frame when
 // an enabled event rule requests it. A bound frame without counters is distinct
 // from missing frame context. Attribution, billing and unknown raw objects are
