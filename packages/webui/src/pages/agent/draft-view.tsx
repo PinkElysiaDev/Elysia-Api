@@ -90,7 +90,7 @@ export function DraftView({
         <Button
           size="sm"
           variant="primary"
-          className="w-full gap-1.5 text-xs focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:brightness-110"
+          className="w-full gap-1.5 text-xs focus-visible:brightness-110"
           onClick={() =>
             navigate("/protocols", {
               state: {
@@ -105,7 +105,7 @@ export function DraftView({
           <Button
             size="sm"
             variant="ghost"
-            className="w-full gap-1.5 text-xs focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:brightness-110"
+            className="w-full gap-1.5 text-xs focus-visible:brightness-110"
             title="把配置回滚到最近一轮对话修改前的状态"
             onClick={onRestore}
           >

@@ -44,3 +44,47 @@ test('thinking menu follows the model capability and reconciles an unsupported e
   await trigger.click()
   await expect(page.getByRole('menu', { name: '思考与推理强度' }).getByRole('menuitemradio')).toHaveText(['跟随模型', '低', '高'])
 })
+
+// 保存失败时不弹「已改档」提示、不标记该组合已改过：重开会话（重新挂载）
+// 还能再试一次，这次 PATCH 成功后才提示并落到菜单上。
+test('failed reconcile save stays silent and retries after the save succeeds', async ({ page }) => {
+  let settings: Record<string, unknown> = { modelSourceId: 's', modelName: 'limited-model', thinkingEnabled: true, thinkingEffort: 'max' }
+  let failPatch = true
+  let patches = 0
+  const session = () => ({ id: 'saved', title: '已有会话', status: 'idle', mode: 'create', settings, createdAt: date, updatedAt: date })
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    const patching = route.request().method() === 'PATCH'
+    let data: unknown = { items: [], seq: 1 }
+    if (path.endsWith('/agent/models')) {
+      data = { items: [{ sourceId: 's', modelId: 'm', modelName: 'limited-model', available: true, modelTools: true, bindingTools: true, canRepair: false, capabilitySource: 'manual', protocolId: 'p', revision: 'r', reasoning: { kind: 'level', disable: false, levels: ['low', 'high'], defaultEffort: 'high', efforts: ['low', 'high'] } }] }
+    } else if (path.endsWith('/models')) data = { items: [{ id: 'm', sourceId: 's', name: 'limited-model', enabled: true, type: 'llm' }] }
+    else if (path.endsWith('/model-sources')) data = { items: [{ id: 's', name: '上游', enabled: true }] }
+    else if (path.endsWith('/agent/sessions')) data = { items: [session()] }
+    else if (path.endsWith('/agent/sessions/saved')) {
+      if (patching) {
+        patches++
+        if (failPatch) {
+          await route.fulfill({ status: 500, json: { ok: false, error: { code: 'save_failed', message: 'Synthetic reconcile failure' } } })
+          return
+        }
+        const body = route.request().postDataJSON() as { settings?: Record<string, unknown> }
+        settings = { ...settings, ...body.settings }
+      }
+      data = patching ? session() : { session: session(), messages: [] }
+    }
+    await route.fulfill({ json: { ok: true, data } })
+  })
+  await page.goto('/#/agent')
+  await page.getByRole('button', { name: /^已有会话/ }).click({ position: { x: 15, y: 15 } })
+  await expect(page.getByText('Synthetic reconcile failure').first()).toBeVisible()
+  await expect(page.getByText('已按 limited-model 的思考能力把设置从「最高」改为「高」', { exact: true })).toHaveCount(0)
+  await expect(page.getByTitle('思考开关与推理强度')).toContainText('最高')
+  failPatch = false
+  // 返回总览再进入：聊天面板重新挂载，自动改档重试一次。
+  await page.getByTitle('返回会话总览').click()
+  await page.getByRole('button', { name: /^已有会话/ }).click({ position: { x: 15, y: 15 } })
+  await expect(page.getByText('已按 limited-model 的思考能力把设置从「最高」改为「高」', { exact: true })).toBeVisible()
+  await expect(page.getByTitle('思考开关与推理强度')).toContainText('高')
+  expect(patches).toBeGreaterThanOrEqual(2)
+})

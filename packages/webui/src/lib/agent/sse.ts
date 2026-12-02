@@ -1,4 +1,4 @@
-import { getToken } from "../auth";
+import { clearToken, getToken } from "../auth";
 import type { AgentStreamEvent } from "./types";
 
 /**
@@ -30,6 +30,12 @@ export async function streamAgentEvents(
     const message = payload?.error?.message ?? "会话已有轮次进行中";
     throw new AgentStreamError(code, message, 409);
   }
+  if (response.status === 401) {
+    // 与 request()（lib/api.ts）同一出口：会话失效清掉本地令牌，页面层订阅
+    // 后踢回登录页，而不是只展示「请求失败（401）」。
+    clearToken();
+    throw new AgentStreamError("unauthorized", "认证已失效，请重新登录", 401);
+  }
   if (!response.ok || !response.body) {
     const text = await response.text().catch(() => "");
     let message = `请求失败（${response.status}）`;
@@ -49,9 +55,11 @@ export async function streamAgentEvents(
   const dispatch = (block: string) => {
     let eventType = "";
     const dataLines: string[] = [];
+    // SSE 规范：冒号后的单个空格可选（`data:{...}` 合法）；仅剥掉这一个空格。
+    const fieldValue = (field: string) => (field.startsWith(" ") ? field.slice(1) : field);
     for (const line of block.split("\n")) {
-      if (line.startsWith("event: ")) eventType = line.slice(7).trim();
-      else if (line.startsWith("data: ")) dataLines.push(line.slice(6));
+      if (line.startsWith("event:")) eventType = fieldValue(line.slice(6)).trim();
+      else if (line.startsWith("data:")) dataLines.push(fieldValue(line.slice(5)));
     }
     if (!eventType || dataLines.length === 0) return;
     try {
@@ -67,6 +75,8 @@ export async function streamAgentEvents(
     const { done, value } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
+    // 兼容 CRLF 行尾：统一成 \n（含跨 chunk 拆开的 \r\n，缓冲区先整段归一再找帧界）。
+    buffer = buffer.replace(/\r\n/g, "\n");
     let separator = buffer.indexOf("\n\n");
     while (separator >= 0) {
       dispatch(buffer.slice(0, separator));

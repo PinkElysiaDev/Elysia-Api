@@ -131,6 +131,18 @@ export function ProtocolDesignerPage() {
     }
   }, [location, navigate])
 
+  /** Agent 打开的定义若与既有草稿逐字一致，补上该草稿：编辑器需要真实
+   *  hash——否则保存编辑过的已存草稿会带 If-Match: ""（被当作不存在，
+   *  409 冲突）。listing 未到时不阻塞打开，到达后补配。 */
+  useEffect(() => {
+    if (!listing) return
+    setSelection((current) => {
+      if (!current?.source || current.draft) return current
+      const draft = listing.drafts.find((entry) => entry.definition === current.source)
+      return draft ? { draft } : current
+    })
+  }, [listing, selection])
+
   useEffect(() => {
     const rawState: unknown = location.state
     if (!rawState || typeof rawState !== 'object' || !listing) return

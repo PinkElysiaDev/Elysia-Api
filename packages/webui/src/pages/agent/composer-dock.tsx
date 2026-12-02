@@ -20,6 +20,8 @@ export interface ComposerDockProps {
   busy: boolean;
   /** 未选模型时禁发并提示先选模型。 */
   needsModel: boolean;
+  /** 所选模型就绪检查未通过：禁发（原因由 ModelPicker 展示）。 */
+  modelUnavailable?: boolean;
   /** 设置保存中（显示“保存中…”提示）。 */
   saving: boolean;
   settings: AgentSettings;
@@ -55,6 +57,7 @@ export function ComposerDock({
   addFiles,
   busy,
   needsModel,
+  modelUnavailable,
   saving,
   settings,
   reasoning,
@@ -81,13 +84,14 @@ export function ComposerDock({
   };
 
   return (
-    <div className="rounded-xl border border-border bg-transparent transition-colors duration-200 hover:bg-card focus-within:bg-card [&_button]:outline-none [&_button]:focus-visible:ring-0 [&_button]:focus-visible:ring-offset-0">
+    <div className="rounded-xl border border-border bg-transparent transition-colors duration-200 hover:bg-card focus-within:bg-card">
       {editingMessage ? (
         <div className="px-3 pb-2 pt-2.5">
           <div className="mb-1.5 flex items-center gap-2 text-2xs text-muted-foreground">
             编辑历史消息并在这里重发（之后的消息将被替换）
             <button
               type="button"
+              aria-label="取消编辑"
               className="ml-auto rounded p-0.5 hover:text-foreground"
               onClick={() => onEditMessageChange(null)}
             >
@@ -228,7 +232,7 @@ export function ComposerDock({
                   ? "请先选择模型"
                   : `发送（${sendKeyHint(sendMode)}；Shift+Enter 换行）`
               }
-              disabled={saving || needsModel || (!text.trim() && documents.length === 0)}
+              disabled={saving || needsModel || modelUnavailable || (!text.trim() && documents.length === 0)}
               onClick={onSubmit}
             >
               <ArrowUp className="h-4 w-4" />

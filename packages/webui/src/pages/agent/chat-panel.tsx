@@ -1,7 +1,7 @@
 import { AlertTriangle, ArrowDown, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useToast } from "@/components/ui/use-toast";
-import { useModels } from "@/lib/hooks";
+import { defaultConfig, useModels } from "@/lib/hooks";
 import { agentModelAPI } from "@/lib/agent/model-readiness";
 import { reconcileThinkingSetting, thinkingReconcileNotice } from "@/lib/agent/thinking";
 import type { Model, ModelSource } from "@/lib/types";
@@ -119,15 +119,27 @@ export function ChatPanel({
       model.name === settings.modelName,
   );
   const contextLimit = selectedModel?.maxTokens ?? 0;
-  const { data: readiness } = useSWR("agent-model-readiness", agentModelAPI.list);
-  const reasoning = readiness?.find(
-    (item) =>
-      item.sourceId === settings.modelSourceId &&
-      item.modelName === settings.modelName,
-  )?.reasoning;
+  const { data: readiness } = useSWR("agent-model-readiness", agentModelAPI.list, defaultConfig);
+  // 与 ModelPicker 相同按 modelId 查就绪状态：modelName 只是展示名，可能重名。
+  const selectedStatus = selectedModel
+    ? readiness?.find(
+        (item) =>
+          item.sourceId === selectedModel.sourceId &&
+          item.modelId === selectedModel.id,
+      )
+    : undefined;
+  const reasoning = selectedStatus?.reasoning;
+  // 就绪列表未到或缺失该项时不禁发：只有模型明确不可用才挡住发送。
+  const modelUnavailable = selectedStatus ? !selectedStatus.available : false;
 
-  // 所选模型的思考能力到达后，会话里不被支持的思考设置自动改一次（每个组合只尝试一次）。
+  // 所选模型的思考能力到达后，会话里不被支持的思考设置自动改一次。只有
+  // PATCH 成功才记 reconciledKeyRef 并提示；失败或被挂起更新跳过时保留
+  // 重试资格（换设置/重开会话即可再试）。attemptedKeyRef 挡住同一 key 的
+  // 立即重试：保存失败后的会话刷新会换 settings 引用重跑本 effect，不挡
+  // 会变成失败↔刷新的死循环。
   const reconciledKeyRef = useRef("");
+  const attemptedKeyRef = useRef("");
+  const reconcileInFlightRef = useRef(false);
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   useEffect(() => {
@@ -135,10 +147,19 @@ export function ChatPanel({
     const reconcile = reconcileThinkingSetting(settings, reasoning);
     if (!reconcile) return;
     const key = `${session.id}|${settings.modelSourceId}|${settings.modelName}|${String(settings.thinkingEnabled)}|${settings.thinkingEffort ?? ""}`;
-    if (reconciledKeyRef.current === key) return;
-    reconciledKeyRef.current = key;
-    void onSettingsChange({ settings: reconcile.settings });
-    notifyRef.current(thinkingReconcileNotice(settings.modelName, reconcile));
+    if (reconciledKeyRef.current === key || attemptedKeyRef.current === key || reconcileInFlightRef.current) return;
+    attemptedKeyRef.current = key;
+    reconcileInFlightRef.current = true;
+    void Promise.resolve(onSettingsChange({ settings: reconcile.settings }))
+      .then((saved) => {
+        if (saved === false) return;
+        reconciledKeyRef.current = key;
+        notifyRef.current(thinkingReconcileNotice(settings.modelName, reconcile));
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        reconcileInFlightRef.current = false;
+      });
   }, [onSettingsChange, reasoning, session.id, settings, turnPending]);
 
   // 未发送内容回写本机缓存：300ms 尾随防抖（附件可达数 MB，逐键全量
@@ -244,14 +265,19 @@ export function ChatPanel({
       (item) => item.sourceId === source.id && item.modelId === model.id,
     )?.reasoning;
     const reconcile = reconcileThinkingSetting(settings, target);
-    void onSettingsChange({
-      settings: {
-        modelSourceId: source.id,
-        modelName: model.name,
-        ...reconcile?.settings,
-      },
+    // 与思考自动改档一致：提示等保存真正成功后再弹。
+    void Promise.resolve(
+      onSettingsChange({
+        settings: {
+          modelSourceId: source.id,
+          modelName: model.name,
+          ...reconcile?.settings,
+        },
+      }),
+    ).then((saved) => {
+      if (saved === false || !reconcile) return;
+      notify(thinkingReconcileNotice(model.name, reconcile));
     });
-    if (reconcile) notify(thinkingReconcileNotice(model.name, reconcile));
   };
 
   const handleSubmit = () => {
@@ -502,6 +528,7 @@ export function ChatPanel({
             addFiles={addFiles}
             busy={busy}
             needsModel={needsModel}
+            modelUnavailable={modelUnavailable}
             saving={isSavingSettings}
             settings={settings}
             reasoning={reasoning}
