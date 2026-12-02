@@ -191,7 +191,7 @@ test('an explicitly unbound model can be rebound without changing its source', a
         expect(binding.binding.capabilities).toEqual({ text: true })
         data = binding
       } else data = [binding, { kind: 'source', sourceId: 's', unbound: true, binding: {} }]
-    } else if (path.endsWith('/revisions')) data = { items: [{ hash: 'rev', protocolId: 'restored', definition: { operations: { generate: { kind: 'generate', transport: 'http_json' } } } }] }
+    } else if (path.endsWith('/revisions')) data = { items: [{ hash: 'rev', protocolId: 'restored', definition: { schemaVersion: 5, spec: { operations: { generate: { kind: 'generate', transport: 'http_json' } } }, mapping: {} } }] }
     await route.fulfill({ json: { ok: true, data } })
   })
   await page.goto('/#/sources')

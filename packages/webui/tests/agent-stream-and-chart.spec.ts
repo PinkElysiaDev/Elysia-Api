@@ -3,6 +3,10 @@ import { cliCommandOf, type AgentMessage, type AgentStreamEvent, type AgentPendi
 
 const agentPollIntervalMs = 15_000
 const agentClockStart = new Date('2026-09-27T12:00:00Z')
+// pauseAt 的目标必须严格晚于 install 后已经流逝的假时间：install 与 pauseAt
+// 是两次独立 await，中间真实时间在走，同刻 pauseAt 会抛「不能快进到过去」。
+// 用例不依赖绝对时刻（所有夹具日期都是常量），预留 1 小时余量让它不可能抛。
+const agentClockPause = new Date(agentClockStart.getTime() + 3_600_000)
 
 type StreamWindow = Window & {
   pushAgentEvent: (event: AgentStreamEvent) => void
@@ -81,7 +85,7 @@ for (const status of [404, 500]) {
 for (const recovery of ['retry', 'poll'] as const) {
   test(`a failed background refresh keeps messages and recovers after ${recovery}`, async ({ page }) => {
     await page.clock.install({ time: agentClockStart })
-    await page.clock.pauseAt(agentClockStart)
+    await page.clock.pauseAt(agentClockPause)
     const messages = [message(1, 'assistant', { text: 'Keep existing history' })]
     const session = await openAgent(page, messages)
     let reads = 0

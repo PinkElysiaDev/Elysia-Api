@@ -146,18 +146,19 @@ export function AgentPage() {
    *  消息与待批动作只落库不推送——打开中的会话定时拉取详情感知它们
    *  （refreshSession 会顺带触发审批卡回灌）。自己的轮次走 SSE，跳过
    *  轮询以免全量替换与流式 append 竞争；远程在跑（会话 running）时
-   *  加速到快档。 */
+   *  加速到快档。依赖布尔而非原始 status：会话详情从「加载中」落到
+   *  'idle' 时布尔不变，定时器不会因此被拆掉重排（15s 档永不触发）。 */
+  const isSessionRunning = session?.status === "running";
   useEffect(() => {
     if (!activeId || live.running || isSavingSettings) return;
-    const interval =
-      session?.status === "running"
-        ? POLL.AGENT_SESSION_FAST
-        : POLL.AGENT_SESSION_IDLE;
+    const interval = isSessionRunning
+      ? POLL.AGENT_SESSION_FAST
+      : POLL.AGENT_SESSION_IDLE;
     const timer = window.setInterval(() => {
       void refreshSession(activeId);
     }, interval);
     return () => window.clearInterval(timer);
-  }, [activeId, live.running, isSavingSettings, session?.status, refreshSession]);
+  }, [activeId, live.running, isSavingSettings, isSessionRunning, refreshSession]);
 
   /** 切换会话：收起任务资料，重置轮次定位。 */
   useEffect(() => {
