@@ -1869,7 +1869,7 @@ func (s *Server) adminProtocolSelectRevision(ctx context.Context, c *app.Request
 }
 
 func (s *Server) adminProtocolReload(ctx context.Context, c *app.RequestContext) {
-	if err := s.initializeProtocolRuntime(ctx); err != nil {
+	if err := s.loadProtocolRuntime(ctx); err != nil {
 		respondProtocolError(ctx, c, err)
 		return
 	}

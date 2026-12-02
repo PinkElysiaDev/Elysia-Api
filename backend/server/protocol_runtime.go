@@ -23,6 +23,14 @@ func (s *Server) initializeProtocolRuntime(ctx context.Context) (err error) {
 	s.protocolStartupMu.Lock()
 	defer s.protocolStartupMu.Unlock()
 	defer tightenSetupGC()()
+	return s.loadProtocolRuntime(ctx)
+}
+
+// loadProtocolRuntime refreshes the compiled protocols and publishes them. The
+// process start and the manual repair reload share it; compilation is memory
+// hungry, so only the start may tighten the GC, never a reload that runs while
+// the gateway serves requests.
+func (s *Server) loadProtocolRuntime(ctx context.Context) (err error) {
 	defer func() { s.recordProtocolRuntimeFailure(err) }()
 	started := time.Now()
 	s.isProtocolRuntimeRequired.Store(true)
