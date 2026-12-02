@@ -25,6 +25,17 @@ type gatewayRequestEncoding struct {
 	value   protocol.Value
 	request *protocol.Request
 	options protocol.EvaluationContext
+	// synthesized holds the wire the preparation probe produced for this
+	// request with its cache breakpoints synthesized. Encoding a synthesized
+	// request costs hundreds of microseconds, so the attempt reuses that wire
+	// instead of encoding the same request a second time.
+	synthesized *gatewaySynthesizedRequest
+}
+
+type gatewaySynthesizedRequest struct {
+	request     *protocol.Request
+	wire        protocol.Value
+	diagnostics *protocol.DiagnosticSink
 }
 
 func (candidate gatewayCandidate) releaseRequestEncoding() {
@@ -441,9 +452,11 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 		}
 		return gatewayCandidate{}, sink.Issues(), err
 	}
+	var synthesized *gatewaySynthesizedRequest
 	if candidate.model.CacheSynthesis && candidate.operation.Kind == "generate" {
 		probeOptions := options
-		probeOptions.Diagnostics = nil
+		probeSink := &protocol.DiagnosticSink{}
+		probeOptions.Diagnostics = probeSink
 		staged := projected.Clone()
 		protocol.SynthesizeCacheBreakpoints(staged, candidate.compiled.Capabilities(protocol.EncodeRequest), probeOptions)
 		wire, err := candidate.compiled.EncodeRequestValue(ctx, staged, probeOptions)
@@ -457,10 +470,12 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 			// The preflight verified the unsynthesized request. Cache synthesis
 			// remains an attempt-time edit, with its own conversion diagnostic.
 			encoded = protocol.Value{}
+		} else {
+			synthesized = &gatewaySynthesizedRequest{request: staged, wire: wire, diagnostics: probeSink}
 		}
 	}
 	candidate.binding, candidate.routeBinding = constrained, matched
-	candidate.encoding = &gatewayRequestEncoding{value: encoded, options: options, request: projected}
+	candidate.encoding = &gatewayRequestEncoding{value: encoded, options: options, request: projected, synthesized: synthesized}
 	return candidate, sink.Issues(), nil
 }
 

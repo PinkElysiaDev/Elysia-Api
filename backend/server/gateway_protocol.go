@@ -228,6 +228,19 @@ func (s *Server) forwardGateway(ctx context.Context, c *app.RequestContext, reco
 	defer func() { record.appendConversionIssues(options.Diagnostics.Issues()) }()
 	if candidate.model.CacheSynthesis {
 		capabilities := candidate.compiled.Capabilities(protocol.EncodeRequest)
+		if precomputed := encoding.synthesized; precomputed != nil {
+			// The probe already synthesized this request and encoded it. Its wire
+			// is reused; the encode's diagnostics are replayed because the probe
+			// ran without the record's sink. Synthesis runs again on the
+			// synthesized request only for the warning it reports on an
+			// over-full marker set; it places nothing a second time.
+			encoding.request, encoding.value = precomputed.request, precomputed.wire
+			if options.Diagnostics != nil {
+				for _, issue := range precomputed.diagnostics.Issues() {
+					options.Diagnostics.Add(issue)
+				}
+			}
+		}
 		protocol.SynthesizeCacheBreakpoints(encoding.request, capabilities, options)
 	}
 	if *s.config.GetUsageConfig().EstimateWhenMissing {

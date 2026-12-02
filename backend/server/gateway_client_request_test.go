@@ -83,3 +83,55 @@ func TestGatewaySingleCandidateKeepsClientRequest(t *testing.T) {
 		})
 	}
 }
+
+// A source with cache synthesis gets its breakpoints on the wire once. The
+// attempt reuses the wire the preparation probe encoded, so the upstream body
+// must be the synthesized request, intact and valid.
+func TestGatewayCacheSynthesisReachesTheWire(t *testing.T) {
+	t.Parallel()
+	var upstreamBody []byte
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"upstream-model","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+	}))
+	defer provider.Close()
+	s, _ := newProtocolAdminTestServer(t)
+	activateDiscoveryPresets(t, s)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	anthropic, _ := service.Pin(protocol.PresetAnthropicID)
+	setupGatewayModel(t, s, anthropic, provider.URL)
+	source := storage.ModelSource{ID: "gateway-source", Name: "gateway-source", BaseURL: provider.URL, Platform: "custom:" + protocol.PresetAnthropicID, Enabled: true, CacheSynthesis: true}
+	if err := s.store.UpsertSource(t.Context(), source); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"model":"group","max_tokens":100,"stream":false,"system":"be brief","messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/gateway/"+protocol.PresetAnthropicID+"/v1/messages", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer gateway-test-token")
+	rec := httptest.NewRecorder()
+	serveTestHTTP(s.engine, rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("gateway: %d %s", rec.Code, rec.Body)
+	}
+	var sent struct {
+		Model    string           `json:"model"`
+		System   []map[string]any `json:"system"`
+		Messages []map[string]any `json:"messages"`
+	}
+	if err := sonic.ConfigStd.Unmarshal(upstreamBody, &sent); err != nil {
+		t.Fatalf("upstream body is not JSON: %v: %s", err, upstreamBody)
+	}
+	if sent.Model != "upstream-model" || len(sent.System) != 1 || sent.System[0]["text"] != "be brief" || len(sent.Messages) != 1 {
+		t.Fatalf("synthesized request lost its content: %s", upstreamBody)
+	}
+	breakpoints := strings.Count(string(upstreamBody), `"cache_control"`)
+	if breakpoints == 0 || breakpoints > 4 {
+		t.Fatalf("cache breakpoints on the wire = %d, want between 1 and 4: %s", breakpoints, upstreamBody)
+	}
+	if sent.System[0]["cache_control"] == nil {
+		t.Fatalf("the system block carries no breakpoint: %s", upstreamBody)
+	}
+}
