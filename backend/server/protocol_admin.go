@@ -1974,7 +1974,7 @@ func (uses *protocolRevisionUses) acquire(id, hash string) func() {
 	if counter != nil {
 		counter.Add(1)
 		uses.mu.RUnlock()
-		return func() { counter.Add(-1) }
+		return func() { uses.release(key, counter) }
 	}
 	uses.mu.RUnlock()
 
@@ -1989,7 +1989,21 @@ func (uses *protocolRevisionUses) acquire(id, hash string) func() {
 	}
 	counter.Add(1)
 	uses.mu.Unlock()
-	return func() { counter.Add(-1) }
+	return func() { uses.release(key, counter) }
+}
+
+// release drops the counter once nothing uses the revision, so revisions that
+// served traffic do not stay in the table for the life of the process. An
+// acquire that found this counter before the drop is seen by the recheck.
+func (uses *protocolRevisionUses) release(key string, counter *atomic.Int64) {
+	if counter.Add(-1) != 0 {
+		return
+	}
+	uses.mu.Lock()
+	if uses.counts[key] == counter && counter.Load() == 0 {
+		delete(uses.counts, key)
+	}
+	uses.mu.Unlock()
 }
 func (uses *protocolRevisionUses) references(id, hash string) []storage.ProtocolReference {
 	uses.mu.RLock()

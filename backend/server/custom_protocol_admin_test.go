@@ -90,3 +90,22 @@ func TestSystemLogWrite(t *testing.T) {
 	bare := &Server{}
 	bare.logSystemEvent("info", "no store", nil)
 }
+
+// 协议修订的在途计数器归零即删，不再随进程寿命累积；同一计数器上的并发
+// 获取由复核看到。
+func TestProtocolRevisionUsesDropIdleCounters(t *testing.T) {
+	uses := &protocolRevisionUses{}
+	uses.acquire("p", "h")()
+	if len(uses.counts) != 0 {
+		t.Fatalf("an idle revision kept its counter: %v", uses.counts)
+	}
+	first, second := uses.acquire("p", "h"), uses.acquire("p", "h")
+	first()
+	if len(uses.counts) != 1 || uses.counts["p/h"].Load() != 1 {
+		t.Fatalf("a revision still in use lost its counter: %v", uses.counts)
+	}
+	second()
+	if len(uses.counts) != 0 {
+		t.Fatalf("an idle revision kept its counter: %v", uses.counts)
+	}
+}
