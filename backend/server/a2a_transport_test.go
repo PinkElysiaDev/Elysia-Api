@@ -13,6 +13,7 @@ import (
 	"github.com/a2aproject/a2a-go/v2/a2acompat/a2av0"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
 	"github.com/bytedance/sonic"
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/elysia-api/backend/agent"
 	"github.com/elysia-api/backend/logging"
 	"github.com/elysia-api/backend/protocol"
@@ -116,4 +117,36 @@ func jsonPath(t *testing.T, value map[string]any, path string) string {
 	}
 	text, _ := current.(string)
 	return text
+}
+
+// 浏览器 Origin 按解析后的主机名判断回环：字符串前缀会被
+// http://localhost:80.evil.com 这类伪造利用。
+func TestMCPOriginValidation(t *testing.T) {
+	s := newAgentIntegrationServer(t)
+	allowed := func(host, origin string) bool {
+		c := app.NewContext(0)
+		c.Request.SetHost(host)
+		return s.mcpOriginAllowed(t.Context(), c, origin)
+	}
+	for _, test := range []struct {
+		host   string
+		origin string
+		want   bool
+	}{
+		{"127.0.0.1:8080", "http://localhost:3000", true},
+		{"127.0.0.1:8080", "http://localhost", true},
+		{"127.0.0.1:8080", "http://127.0.0.1:5173", true},
+		{"127.0.0.1:8080", "http://[::1]:5173", true},
+		{"127.0.0.1:8080", "http://localhost:80.evil.com", false},
+		{"127.0.0.1:8080", "http://localhost:80@evil.com", false},
+		{"127.0.0.1:8080", "http://127.0.0.1:evil.com", false},
+		{"127.0.0.1:8080", "https://evil.com", false},
+		{"127.0.0.1:8080", "://", false},
+		{"api.example.com", "https://api.example.com", true},
+		{"api.example.com", "https://api.example.com.evil.com", false},
+	} {
+		if got := allowed(test.host, test.origin); got != test.want {
+			t.Fatalf("mcpOriginAllowed(host %q, origin %q) = %v, want %v", test.host, test.origin, got, test.want)
+		}
+	}
 }

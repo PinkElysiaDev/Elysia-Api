@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/coder/websocket"
 )
 
@@ -126,5 +127,37 @@ func TestGatewayWebSocketSessionReplay(t *testing.T) {
 	var detail usageRecord
 	if err := sonic.ConfigStd.Unmarshal(raw, &detail); err != nil || detail.RequestExecution != "vm" || detail.ResponseExecution != "vm" {
 		t.Fatalf("execution path = %q/%q: %v", detail.RequestExecution, detail.ResponseExecution, err)
+	}
+}
+
+type deadlineRecorder struct {
+	network.Conn
+	deadlines []time.Time
+}
+
+func (recorder *deadlineRecorder) SetDeadline(deadline time.Time) error {
+	recorder.deadlines = append(recorder.deadlines, deadline)
+	return nil
+}
+
+// 一次读超时会把连接的 deadline 置为过去；下一次操作必须先清掉它，
+// 否则收尾的帧与关闭握手都会立即失败。已关闭的会话保留自己的 deadline。
+func TestWebsocketSessionOperationStartsFromCleanDeadline(t *testing.T) {
+	recorder := &deadlineRecorder{}
+	session := &websocketSession{transport: recorder, closed: make(chan struct{})}
+	live, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := session.arm(live); err != nil || len(recorder.deadlines) != 1 || !recorder.deadlines[0].IsZero() {
+		t.Fatalf("a live operation must clear the deadline: err %v, deadlines %v", err, recorder.deadlines)
+	}
+	cancel()
+	recorder.deadlines = nil
+	if err := session.arm(live); err == nil || len(recorder.deadlines) != 1 {
+		t.Fatalf("a cancelled operation must clear the deadline and report its context: err %v, deadlines %v", err, recorder.deadlines)
+	}
+	close(session.closed)
+	recorder.deadlines = nil
+	if err := session.arm(t.Context()); err != nil || len(recorder.deadlines) != 0 {
+		t.Fatalf("a closed session must keep its deadline: err %v, deadlines %v", err, recorder.deadlines)
 	}
 }

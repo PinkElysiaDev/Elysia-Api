@@ -619,6 +619,9 @@ func (s *Server) estimateGatewayAttempt(record *usageRecord, request *protocol.R
 
 // --- gateway_websocket.go ---
 
+// websocketControlTimeout bounds a ping whose caller set no deadline.
+const websocketControlTimeout = 10 * time.Second
+
 type websocketSession struct {
 	conn          *websocket.Conn
 	transport     network.Conn
@@ -654,7 +657,24 @@ func newWebsocketSession(conn *websocket.Conn, transport network.Conn, config pr
 	return s
 }
 
+// arm clears the deadline an earlier cancelled operation left on the
+// connection, so one idle timeout does not fail every later write such as the
+// final frames and the close handshake. A closed session keeps its deadline.
+func (s *websocketSession) arm(ctx context.Context) error {
+	select {
+	case <-s.closed:
+	default:
+		if err := s.transport.SetDeadline(time.Time{}); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 func (s *websocketSession) Read(ctx context.Context) (protocol.SessionFrame, error) {
+	if err := s.arm(ctx); err != nil {
+		return protocol.SessionFrame{}, err
+	}
 	stop := context.AfterFunc(ctx, func() { _ = s.transport.SetDeadline(time.Now()) })
 	defer stop()
 	kind, payload, err := s.conn.ReadMessage()
@@ -664,11 +684,11 @@ func (s *websocketSession) Read(ctx context.Context) (protocol.SessionFrame, err
 	return protocol.SessionFrame{IsBinary: kind == websocket.BinaryMessage, Payload: payload}, err
 }
 func (s *websocketSession) Write(ctx context.Context, frame protocol.SessionFrame) error {
-	stop := context.AfterFunc(ctx, func() { _ = s.transport.SetDeadline(time.Now()) })
-	defer stop()
-	if err := ctx.Err(); err != nil {
+	if err := s.arm(ctx); err != nil {
 		return err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = s.transport.SetDeadline(time.Now()) })
+	defer stop()
 	kind := websocket.TextMessage
 	if frame.IsBinary {
 		kind = websocket.BinaryMessage
@@ -682,7 +702,11 @@ func (s *websocketSession) Ping(ctx context.Context) error {
 	s.pongs[id] = ch
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); delete(s.pongs, id); s.mu.Unlock() }()
+	// A control write without a deadline could block on a full send buffer.
 	deadline, _ := ctx.Deadline()
+	if deadline.IsZero() {
+		deadline = time.Now().Add(websocketControlTimeout)
+	}
 	if err := s.conn.WriteControl(websocket.PingMessage, []byte(id), deadline); err != nil {
 		return err
 	}

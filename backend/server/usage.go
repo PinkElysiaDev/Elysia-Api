@@ -932,7 +932,11 @@ func (c *usageResponseCache) handle(ctx context.Context, gc *app.RequestContext)
 		gc.Next(ctx)
 		return
 	}
-	u, _ := url.Parse(string(gc.Request.URI().RequestURI()))
+	u, err := url.Parse(string(gc.Request.URI().RequestURI()))
+	if err != nil {
+		gc.Next(ctx)
+		return
+	}
 	key := usageCacheKey(u)
 	entries := c.cache()
 	if entries == nil {

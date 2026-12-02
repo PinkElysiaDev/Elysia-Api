@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -216,11 +217,12 @@ func (s *Server) newMCPHandler() *mcp.Server {
 }
 
 // mcpOriginAllowed 校验浏览器 Origin（同源或本机回环）。非浏览器客户端
-// 不带 Origin，天然放行。
+// 不带 Origin，天然放行。回环按解析后的主机名判断，不看字符串前缀。
 func (s *Server) mcpOriginAllowed(ctx context.Context, c *app.RequestContext, origin string) bool {
-	if strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:") ||
-		strings.HasPrefix(origin, "http://[::1]:") {
-		return true
+	if parsed, err := url.Parse(origin); err == nil && parsed.User == nil {
+		if parsed.Scheme == "http" && loopbackHost(parsed.Host) {
+			return true
+		}
 	}
 	if publicURL := strings.TrimSpace(s.publicBaseURL(ctx, c)); publicURL != "" && origin == publicURL {
 		return true
@@ -286,9 +288,11 @@ func (c *mcpHTTPConnection) Write(ctx context.Context, msg jsonrpc.Message) erro
 }
 
 func (s *Server) serveMCPRequest(ctx context.Context, c *app.RequestContext) {
-	if address := c.GetConn().LocalAddr(); address != nil && loopbackHost(address.String()) && !loopbackHost(string(c.Host())) {
-		c.String(http.StatusForbidden, "invalid Host header")
-		return
+	if conn := c.GetConn(); conn != nil {
+		if address := conn.LocalAddr(); address != nil && loopbackHost(address.String()) && !loopbackHost(string(c.Host())) {
+			c.String(http.StatusForbidden, "invalid Host header")
+			return
+		}
 	}
 	if !c.IsPost() {
 		c.Header("Allow", "POST")
