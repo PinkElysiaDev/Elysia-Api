@@ -18,6 +18,9 @@ type Store struct {
 	generation atomic.Int64
 	closeOnce  sync.Once
 	closeErr   error
+	// continuationHits and continuationMisses count lookups in memory between
+	// flushes; see FindContinuation.
+	continuationHits, continuationMisses, continuationFlushedAt atomic.Int64
 }
 
 // LogStore owns only diagnostic and usage data, in a separate SQLite file.

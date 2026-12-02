@@ -101,7 +101,9 @@ func (s *Store) checkSchema(ctx context.Context) error {
 }
 
 func (s *Store) Close() error {
-	s.closeOnce.Do(func() { s.closeErr = errors.Join(s.LogStore.Close(), s.db.Close()) })
+	s.closeOnce.Do(func() {
+		s.closeErr = errors.Join(s.FlushContinuationTotals(context.Background()), s.LogStore.Close(), s.db.Close())
+	})
 	return s.closeErr
 }
 

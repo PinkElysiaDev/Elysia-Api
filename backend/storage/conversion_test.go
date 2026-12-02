@@ -189,3 +189,34 @@ func TestRemovingModelsAndGroupsRemovesTheirBindings(t *testing.T) {
 	}
 	assertLeft(map[BindingKey]bool{})
 }
+
+// 续接查找的命中统计在内存里累计，读取时并入；关库时落盘。
+func TestContinuationLookupTotalsFlushOnClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "totals.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := StoredContinuation{Owner: "o", Session: "s", ScopeKey: "k", Parent: "p", Digest: "d", Ordinal: 1}
+	for range 3 {
+		if _, err := s.FindContinuation(t.Context(), lookup); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats, err := s.ContinuationStats(t.Context())
+	if err != nil || stats["misses"] != 3 {
+		t.Fatalf("pending misses not counted: %v, %v", stats, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	stats, err = s.ContinuationStats(t.Context())
+	if err != nil || stats["misses"] != 3 {
+		t.Fatalf("misses not flushed on close: %v, %v", stats, err)
+	}
+}

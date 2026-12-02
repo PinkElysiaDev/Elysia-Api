@@ -91,6 +91,23 @@ func (s *Store) ListAgentSessions(ctx context.Context) ([]agent.Session, error) 
 	return items, nil
 }
 
+// LatestAgentSession 返回最近更新的会话，不附带列表的逐会话统计；建会话时
+// 读取它来继承设置，不必加载全部会话。
+func (s *Store) LatestAgentSession(ctx context.Context) (*agent.Session, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT id, title, mode, protocol_id, seed_config, draft_config, draft_restore, plan_json,
+		test_base_url, test_api_key, model_source_id, model_name, thinking_enabled, thinking_effort, plan_mode, allow_live_test, allow_save, allow_delete, max_model_calls,
+		status, pending_action, plan_summary, created_at, updated_at
+		FROM agent_sessions ORDER BY updated_at DESC, id LIMIT 1`)
+	session, err := s.scanAgentSessionRow(row, false)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, agent.ErrSessionNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
 // attachSessionStats 给列表补每会话的用户轮数与 token 合计。单独一条聚合，
 // 不读消息正文：轮数按 user 消息计（与前端轮数条同一口径），用量取
 // assistant 消息 usage_json 的 total_tokens。

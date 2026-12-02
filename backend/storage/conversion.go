@@ -360,12 +360,40 @@ func (s *Store) FindContinuation(ctx context.Context, r StoredContinuation) ([]s
 		return nil, err
 	}
 	rows.Close()
-	field := "misses"
-	if len(out) == 1 {
-		field = "hits"
+	s.countContinuation(len(out) == 1)
+	return out, nil
+}
+
+// continuationFlushInterval bounds how long lookup statistics stay in memory.
+const continuationFlushInterval = 5 * time.Second
+
+// countContinuation counts a lookup without writing to the database on every
+// call, which took the store's write lock once per restored node; the counters
+// are flushed at most every continuationFlushInterval and on Close.
+func (s *Store) countContinuation(hit bool) {
+	if hit {
+		s.continuationHits.Add(1)
+	} else {
+		s.continuationMisses.Add(1)
 	}
-	_, err = s.db.ExecContext(ctx, "UPDATE continuation_totals SET "+field+"="+field+"+1 WHERE id=1")
-	return out, err
+	if time.Since(time.Unix(0, s.continuationFlushedAt.Load())) >= continuationFlushInterval {
+		_ = s.FlushContinuationTotals(context.Background())
+	}
+}
+
+// FlushContinuationTotals adds the pending lookup counters to the stored ones.
+func (s *Store) FlushContinuationTotals(ctx context.Context) error {
+	hits, misses := s.continuationHits.Swap(0), s.continuationMisses.Swap(0)
+	if hits == 0 && misses == 0 {
+		return nil
+	}
+	s.continuationFlushedAt.Store(time.Now().UnixNano())
+	_, err := s.db.ExecContext(ctx, "UPDATE continuation_totals SET hits=hits+?,misses=misses+? WHERE id=1", hits, misses)
+	if err != nil {
+		s.continuationHits.Add(hits)
+		s.continuationMisses.Add(misses)
+	}
+	return err
 }
 
 func (s *Store) ContinuationStats(ctx context.Context) (map[string]int64, error) {
@@ -378,6 +406,10 @@ func (s *Store) ContinuationStats(ctx context.Context) (map[string]int64, error)
 	}
 	var hits, misses, evicted int64
 	err = s.db.QueryRowContext(ctx, "SELECT hits,misses,evicted FROM continuation_totals WHERE id=1").Scan(&hits, &misses, &evicted)
+	if err == nil {
+		hits += s.continuationHits.Load()
+		misses += s.continuationMisses.Load()
+	}
 	out["hits"], out["misses"], out["evicted"] = hits, misses, evicted
 	return out, err
 }
