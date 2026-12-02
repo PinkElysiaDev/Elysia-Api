@@ -71,7 +71,16 @@ try {
   const backend = start(binary, ['-config', config], runDirectory)
   const vite = start(process.execPath, [join(dirname(requireWeb.resolve('vite/package.json')), 'bin/vite.js'), '--host', '127.0.0.1', '--port', String(webPort), '--strictPort'], web)
   await Promise.all([waitReady(backend, `${backendURL}/health`), waitReady(vite, webURL)])
-  await run(process.execPath, [requireWeb.resolve('@playwright/test/cli'), 'test', ...(process.argv.length > 2 ? process.argv.slice(2) : ['protocol-v2.spec.ts', 'conversion-policy.spec.ts']), '--project=chromium', '--workers=1'], web)
+  // --all-specs runs every spec under packages/webui/tests (including the
+  // chromium-cinematic login-motion project; run npm run build:webui first so
+  // the public/assets/login-trace chunks exist). The default stays the two
+  // protocol-authoring specs; any further arguments pass through to Playwright.
+  const selectAllSpecs = process.argv[2] === '--all-specs'
+  const specArguments = process.argv.length > 2
+    ? process.argv.slice(selectAllSpecs ? 3 : 2)
+    : selectAllSpecs ? [] : ['protocol-v2.spec.ts', 'conversion-policy.spec.ts']
+  const projects = selectAllSpecs ? ['chromium', 'chromium-cinematic'] : ['chromium']
+  await run(process.execPath, [requireWeb.resolve('@playwright/test/cli'), 'test', ...specArguments, ...projects.map(project => `--project=${project}`), '--workers=1'], web)
 } finally {
   // Close only children created by this runner. No port-based or name-based kills.
   for (const child of owned.reverse()) {

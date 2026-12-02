@@ -10,15 +10,19 @@ permissions:
   contents: read
 
 # A newer push to the same branch or pull request supersedes the run in flight;
-# the suite takes close to an hour and superseded commits no longer matter.
+# the slower job (the full non-race suite) takes close to an hour and superseded
+# commits no longer matter.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
-  backend:
+  # Static checks plus the full non-race suite. The race suite runs in the
+  # parallel protocol-race job so the wall-clock time roughly halves.
+  protocol-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    # Well under an hour locally; GitHub runners are slower, keep headroom.
+    timeout-minutes: 90
     env:
       GOFLAGS: -p=2
       GOMAXPROCS: '2'
@@ -32,7 +36,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test scripts/verification/backend.test.mjs scripts/verification/runner.test.mjs
+          cache: npm
+      - run: npm ci
+      - name: Script unit tests
+        run: |
+          node --test scripts/verification/backend.test.mjs scripts/verification/runner.test.mjs
+          node --test scripts/source-snapshot.test.mjs scripts/verification/conversion-provider.test.mjs scripts/sdk-audit/observe.test.mjs
+      # Verifies login-trace assets, typechecks and writes packages/webui/dist;
+      # no CI job built the WebUI before this step was added.
+      - run: npm run build:webui
       - run: go vet ./...
         working-directory: backend
         env:
@@ -57,16 +69,35 @@ jobs:
         run: |
           echo "evidence-dir=$(realpath -m ../.cache)" >> "$GITHUB_OUTPUT"
           node scripts/verify-protocol.mjs check --suite=all --jobs=4
-      - id: protocol-race
-        run: |
-          echo "evidence-dir=$(realpath -m ../.cache)" >> "$GITHUB_OUTPUT"
-          node scripts/verify-protocol.mjs race
       - run: git diff --check
       - uses: actions/upload-artifact@v4
         if: always() && steps.protocol-check.outputs.evidence-dir != ''
         with:
           name: protocol-non-race-evidence
           path: ${{ steps.protocol-check.outputs.evidence-dir }}/protocol-check-*/
+
+  # Race suite only (about 13 minutes on a fast machine, slower here); the old
+  # single-job 120-minute ceiling is kept for it.
+  protocol-race:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GOFLAGS: -p=2
+      GOMAXPROCS: '2'
+      GOMEMLIMIT: 2GiB
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: protocol-race
+        run: |
+          echo "evidence-dir=$(realpath -m ../.cache)" >> "$GITHUB_OUTPUT"
+          node scripts/verify-protocol.mjs race
       - uses: actions/upload-artifact@v4
         if: always() && steps.protocol-race.outputs.evidence-dir != ''
         with:
@@ -75,7 +106,9 @@ jobs:
 
   editor-agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # All 21 specs now run serially (--workers=1), including the CPU-bound
+    # cinematic login project; well beyond the old two-spec 15-minute budget.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -90,9 +123,19 @@ jobs:
       - run: npm run lint
       - run: npx tsc --noEmit
         working-directory: packages/webui
+      # Also produces public/assets/login-trace chunks, which login-motion.spec.ts
+      # reads directly from the checkout (vite dev alone does not run predev).
+      - run: npm run build:webui
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
       - run: npx playwright install --with-deps chromium
         working-directory: packages/webui
-      - run: node scripts/test-protocol-e2e.mjs
+      - run: node scripts/test-protocol-e2e.mjs --all-specs
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

@@ -43,6 +43,14 @@ if (unknownTargets.length > 0) {
 }
 const builtTargets = selectedTargets.length > 0 ? targets.filter(target => selectedTargets.includes(`${target.goos}-${target.goarch}`)) : targets
 
+// 发布流水线把 WebUI 构建拆到独立任务，再把 packages/webui/dist 作为工件下发；
+// ELYSIA_PREBUILT_WEBUI=1 跳过本地 WebUI 构建、复用现有产物目录（随后照常同步进
+// backend/webui/dist）。缺省行为完全不变。
+const prebuiltWebui = process.env.ELYSIA_PREBUILT_WEBUI === '1'
+if (prebuiltWebui && !existsSync(join(webuiDist, 'index.html'))) {
+  throw new Error('ELYSIA_PREBUILT_WEBUI=1 requires a prebuilt packages/webui/dist (index.html missing); run the WebUI build first')
+}
+
 function run(command, args, options = {}) {
   const invocation = commandForPlatform(command, args)
   const result = spawnSync(invocation.command, invocation.args, {
@@ -93,8 +101,12 @@ function resetBuildDirectory(directory) {
   mkdirSync(target, { recursive: true })
 }
 
-log('Building WebUI')
-run('npm', ['run', 'build', '--workspace', '@root/webui'])
+if (prebuiltWebui) {
+  log('Skipping WebUI build; using prebuilt packages/webui/dist (ELYSIA_PREBUILT_WEBUI=1)')
+} else {
+  log('Building WebUI')
+  run('npm', ['run', 'build', '--workspace', '@root/webui'])
+}
 
 log('Syncing WebUI assets into backend/webui/dist')
 resetBuildDirectory(embeddedWebuiDist)

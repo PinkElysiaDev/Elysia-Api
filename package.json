@@ -13,7 +13,7 @@
     "test:macos-app": "node scripts/test-macos-app.mjs",
     "build:macos-app": "node scripts/build-macos-app.mjs",
     "build:webui": "npm run build --workspace @root/webui",
-    "lint": "npm exec eslint -- packages/webui --cache --ext=ts,tsx",
+    "lint": "npm exec eslint -- packages/webui --cache --ext=ts,tsx --report-unused-disable-directives --max-warnings 0",
     "lint-fix": "npm exec eslint -- packages/webui --cache --ext=ts,tsx --fix"
   },
   "devDependencies": {

@@ -15,12 +15,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The WebUI is compiled once here; the binary jobs reuse the artifact instead
+  # of rebuilding it (see ELYSIA_PREBUILT_WEBUI in scripts/build-standalone.mjs).
+  build-webui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # login-trace verify + prepare-delivery + tsc + vite build + prune-delivery:
+      # exactly the verified, pruned output the binary builds embed.
+      - name: Build WebUI
+        run: npm run build:webui
+
+      - name: Upload WebUI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: webui-dist
+          if-no-files-found: error
+          path: packages/webui/dist
+
   build-binaries:
+    needs: build-webui
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
       # Windows and Linux ship as raw binaries; the darwin pair is built by the macOS job.
       ELYSIA_BUILD_TARGETS: windows-amd64,windows-arm64,linux-amd64,linux-arm64
+      # The WebUI artifact is downloaded below; build-standalone only syncs it.
+      ELYSIA_PREBUILT_WEBUI: '1'
 
     steps:
       - name: Check out repository
@@ -38,8 +72,11 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Download prebuilt WebUI
+        uses: actions/download-artifact@v4
+        with:
+          name: webui-dist
+          path: packages/webui/dist
 
       - name: Build standalone binaries
         run: npm run build
@@ -66,11 +103,14 @@ jobs:
             dist/standalone/elysia-api-linux-arm64
 
   build-macos-app:
+    needs: build-webui
     runs-on: macos-latest
     timeout-minutes: 60
     env:
       # The app bundle needs the two darwin binaries; nothing else is built here.
       ELYSIA_BUILD_TARGETS: darwin-amd64,darwin-arm64
+      # The WebUI artifact is downloaded below; build-standalone only syncs it.
+      ELYSIA_PREBUILT_WEBUI: '1'
 
     steps:
       - name: Check out repository
@@ -90,8 +130,11 @@ jobs:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Download prebuilt WebUI
+        uses: actions/download-artifact@v4
+        with:
+          name: webui-dist
+          path: packages/webui/dist
 
       - name: Build standalone binaries
         run: npm run build
@@ -116,12 +159,20 @@ jobs:
 
   publish-docker:
     if: startsWith(github.ref, 'refs/tags/')
+    # Publish only after every binary leg succeeded; a broken release must not
+    # reach Docker Hub.
+    needs: [build-binaries, build-macos-app]
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+
+      # Same short hash the standalone builds report (git rev-parse --short HEAD).
+      - name: Resolve build commit
+        shell: bash
+        run: echo "APP_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -154,9 +205,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # /health reports the tag; the default build arg would leave it at dev.
+          # /health reports the tag and commit; the default build args would
+          # leave them at dev / empty.
           build-args: |
             APP_VERSION=${{ github.ref_name }}
+            APP_COMMIT=${{ env.APP_COMMIT }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -195,6 +248,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          # webui-dist is an intermediate input, not a release asset.
+          pattern: '{standalone-binaries,macos-app}'
 
       - name: Verify and checksum release assets
         shell: bash
@@ -217,7 +272,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create ${GITHUB_REF_NAME} \
+          gh release create "${GITHUB_REF_NAME}" \
             --repo "$GITHUB_REPOSITORY" \
             dist/elysia-api-windows-amd64.exe \
             dist/elysia-api-windows-arm64.exe \
@@ -227,4 +282,4 @@ jobs:
             dist/SHA256SUMS \
             --verify-tag \
             --notes-file release-notes.md \
-            --title ${GITHUB_REF_NAME}
+            --title "${GITHUB_REF_NAME}"
