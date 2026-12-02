@@ -3341,9 +3341,14 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 		if !nativeScanOpenAIChatTextDeltaWire(options.observedNativeFrame.raw) {
 			return nil, false, nil
 		}
-		textStr, textErr := readString(event.Delta)
-		if textErr != nil {
-			return nil, false, nil
+		// The trackers keep digests, not text, so plain deltas borrow the frame.
+		textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
+		if !textPlain {
+			var textErr error
+			textStr, textErr = readString(event.Delta)
+			if textErr != nil {
+				return nil, false, nil
+			}
 		}
 		if scope := options.wireValidation; scope != nil {
 			respIDStr, _ := NativeUnwrapPlainString(event.ResponseID.raw)
@@ -3768,9 +3773,14 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		// has nothing to add. The scan pins the receipt's entity to the wire
 		// index; every other shape is left to the mapping, whose verbatim
 		// replay emits the same bytes without a receipt.
-		textStr, textErr := readString(event.Delta)
-		if textErr != nil {
-			return nil, false, nil
+		// The trackers keep digests, not text, so plain deltas borrow the frame.
+		textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
+		if !textPlain {
+			var textErr error
+			textStr, textErr = readString(event.Delta)
+			if textErr != nil {
+				return nil, false, nil
+			}
 		}
 		indexRaw, scanOK := nativeScanAnthropicTextDeltaWire(options.observedNativeFrame.raw)
 		if !scanOK {
