@@ -32,10 +32,14 @@ test('source frames use the active Spec lifecycle without a legacy startup rewri
   await page.addInitScript(value => localStorage.setItem('elysia-webui.panel-token', value), token)
   await page.goto(`${process.env.PROTOCOL_UI_PATH ?? '/'}#/protocols/conversions`)
   await expect(page.getByLabel('预览阶段')).not.toContainText('上游流帧（解码前）')
+  // A legacy policy document with no rules is not a startup rewrite either:
+  // it resolves against the package's own conversion defaults.
   const retired = await request.post(`${base}/api/admin/protocols/conversion-policies/preview`, { headers, data: {
     phase: 'source_event', input: [first, second],
     context: { source: { definitionId: 'openai-chat-completions' }, target: { definitionId: 'openai-chat-completions' } },
     policy: { schemaVersion: 2, id: 'retired-startup', mode: 'compatible', rules: [] },
   } })
-  expect(retired.status()).toBe(400)
+  expect(retired.ok(), await retired.text()).toBeTruthy()
+  const resolved = (await retired.json()).data.effective?.policy
+  expect(resolved?.rules?.length ?? 0).toBeGreaterThan(0)
 })
