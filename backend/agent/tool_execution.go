@@ -46,6 +46,10 @@ const (
 func (e *Engine) executeCalls(ctx context.Context, sessionID string, session *Session, conversation *[]conversationTurn, calls []FunctionCall, reason string, approvedIDs map[string]bool, events chan Event) (bool, error) {
 	index := 0
 	for index < len(calls) {
+		// A stopped or timed-out turn must not start the next tool of the batch.
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		call := calls[index]
 		if call.Name == ToolNameAskUser {
 			if isPaused, err := e.pauseForQuestion(ctx, sessionID, calls[index:], reason, events); isPaused || err != nil {
@@ -69,7 +73,7 @@ func (e *Engine) executeCalls(ctx context.Context, sessionID string, session *Se
 		}
 		if !canRunParallel(tool) {
 			info := e.runOneTool(ctx, sessionID, session, tool, call, events)
-			appendToolOutput(conversation, info, modelResultLimit(tool, e.opts.ToolResultModelLimit))
+			e.appendToolOutput(conversation, info, modelResultLimit(tool, e.opts.ToolResultModelLimit))
 			index++
 			continue
 		}
@@ -79,7 +83,7 @@ func (e *Engine) executeCalls(ctx context.Context, sessionID string, session *Se
 		}
 		infos := e.runParallel(ctx, sessionID, session, calls[index:end], events)
 		for _, info := range infos {
-			appendToolOutput(conversation, info, e.modelLimitFor(info.Name))
+			e.appendToolOutput(conversation, info, e.modelLimitFor(info.Name))
 		}
 		index = end
 	}
@@ -157,7 +161,7 @@ func (e *Engine) denyCall(ctx context.Context, sessionID string, conversation *[
 		}
 	}
 	info = e.persistToolResult(ctx, sessionID, info, events)
-	appendToolOutput(conversation, info, e.opts.ToolResultModelLimit)
+	e.appendToolOutput(conversation, info, e.opts.ToolResultModelLimit)
 }
 
 // runOneTool 执行单个工具（带 panic 防护），落库并发出事件。

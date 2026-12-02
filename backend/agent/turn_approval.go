@@ -61,8 +61,19 @@ func (e *Engine) ResumeApproval(ctx context.Context, sessionID string, decision 
 	if err != nil {
 		return nil, err
 	}
+	// Re-read under the turn guard: an approval that finished between the check
+	// above and the guard must not run the same action a second time.
+	current, err := e.store.GetSession(ctx, sessionID)
+	if err != nil || current.Status != StatusWaitingApproval || !canResumePending(current.PendingAction) {
+		cancel()
+		e.endTurn(sessionID, handle)
+		if err != nil {
+			return nil, err
+		}
+		return nil, ErrNoPendingApproval
+	}
 	logger := log.FromContext(ctx).With().Str("session_id", sessionID).Logger()
-	return e.spawnTurn(logger.WithContext(turnCtx), sessionID, handle, cancel, nil, session.PendingAction, decision), nil
+	return e.spawnTurn(logger.WithContext(turnCtx), sessionID, handle, cancel, nil, current.PendingAction, decision), nil
 }
 
 // canResumePending 报告待批动作能否被 ResumeApproval 消费：审批型必须有

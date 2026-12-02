@@ -62,7 +62,9 @@ func (e *Engine) modelLoop(ctx context.Context, sessionID string, session *Sessi
 		maxModelCalls = session.Settings.MaxModelCalls
 	}
 	for round := 0; round < maxModelCalls; round++ {
-		if ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			// A turn stopped between rounds reports like one stopped mid-call.
+			e.handleCallFailure(ctx, sessionID, session, handle, nil, err, events)
 			return
 		}
 		rounds = round + 1
@@ -109,7 +111,11 @@ func (e *Engine) modelLoop(ctx context.Context, sessionID string, session *Sessi
 
 		paused, err = e.executeCalls(ctx, sessionID, session, &conversation, result.ToolCalls, result.Text, nil, events)
 		if err != nil {
-			e.failTurn(ctx, sessionID, events, err.Error())
+			if ctx.Err() != nil {
+				e.handleCallFailure(ctx, sessionID, session, handle, nil, err, events)
+			} else {
+				e.failTurn(ctx, sessionID, events, err.Error())
+			}
 			paused = false
 			return
 		}

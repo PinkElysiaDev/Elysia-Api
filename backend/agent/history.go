@@ -55,12 +55,13 @@ func assistantTurn(content AssistantContent) conversationTurn {
 }
 
 // toolResultTurn consumes the checked, redacted result from persistence or replay.
-func toolResultTurn(info ToolResultInfo, limit int) conversationTurn {
+// The tool declares which end of an oversized result the model needs to see.
+func (e *Engine) toolResultTurn(info ToolResultInfo, limit int) conversationTurn {
 	// The Agent owns this result envelope. Target protocols declare whether its
 	// JSON value is submitted as an object or serialized text.
 	fields := map[string]any{"ok": info.OK, "summary": info.Summary}
 	if len(info.Data) > 0 {
-		fields["data"] = clampJSON(info.Data, limit, ClampHead)
+		fields["data"] = clampJSON(info.Data, limit, MetaOf(e.tools.Get(info.Name)).PreviewDirection)
 	}
 	encoded, _ := sonic.ConfigStd.Marshal(fields) // Data has been validated at tool/persistence boundaries.
 	payload, _ := protocol.ParseValue(encoded)
@@ -195,7 +196,7 @@ func (e *Engine) loadConversation(ctx context.Context, session *Session) ([]conv
 			// 历史回放统一用默认上限而非 per-tool 预算：落库内容本已过
 			// Store 截断，且跨版本升级后旧工具可能已不在注册表（查不到
 			// MaxModelBytes），按名字回退默认值是稳妥口径。
-			add(message.Seq, toolResultTurn(info, e.opts.ToolResultModelLimit))
+			add(message.Seq, e.toolResultTurn(info, e.opts.ToolResultModelLimit))
 		}
 	}
 	return conversation, seqs, nil

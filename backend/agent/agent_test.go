@@ -1459,3 +1459,81 @@ func hasTestToolCall(nodes []protocol.Node) bool {
 	}
 	return false
 }
+
+// 轮次被取消后，这一批里剩下的工具不再启动，并把取消原因交给调用方。
+func TestExecuteCalls_StopsBeforeNextToolAfterCancel(t *testing.T) {
+	cancelTurn := func() {}
+	first := &fakeTool{name: "first", result: ToolResult{OK: true, Summary: "ok"}, onExecute: func(ToolContext) { cancelTurn() }}
+	second := &fakeTool{name: "second", result: ToolResult{OK: true}}
+	registry, err := NewRegistry(first, second)
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	store := newFakeStore().seed(&Session{ID: "s1", Status: StatusIdle})
+	engine := NewEngine(&fakeCaller{}, store, registry, nil, nil, Options{})
+	session, _ := store.GetSession(context.Background(), "s1")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelTurn = cancel
+	conversation := []conversationTurn{}
+	paused, err := engine.executeCalls(ctx, "s1", session, &conversation, []FunctionCall{
+		toolCall("c1", "first", `{}`), toolCall("c2", "second", `{}`),
+	}, "", nil, make(chan Event, 8))
+	if paused || !errors.Is(err, context.Canceled) {
+		t.Fatalf("paused %v, err %v: a cancelled turn must report its cancellation", paused, err)
+	}
+	if second.executions != 0 {
+		t.Fatalf("a cancelled turn started the next tool %d time(s)", second.executions)
+	}
+}
+
+type tailPreviewTool struct{ fakeTool }
+
+func (t *tailPreviewTool) Meta() ToolMeta { return ToolMeta{PreviewDirection: ClampTail} }
+
+// 回放持久化的工具结果时，截断方向跟随工具的声明，而不总是保留头部。
+func TestToolResultTurn_FollowsToolPreviewDirection(t *testing.T) {
+	registry, err := NewRegistry(&tailPreviewTool{fakeTool{name: "cli"}})
+	if err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	engine := NewEngine(&fakeCaller{}, newFakeStore(), registry, nil, nil, Options{})
+	raw := json.RawMessage(`{"head":"` + strings.Repeat("a", 400) + `","tail":"ENDMARK"}`)
+	turn := engine.toolResultTurn(ToolResultInfo{CallID: "c1", Name: "cli", OK: true, Data: raw}, 80)
+	payload := turn.Content[0].Payload.JSONString()
+	if !strings.Contains(payload, "ENDMARK") {
+		t.Fatalf("a tail-preserving tool lost its ending on replay: %s", payload)
+	}
+}
+
+// 终态事件不随已取消的轮次上下文一起被丢弃：缓冲区满时仍等待订阅方读取。
+func TestEmitTerminal_SurvivesCancelledContext(t *testing.T) {
+	events := make(chan Event, 1)
+	events <- Event{Type: EventTextDelta}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	reader := make(chan struct{})
+	go func() {
+		defer close(reader)
+		<-events
+	}()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		emitTerminal(ctx, events, Event{Type: EventTurnDone})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("emitTerminal did not return")
+	}
+	<-reader
+	select {
+	case event := <-events:
+		if event.Type != EventTurnDone {
+			t.Fatalf("received %v", event.Type)
+		}
+	default:
+		t.Fatal("the terminal event was dropped with the cancelled context")
+	}
+}

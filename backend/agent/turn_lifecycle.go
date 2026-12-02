@@ -164,7 +164,11 @@ func (e *Engine) startTurn(ctx context.Context, sessionID string, handle *turnHa
 		var paused bool
 		conversation, paused, err = e.resumeApprovalPrefix(ctx, sessionID, session, resume, decision, conversation, events)
 		if err != nil {
-			e.failTurn(ctx, sessionID, events, err.Error())
+			if ctx.Err() != nil {
+				e.handleCallFailure(ctx, sessionID, session, handle, nil, err, events)
+			} else {
+				e.failTurn(ctx, sessionID, events, err.Error())
+			}
 			return
 		}
 		if paused {

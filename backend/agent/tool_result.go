@@ -55,15 +55,15 @@ func limitToolResult(info ToolResultInfo, limit int, direction clampDirection) T
 }
 
 // appendToolOutput 只把结果追加进对话（runOneTool 已落库发事件）。
-func appendToolOutput(conversation *[]conversationTurn, info ToolResultInfo, limit int) {
-	*conversation = append(*conversation, toolResultTurn(info, limit))
+func (e *Engine) appendToolOutput(conversation *[]conversationTurn, info ToolResultInfo, limit int) {
+	*conversation = append(*conversation, e.toolResultTurn(info, limit))
 }
 
 // appendToolResult 落库一条工具结果（脱敏 + 事件）并追加进对话——
 // resume/deny 路径自己合成的结果走这里；runOneTool 已落库的结果只追加。
 func (e *Engine) appendToolResult(ctx context.Context, sessionID string, conversation []conversationTurn, info ToolResultInfo, limit int, events chan Event) []conversationTurn {
 	info = e.persistToolResult(ctx, sessionID, info, events)
-	return append(conversation, toolResultTurn(info, limit))
+	return append(conversation, e.toolResultTurn(info, limit))
 }
 
 // persistToolResult publishes the one-time client copy and returns only the

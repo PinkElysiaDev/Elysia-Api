@@ -217,6 +217,11 @@ func emitTerminal(ctx context.Context, events chan<- Event, event Event) {
 		return
 	default:
 	}
+	// The turn context is often already cancelled here (stop, timeout, panic);
+	// honoring it would abort the wait at once and drop the event.
+	if ctx.Err() != nil {
+		ctx = context.Background()
+	}
 	select {
 	case events <- event:
 	case <-ctx.Done():
