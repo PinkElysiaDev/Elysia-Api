@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-**`tightenSetupGC` uses GOGC 40 and a 48 MiB soft limit**, and only protocol runtime initialization calls it: `New` no longer wraps itself, so opening the store and building the engine run under the process defaults. The second, duplicate `FreeOSMemory` is gone (the exit of `tightenSetupGC` already scavenges). The manual protocol reload (`adminProtocolReload`) still goes through the same initialization function and therefore tightens GC briefly while serving; it is a rare repair path and keeps its protection of the peak working set.
+**`tightenSetupGC` uses GOGC 40 and a 48 MiB soft limit**, and only protocol runtime initialization calls it: `New` no longer wraps itself, so opening the store and building the engine run under the process defaults. The second, duplicate `FreeOSMemory` is gone (the exit of `tightenSetupGC` already scavenges). The manual protocol reload (`adminProtocolReload`) calls `loadProtocolRuntime` since 2026-12-02 and no longer tightens the GC; see [A healthy start does no unusable work](2026-12-02-startup-refresh-and-hot-paths.en.md).
 
 **`resolveGatewayConversion` memoizes on policy-layer content** (`resolveLayeredConversion`): the key is the SHA-256 of both package hashes and each encoded layer, bounded to 256 entries; when full, the next insert starts a table holding only the new entry. Equal layer lists share one compiled conversion. The request path already shared `*CompiledConversion` across requests, so sharing is safe.
 
@@ -73,4 +73,4 @@ Idle memory: the live heap is about 18 MiB and the idle heap pages are fully rel
 
 ## Consequences
 
-Startup readiness drops by about 39% and startup CPU by about 57% with the peak working set unchanged; every full server instance built by the test suite benefits the same way. A manual protocol reload while serving still tightens GC, less severely than before but still there. The memo holds at most 256 compiled conversions and in return keeps the startup of installations with large model sources from growing linearly with the model count. The 4–6× gap between the VM tier and the native tier is the largest performance lever for the next round; this round left it untouched.
+Startup readiness drops by about 39% and startup CPU by about 57% with the peak working set unchanged; every full server instance built by the test suite benefits the same way. A manual protocol reload while serving no longer tightens the GC. The memo holds at most 256 compiled conversions and in return keeps the startup of installations with large model sources from growing linearly with the model count. The 4–6× gap between the VM tier and the native tier is the largest performance lever for the next round; this round left it untouched.

@@ -10,7 +10,7 @@ Status: implemented
 
 ## Decision
 
-**`tightenSetupGC` 使用 GOGC 40 与 48 MiB 软上限**，并且只在协议运行时初始化里调用：`New` 不再把自己整个包起来，开库与建引擎回到进程默认设置。重复的第二次 `FreeOSMemory` 删除（`tightenSetupGC` 退出时已经回收一次）。手动的协议重新加载（`adminProtocolReload`）仍走同一个初始化函数，因此在服务期会短暂收紧 GC；这是罕见的人工修复路径，保留它以保护峰值内存。
+**`tightenSetupGC` 使用 GOGC 40 与 48 MiB 软上限**，并且只在协议运行时初始化里调用：`New` 不再把自己整个包起来，开库与建引擎回到进程默认设置。重复的第二次 `FreeOSMemory` 删除（`tightenSetupGC` 退出时已经回收一次）。手动的协议重新加载（`adminProtocolReload`）自 2026-12-02 起调用 `loadProtocolRuntime`，不再收紧 GC，见[健康启动不再做用不上的工作](2026-12-02-startup-refresh-and-hot-paths.zh.md)。
 
 **`resolveGatewayConversion` 按策略层内容记忆化**（`resolveLayeredConversion`）：键是两个包的哈希加上各层编码后的 SHA-256，上限 256 条，满了从只含新条目的新表开始。等价的层列表共用同一个已编译转换。请求路径原本就跨请求共享 `*CompiledConversion`，所以共享是安全的。
 
@@ -73,4 +73,4 @@ GC 网格（已有库，5 次中位数；临时给 `tightenSetupGC` 加环境变
 
 ## Consequences
 
-启动就绪时间减少约 39%，启动 CPU 减少约 57%，峰值工作集不变；测试套件里每个完整构建的 server 实例同样受益。服务期手工重新加载协议时 GC 收紧的强度比以前低，但仍然存在。转换记忆化多占最多 256 个已编译转换的内存，换来大模型源安装的启动时间不再随模型数线性增长。VM 档与原生档的 4–6 倍差距是下一轮最大的性能杠杆，本轮未动。
+启动就绪时间减少约 39%，启动 CPU 减少约 57%，峰值工作集不变；测试套件里每个完整构建的 server 实例同样受益。服务期手工重新加载协议不再收紧 GC。转换记忆化多占最多 256 个已编译转换的内存，换来大模型源安装的启动时间不再随模型数线性增长。VM 档与原生档的 4–6 倍差距是下一轮最大的性能杠杆，本轮未动。
