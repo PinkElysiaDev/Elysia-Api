@@ -1223,7 +1223,15 @@ func buildSlotWireEmission(mapping compiledMapping, state evaluation, meter *val
 			}
 			return pendingWireEmission{}, err
 		}
-		parts := &jsonOutputParts{cache: state.cache, meter: meter, meterErr: direct.meterErr, forward: direct.forward, bytes: direct.bytes, frameStable: direct.frameStable, writerLimit: meter.limits.BufferBytes}
+		var forward *wireForwardCheck
+		if direct.forward != nil {
+			// The tape returns to its owner the moment this function returns,
+			// while the emission is validated afterwards. The writer's forward
+			// lives inside the tape, so the parts take a heap copy of it.
+			forward = new(wireForwardCheck)
+			*forward = *direct.forward
+		}
+		parts := &jsonOutputParts{cache: state.cache, meter: meter, meterErr: direct.meterErr, forward: forward, bytes: direct.bytes, frameStable: direct.frameStable, writerLimit: meter.limits.BufferBytes}
 		if direct.overflowed || direct.bytes > meter.limits.BufferBytes {
 			if direct.reusable && cap(direct.buf) <= vmDirectScratch {
 				tape.buffer = direct.buf[:0]
