@@ -13,17 +13,45 @@ COPY scripts/ scripts/
 COPY packages/webui/ packages/webui/
 RUN npm run build --workspace @root/webui
 
+# 源码快照阶段：elysia code 的 embed 源是构建产物，与 WebUI 资产一样必须在镜像内
+# 重新生成（仓库里只跟踪 _snapshot/README.md 占位）。scripts/source-snapshot.mjs
+# 以 scripts/source-snapshot.json 清单为权威：无 .git 时跳过过期校验，只要求清单中
+# 列出的每个文件都存在于该阶段（backend 源码、webui src、docs 当前指南）。
+FROM node:22-bookworm-slim AS snapshot-builder
+WORKDIR /workspace
+COPY scripts/source-snapshot.mjs scripts/source-snapshot.json scripts/
+COPY backend/ backend/
+COPY packages/webui/src/ packages/webui/src/
+COPY docs/ docs/
+# 与 scripts/build-standalone.mjs 的快照同步步骤一致：保留 README 占位，按清单写入 gzip 源。
+RUN node --input-type=module -e " \
+  const { existsSync, readFileSync, rmSync, mkdirSync, writeFileSync } = await import('node:fs'); \
+  const { join } = await import('node:path'); \
+  const { copySnapshotPlan, readSnapshotPlan } = await import('./scripts/source-snapshot.mjs'); \
+  const root = process.cwd(); \
+  const snapshotRoot = join(root, 'backend', 'server', '_snapshot'); \
+  const keepPath = join(snapshotRoot, 'README.md'); \
+  const keep = existsSync(keepPath) ? readFileSync(keepPath, 'utf8') : ''; \
+  const plan = readSnapshotPlan(root); \
+  rmSync(snapshotRoot, { recursive: true, force: true }); \
+  mkdirSync(snapshotRoot, { recursive: true }); \
+  copySnapshotPlan(plan, snapshotRoot); \
+  if (keep) writeFileSync(keepPath, keep) \
+  "
+
 FROM golang:1.27.2-bookworm AS backend-builder
 WORKDIR /workspace/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
+COPY --from=snapshot-builder /workspace/backend/server/_snapshot/ ./server/_snapshot/
 COPY --from=frontend-builder /workspace/packages/webui/dist ./webui/dist
 ARG TARGETOS
 ARG TARGETARCH
-# 版本标识经 ldflags 注入 /health 上报；未传时为 dev。
+# 版本标识经 ldflags 注入 /health 上报；版本未传时为 dev，提交未传时为空。
 ARG APP_VERSION=dev
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w -X github.com/elysia-api/backend/server.AppVersion=${APP_VERSION}" -o /out/elysia-api .
+ARG APP_COMMIT
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} go build -trimpath -ldflags="-s -w -X github.com/elysia-api/backend/server.AppVersion=${APP_VERSION} -X github.com/elysia-api/backend/server.AppCommit=${APP_COMMIT}" -o /out/elysia-api .
 
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates \

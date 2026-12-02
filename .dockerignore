@@ -1,0 +1,51 @@
+# 构建上下文瘦身：本地产物、依赖与密钥不进 docker build 上下文。
+# 约束：Dockerfile COPY 的路径必须保持可用——根 package.json/package-lock.json、
+# scripts/（login-trace 校验与 source-snapshot）、packages/webui（源码与已提交的
+# public 资产）、backend/、docs/（快照清单引用当前指南）都不能排除。
+
+# 版本控制与 CI 配置
+.git
+.github
+.gitattributes
+
+# 依赖目录
+**/node_modules
+
+# 构建产物（镜像构建在容器内重新生成）
+/dist
+backend/webui/dist
+packages/webui/dist
+packages/*/lib
+backend/lib
+
+# 源码快照由镜像内的快照阶段重新生成，只需 README 占位
+backend/server/_snapshot/**
+!backend/server/_snapshot/README.md
+
+# 测试与缓存产物
+**/test-results
+**/playwright-report
+.eslintcache
+tsconfig.tsbuildinfo
+
+# 本地开发与代理数据
+.tmp-dev
+.agents
+.zcode
+.codegraph
+handoff
+docs/debug-report-*
+
+# 登录轨迹分块由 prepare-delivery.mjs 在前端构建时重新生成
+packages/webui/public/assets/login-trace/
+
+# 本地密钥与配置（scripts/protocol-audit/config.local.json 含真实 API keys）
+**/config.json
+scripts/protocol-audit/config.local.json
+**/.master-key
+backend/**/.db-key
+
+# 本地二进制与数据库
+**/*.exe
+**/*.sqlite3
+**/*.sqlite3-*
