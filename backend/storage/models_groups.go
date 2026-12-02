@@ -406,6 +406,10 @@ func (s *Store) DeleteGroup(ctx context.Context, id string) ([]string, error) {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM model_groups WHERE id = ?`, id); err != nil {
 		return nil, err
 	}
+	// 孤儿绑定会在每次启动时被重新核验；随组一起删除。
+	if _, err := tx.ExecContext(ctx, `DELETE FROM protocol_bindings WHERE json_extract(binding, '$.kind') = 'group' AND json_extract(binding, '$.groupId') = ?`, id); err != nil {
+		return nil, err
+	}
 	disabled := []string{}
 	if name != "" {
 		disabled, err = removeGroupFromTokens(ctx, tx, name)
@@ -583,7 +587,15 @@ func (s *Store) DeleteModel(ctx context.Context, modelID, sourceID string) (bool
 	if _, err := tx.ExecContext(ctx, `DELETE FROM model_group_models WHERE model_id = ? AND source_id = ?`, modelID, sourceID); err != nil {
 		return false, err
 	}
+	if _, err := deleteModelBindings(ctx, tx, sourceID, modelID); err != nil {
+		return false, err
+	}
 	return true, s.commitConversion(ctx, tx)
+}
+
+// deleteModelBindings 删除单个模型的协议绑定；孤儿绑定会在每次启动时被重新核验。
+func deleteModelBindings(ctx context.Context, executor protocolSQLExecutor, sourceID, modelID string) (sql.Result, error) {
+	return executor.ExecContext(ctx, `DELETE FROM protocol_bindings WHERE json_extract(binding, '$.kind') = 'model' AND json_extract(binding, '$.sourceId') = ? AND json_extract(binding, '$.modelId') = ?`, sourceID, modelID)
 }
 
 // ModelListFilter 提供管理面的模型列表过滤（方向4）：SourceID 为空查全部；

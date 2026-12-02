@@ -395,6 +395,9 @@ func (m *modelMerge) sweepMissing(ctx context.Context, existing map[string]exist
 		if _, err := m.tx.ExecContext(ctx, `DELETE FROM model_group_models WHERE model_id = ? AND source_id = ?`, id, m.source.ID); err != nil {
 			return removed, err
 		}
+		if _, err := deleteModelBindings(ctx, m.tx, m.source.ID, id); err != nil {
+			return removed, err
+		}
 	}
 	return removed, nil
 }

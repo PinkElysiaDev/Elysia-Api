@@ -112,3 +112,80 @@ func TestContinuationQuotaExpiryAndSessionIsolation(t *testing.T) {
 		t.Fatal(stats, err)
 	}
 }
+
+// 删除模型、模型组与清扫缺席模型时一并删除它们的协议绑定；孤儿绑定会在
+// 每次启动时被重新核验。
+func TestRemovingModelsAndGroupsRemovesTheirBindings(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "bindings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	source := ModelSource{ID: "s1", Name: "src", Enabled: true}
+	if err := s.UpsertSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SyncManualSourceModels(ctx, source, []Model{{ID: "fetched", SourceID: "s1", Name: "fetched", Enabled: true}, {ID: "manual", SourceID: "s1", Name: "manual", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateGroup(ctx, ModelGroup{ID: "g1", Name: "group-one"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, binding := range []ProtocolBinding{
+		{Kind: "model", SourceID: "s1", ModelID: "fetched"},
+		{Kind: "model", SourceID: "s1", ModelID: "manual"},
+		{Kind: "group", GroupID: "g1"},
+		{Kind: "source", SourceID: "s1"},
+	} {
+		if err := s.SaveProtocolBinding(ctx, binding); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remaining := func() map[BindingKey]bool {
+		t.Helper()
+		bindings, err := s.ListProtocolBindings(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left := map[BindingKey]bool{}
+		for _, binding := range bindings {
+			left[binding.Key()] = true
+		}
+		return left
+	}
+	assertLeft := func(want map[BindingKey]bool) {
+		t.Helper()
+		if left := remaining(); len(left) != len(want) {
+			t.Fatalf("bindings left %v, want %v", left, want)
+		}
+		for key := range want {
+			if !remaining()[key] {
+				t.Fatalf("binding %v removed, want kept: %v", key, remaining())
+			}
+		}
+	}
+	sourceBinding := BindingKey{Kind: "source", SourceID: "s1"}
+	manual, group := BindingKey{Kind: "model", SourceID: "s1", ModelID: "manual"}, BindingKey{Kind: "group", GroupID: "g1"}
+
+	if removed, err := s.DeleteModel(ctx, "fetched", "s1"); err != nil || !removed {
+		t.Fatalf("DeleteModel = %v, %v", removed, err)
+	}
+	assertLeft(map[BindingKey]bool{manual: true, group: true, sourceBinding: true})
+
+	// 上游与手动清单里都不再出现的模型会被清扫。
+	if _, err := s.SyncManualSourceModels(ctx, source, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertLeft(map[BindingKey]bool{group: true, sourceBinding: true})
+
+	if _, err := s.DeleteGroup(ctx, "g1"); err != nil {
+		t.Fatal(err)
+	}
+	assertLeft(map[BindingKey]bool{sourceBinding: true})
+
+	if err := s.DeleteSource(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	assertLeft(map[BindingKey]bool{})
+}
