@@ -642,7 +642,7 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 			roots = append(roots, slot.update)
 		}
 	}
-	instructions, err := lowerAdmittedExpressionRoots(roots, compiler.limits)
+	instructions, err := lowerAdmittedExpressionRoots(roots, definitionLimits(compiler.limits))
 	if err != nil {
 		return compiledMapping{}, nil, err
 	}
@@ -4642,6 +4642,7 @@ func parseProtocolSource(raw []byte, limits Limits) (Value, error) {
 }
 
 func checkProtocolSourceLimits(spec, mapping Value, limits Limits) error {
+	limits = definitionLimits(limits)
 	// Count the authored bytes and tokens, including duplicate keys and the
 	// package's extra nesting, before typed encoding can normalize them away.
 	parts := [...]string{`{"schemaVersion":` + strconv.Itoa(ProtocolPackageSchemaVersion) + `,"spec":`, spec.raw, `,"mapping":`, mapping.raw, `}`}

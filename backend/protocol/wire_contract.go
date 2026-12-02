@@ -292,7 +292,7 @@ func compileWireAssertionsInScope(assertions []WireAssertion, path string, scope
 	if len(assertions) == 0 {
 		return nil, nil
 	}
-	if depth > expressions.limits.Depth || len(assertions) > expressions.limits.Nodes-expressions.nodes {
+	if depth > expressions.limits.Depth || len(assertions) > definitionLimits(expressions.limits).Nodes-expressions.nodes {
 		return nil, fmt.Errorf("%s: exceeds assertion depth or node limit", path)
 	}
 	expressions.nodes += len(assertions)

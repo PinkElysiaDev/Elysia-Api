@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +56,40 @@ func TestProtocolResourceLimitBoundaries(t *testing.T) {
 		}
 		if want := (ResourceLimitError{Domain: "mapping_input", Metric: "bytes", Limit: 91, Observed: 92, Path: "/"}); !errors.As(err, &failure) || *failure != want {
 			t.Fatalf("DecodeRequest one byte under: %v (%+v), want %v", err, failure, &want)
+		}
+	}
+}
+
+// 协议包源码有自己的节点预算：120,000 个记号的包按默认限额可以解析，超过
+// 250,000 仍以精确的观测值拒绝；显式传入限额的调用方按自己的限额。
+func TestPackageSourceNodeBudget(t *testing.T) {
+	own := DefaultLimits()
+	own.BufferBytes++
+	for _, test := range []struct {
+		name   string
+		ones   int
+		limits Limits
+		want   *ResourceLimitError
+	}{
+		{"between the runtime and package budgets", 120000, DefaultLimits(), nil},
+		{"over the package budget", 250000, DefaultLimits(), &ResourceLimitError{Domain: "wire", Metric: "nodes", Limit: PackageSourceMaxNodes, Observed: PackageSourceMaxNodes + 1, Path: "/"}},
+		{"caller's own limits", 120000, own, &ResourceLimitError{Domain: "wire", Metric: "nodes", Limit: 100000, Observed: 100001, Path: "/"}},
+	} {
+		pad := strings.Repeat("1,", test.ones-1) + "1"
+		jsource := `{"schemaVersion":5,"spec":{"id":"budget","pad":[` + pad + `]},"mapping":{}}`
+		_, err := decodeProtocolPackage([]byte(jsource), test.limits)
+		var failure *ResourceLimitError
+		if errors.As(err, &failure) != (test.want != nil) || test.want != nil && *failure != *test.want {
+			t.Fatalf("%s: decodeProtocolPackage got %v (%+v), want %v", test.name, err, failure, test.want)
+		}
+		spec, specErr := ParseValueText(`{"id":"budget","pad":[` + pad + `]}`)
+		if specErr != nil {
+			t.Fatal(specErr)
+		}
+		mapping, _ := ParseValueText(`{}`)
+		err = checkProtocolSourceLimits(spec, mapping, test.limits)
+		if errors.As(err, &failure) != (test.want != nil) || test.want != nil && *failure != *test.want {
+			t.Fatalf("%s: checkProtocolSourceLimits got %v (%+v), want %v", test.name, err, failure, test.want)
 		}
 	}
 }

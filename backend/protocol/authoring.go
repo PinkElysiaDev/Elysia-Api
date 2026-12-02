@@ -807,7 +807,7 @@ func (service *Service) SaveDraft(ctx context.Context, id string, raw []byte, ex
 	if err != nil {
 		return Draft{}, nil, draftInputError("/", err)
 	}
-	if err := checkValueLimits(value, service.compiler.limits); err != nil {
+	if err := checkValueLimits(value, definitionLimits(service.compiler.limits)); err != nil {
 		return Draft{}, nil, draftInputError("/", err)
 	}
 	object, err := value.ReadObject()

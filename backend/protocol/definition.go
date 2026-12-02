@@ -994,6 +994,7 @@ func decodeProtocolPackage(raw []byte, limits Limits) (ProtocolPackage, error) {
 	if err := limits.Validate(); err != nil {
 		return document, err
 	}
+	limits = definitionLimits(limits)
 	if len(raw) > limits.BufferBytes {
 		return document, fmt.Errorf("protocol package exceeds buffer limit")
 	}
@@ -1008,6 +1009,7 @@ func decodeProtocolPackageValue(value Value, limits Limits) (ProtocolPackage, er
 	if err := limits.Validate(); err != nil {
 		return ProtocolPackage{}, err
 	}
+	limits = definitionLimits(limits)
 	if value.Len() > limits.BufferBytes {
 		return ProtocolPackage{}, fmt.Errorf("protocol package exceeds buffer limit")
 	}

@@ -233,7 +233,7 @@ func (compiler *expressionCompiler) compile(expression Expression, path string, 
 	defer func() { err = locateMappingError(path, err) }()
 	compiler.nodes++
 	compiler.maximumDepth = max(compiler.maximumDepth, depth)
-	if depth > compiler.limits.Depth || compiler.nodes > compiler.limits.Nodes {
+	if depth > compiler.limits.Depth || compiler.nodes > definitionLimits(compiler.limits).Nodes {
 		return nil, fmt.Errorf("%s exceeds expression depth or node limit (depth %d/%d, nodes %d/%d)", path, depth, compiler.limits.Depth, compiler.nodes, compiler.limits.Nodes)
 	}
 	var operation *OperationInfo

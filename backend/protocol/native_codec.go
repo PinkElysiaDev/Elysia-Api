@@ -334,6 +334,21 @@ func DefaultLimits() Limits {
 	return Limits{Depth: 64, Nodes: 100000, Mutations: 1024, StateItems: 4096, BufferBytes: 8 << 20}
 }
 
+// PackageSourceMaxNodes bounds an authored package's own JSON. Its schema
+// constraints and verification samples are definition content that never
+// travels on the wire, so they do not share the per-document runtime budget.
+const PackageSourceMaxNodes = 250000
+
+// definitionLimits widens the node budget for parsing and compiling an authored
+// definition. A caller that passes its own limits is testing those limits and
+// keeps them.
+func definitionLimits(limits Limits) Limits {
+	if limits == DefaultLimits() {
+		limits.Nodes = PackageSourceMaxNodes
+	}
+	return limits
+}
+
 // Validate rejects incomplete or nonpositive resource limits.
 func (limits Limits) Validate() error {
 	if limits.Depth <= 0 || limits.Nodes <= 0 || limits.Mutations <= 0 || limits.StateItems <= 0 || limits.BufferBytes <= 0 {
