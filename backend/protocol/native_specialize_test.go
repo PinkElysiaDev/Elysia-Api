@@ -539,3 +539,31 @@ func stateKey(key reflect.Value) string {
 	}
 	return "?"
 }
+
+func TestGenericFlatCodecRespectsWireAssertions(t *testing.T) {
+	doc := textProtocolPackage(t)
+	reqDoc := doc.Spec.Documents["request"]
+	reqDoc.Assertions = []WireAssertion{
+		{Path: "/prompt", Check: &Expression{Op: "equal", Items: []Expression{readExpression("input", ""), literalExpression("allowed")}}, Reason: "prompt must be allowed"},
+	}
+	doc.Spec.Documents["request"] = reqDoc
+	respDoc := doc.Spec.Documents["provider-response"]
+	respDoc.Assertions = []WireAssertion{
+		{Path: "/reply", Check: &Expression{Op: "equal", Items: []Expression{readExpression("input", ""), literalExpression("ok")}}, Reason: "reply must be ok"},
+	}
+	doc.Spec.Documents["provider-response"] = respDoc
+	compiled := compilePackageForTest(t, doc)
+
+	if _, err := compiled.DecodeRequestValue(t.Context(), Value{raw: `{"model":"m","prompt":"forbidden"}`}, EvaluationContext{}); err == nil {
+		t.Fatal("DecodeRequestValue bypassed wire assertion on generic flat protocol")
+	}
+	if _, err := compiled.DecodeRequestValue(t.Context(), Value{raw: `{"model":"m","prompt":"allowed"}`}, EvaluationContext{}); err != nil {
+		t.Fatalf("DecodeRequestValue rejected valid input: %v", err)
+	}
+	if _, err := compiled.DecodeResponseValue(t.Context(), Value{raw: `{"reply":"bad"}`}, EvaluationContext{}); err == nil {
+		t.Fatal("DecodeResponseValue bypassed wire assertion on generic flat protocol")
+	}
+	if _, err := compiled.DecodeResponseValue(t.Context(), Value{raw: `{"reply":"ok"}`}, EvaluationContext{}); err != nil {
+		t.Fatalf("DecodeResponseValue rejected valid input: %v", err)
+	}
+}

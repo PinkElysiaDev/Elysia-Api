@@ -552,23 +552,38 @@ func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
 			for _, f := range reqIR.Fields {
 				reqDispatch[f.WireKey] = f
 			}
-			codec.DecodeRequest = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
-				return NativeDecodeGenericRequest(ctx, c, input, options, reqIR, reqDispatch)
+			if !hasWireAssertions(compiled, DecodeRequest) {
+				codec.DecodeRequest = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
+					return NativeDecodeGenericRequest(ctx, c, input, options, reqIR, reqDispatch)
+				}
 			}
-			codec.EncodeRequest = func(ctx context.Context, c *Compiled, req *Request, options EvaluationContext) (Value, bool, error) {
-				return NativeEncodeGenericRequest(ctx, c, req, options, reqIR)
+			if !hasWireAssertions(compiled, EncodeRequest) {
+				codec.EncodeRequest = func(ctx context.Context, c *Compiled, req *Request, options EvaluationContext) (Value, bool, error) {
+					return NativeEncodeGenericRequest(ctx, c, req, options, reqIR)
+				}
 			}
 		}
 		if respIR.Supported {
-			codec.DecodeResponse = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Response, bool, error) {
-				return NativeDecodeGenericResponse(ctx, c, input, options, respIR)
+			if !hasWireAssertions(compiled, DecodeResponse) {
+				codec.DecodeResponse = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Response, bool, error) {
+					return NativeDecodeGenericResponse(ctx, c, input, options, respIR)
+				}
 			}
-			codec.EncodeResponse = func(ctx context.Context, c *Compiled, resp *Response, options EvaluationContext) (Value, bool, error) {
-				return NativeEncodeGenericResponse(ctx, c, resp, options, respIR)
+			if !hasWireAssertions(compiled, EncodeResponse) {
+				codec.EncodeResponse = func(ctx context.Context, c *Compiled, resp *Response, options EvaluationContext) (Value, bool, error) {
+					return NativeEncodeGenericResponse(ctx, c, resp, options, respIR)
+				}
 			}
 		}
 		return codec
 	}
+}
+
+func hasWireAssertions(compiled *Compiled, direction Direction) bool {
+	if validator, ok := compiled.wireContracts[direction].contextValidator.(*specWireValidator); ok && validator != nil {
+		return len(validator.assertions) > 0
+	}
+	return false
 }
 
 // ============================================================================
