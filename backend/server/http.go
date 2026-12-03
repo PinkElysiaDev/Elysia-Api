@@ -897,8 +897,22 @@ type assetBody struct {
 func (s *Server) authMiddleware() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		selection := s.pinIngress(c)
+		if err := ctx.Err(); err != nil {
+			c.Abort()
+			s.writeIngressError(ctx, c, &builtin.GatewayError{
+				Class: builtin.ErrorClassServer, Status: http.StatusServiceUnavailable, Message: err.Error(),
+			})
+			return
+		}
 		token := extractGatewayAccessToken(c, selection)
 		accessToken, ok := s.findAccessToken(ctx, token)
+		if !ok && ctx.Err() != nil {
+			c.Abort()
+			s.writeIngressError(ctx, c, &builtin.GatewayError{
+				Class: builtin.ErrorClassServer, Status: http.StatusServiceUnavailable, Message: ctx.Err().Error(),
+			})
+			return
+		}
 		message := ""
 		if !ok {
 			message = "Incorrect API key provided"
