@@ -521,7 +521,7 @@ func (frame *streamActionFrame) matches(action compiledPackageStreamEvent, input
 	}
 	if fields != nil && len(action.whenGuard.items) != 0 && input.documentTrace == nil &&
 		input.budget.stepLimit-input.budget.steps >= 64 {
-		verdict := action.whenGuard.eval(fields)
+		verdict := action.whenGuard.eval(input.input, fields, input.objectReader, input.valueReader)
 		if verdict == wireGuardFalse {
 			return false, nil
 		}
@@ -1690,12 +1690,9 @@ func (compiler *packageStreamCompiler) compileActions(entries []ProtocolStreamAc
 		if err != nil {
 			return nil, err
 		}
-		event.when, err = compiler.compilePredicate(entry.When, at+"/when")
+		event.when, event.whenGuard, err = compiler.compilePredicateWithGuard(entry.When, at+"/when")
 		if err != nil {
 			return nil, err
-		}
-		if entry.When != nil {
-			event.whenGuard = extractWireAssertionGuard(entry.When)
 		}
 		actions = append(actions, event)
 	}
@@ -2593,6 +2590,29 @@ func (compiler *packageStreamCompiler) compilePredicate(value *Expression, path 
 		return runtimeExpression{}, nil
 	}
 	return compiler.compileSelector(*value, path, true)
+}
+
+func (compiler *packageStreamCompiler) compilePredicateWithGuard(value *Expression, path string) (runtimeExpression, wireAssertionGuard, error) {
+	if value == nil {
+		return runtimeExpression{}, wireAssertionGuard{}, nil
+	}
+	plan, err := compiler.expressions.compilePlan(*value, path, compiler.scope, 1)
+	if err != nil {
+		return runtimeExpression{}, wireAssertionGuard{}, err
+	}
+	if !isAssignable(plan.expression.result, BooleanType) {
+		return runtimeExpression{}, wireAssertionGuard{}, fmt.Errorf("%s: condition must produce a boolean", path)
+	}
+	compiler.contract.bindingSlots = max(compiler.contract.bindingSlots, plan.bindingSlots)
+	expr, err := compiler.expressions.compileRuntimeExpression(plan)
+	if err != nil {
+		return runtimeExpression{}, wireAssertionGuard{}, err
+	}
+	guard := extractWirePlanGuard(plan)
+	if len(guard.items) == 0 {
+		guard = extractWireAssertionGuard(value)
+	}
+	return expr, guard, nil
 }
 
 func (compiler *packageStreamCompiler) bindIteration(spec ProtocolStreamActionSpec, event *compiledPackageStreamEvent, path string) error {

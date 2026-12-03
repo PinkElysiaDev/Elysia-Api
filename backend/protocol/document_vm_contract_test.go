@@ -153,3 +153,64 @@ func textProtocolPackage(t *testing.T) ProtocolPackage {
 		},
 	}
 }
+
+func TestWireAssertionPlanGuardsMatchVM(t *testing.T) {
+	doc := textProtocolPackage(t)
+	reqSchema := doc.Spec.Documents["request"].Schema
+	reqSchema.Properties["error"] = ValueSchema{Type: AnyType, Nullable: true}
+	reqSchema.Properties["meta"] = ValueSchema{Type: AnyType, Nullable: true}
+	reqSchema.Properties["items"] = ValueSchema{Type: AnyType, Nullable: true}
+	doc.Spec.Expressions = map[string]Expression{
+		"no-error":     {Op: "not", Source: expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/error"))})},
+		"items-is-arr": {Op: "equal", Items: []Expression{{Op: "type", Source: expressionPointer(readExpression("input", "/items"))}, literalExpression("array")}},
+		"nested-tag":   {Op: "if", When: expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/meta"))}), Then: expressionPointer(Expression{Op: "exists", Source: expressionPointer(readExpression("input", "/meta/tag"))}), Otherwise: expressionPointer(literalExpression(false))},
+		"is-ok-prompt": {Op: "equal", Items: []Expression{readExpression("input", ""), literalExpression("ok")}},
+	}
+	doc.Spec.Constraints = map[string][]WireAssertion{
+		"meta-group": {
+			{Path: "/meta/tag", When: &Expression{Op: "ref", Ref: "nested-tag"}, Schema: &ValueSchema{Type: StringType}, Reason: "meta.tag must be a string"},
+		},
+	}
+	reqDoc := doc.Spec.Documents["request"]
+	reqDoc.Assertions = []WireAssertion{
+		{Path: "/prompt", When: &Expression{Op: "ref", Ref: "no-error"}, Check: &Expression{Op: "ref", Ref: "is-ok-prompt"}, Reason: "prompt must be ok when no error"},
+		{Path: "/items", When: &Expression{Op: "ref", Ref: "items-is-arr"}, Schema: &ValueSchema{Type: ArrayType, Items: &ValueSchema{Type: StringType}}, Reason: "items must be string array"},
+		{Ref: "meta-group"},
+	}
+	doc.Spec.Documents["request"] = reqDoc
+	compiled := compilePackageForTest(t, doc)
+	validator := compiled.wireContracts[DecodeRequest].contextValidator.(*specWireValidator)
+	if !validator.assertions[0].guard.exact || validator.assertions[0].checkGuard.kind != wireCheckGuardSelfEqualRaw {
+		t.Fatalf("assertion[0] guards not extracted: guard=%+v checkGuard=%+v", validator.assertions[0].guard, validator.assertions[0].checkGuard)
+	}
+	if !validator.assertions[1].guard.exact || len(validator.assertions[1].guard.items) != 1 || validator.assertions[1].guard.items[0].kind != wireGuardType {
+		t.Fatalf("assertion[1] type guard not extracted: %+v", validator.assertions[1].guard)
+	}
+	if len(validator.assertions[2].groupAnyKey) != 1 || validator.assertions[2].groupAnyKey[0] != "meta" {
+		t.Fatalf("assertion[2] groupAnyKey = %v, want [meta]", validator.assertions[2].groupAnyKey)
+	}
+	cases := []struct {
+		name    string
+		body    string
+		wantErr bool
+	}{
+		{name: "valid_no_error_ok", body: `{"model":"m","prompt":"ok"}`},
+		{name: "valid_null_error_ok", body: `{"model":"m","prompt":"ok","error":null}`},
+		{name: "reject_no_error_bad_prompt", body: `{"model":"m","prompt":"nope"}`, wantErr: true},
+		{name: "skip_when_error_present", body: `{"model":"m","prompt":"nope","error":"boom"}`},
+		{name: "valid_items_array", body: `{"model":"m","prompt":"ok","items":["a"]}`},
+		{name: "reject_items_bad_elem", body: `{"model":"m","prompt":"ok","items":[1]}`, wantErr: true},
+		{name: "skip_items_non_array", body: `{"model":"m","prompt":"ok","items":"text"}`},
+		{name: "valid_meta_tag", body: `{"model":"m","prompt":"ok","meta":{"tag":"v1"}}`},
+		{name: "reject_meta_bad_tag", body: `{"model":"m","prompt":"ok","meta":{"tag":123}}`, wantErr: true},
+		{name: "scalar_meta_preserves_traversal_error", body: `{"model":"m","prompt":"ok","meta":"scalar"}`, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validator.validate(t.Context(), DecodeRequest, Value{raw: tc.body}, DefaultLimits())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
+}
