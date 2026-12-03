@@ -320,7 +320,7 @@ func (compiled *Compiled) encodeFramesAfterCheck(ctx context.Context, direction 
 		return nil, compiled.runtimeError(direction, IssuesError(CheckEvent(event, compiled.target(direction, options), compiled.limits)))
 	}
 	if compiled.mappings[direction].frameBatch {
-		if direction == EncodeEvent && compiled.nativeCodec != nil && compiled.nativeCodec.EncodeStreamEvent != nil {
+		if direction == EncodeEvent && options.packageTransaction == nil && compiled.nativeCodec != nil && compiled.nativeCodec.EncodeStreamEvent != nil {
 			if nativeFrames, handled, err := compiled.nativeCodec.EncodeStreamEvent(ctx, compiled, &event, options); handled {
 				return nativeFrames, compiled.runtimeError(direction, err)
 			}
@@ -433,19 +433,23 @@ func (compiled *Compiled) encodeConvertedFrame(ctx context.Context, frame *Event
 	converted := *frame
 	converted.Events = events
 	converted.invocations = invocations
-	for index := range events {
-		if events[index].SchemaVersion != ProtocolCoreVersion {
-			continue
-		}
-		var original Event
-		if len(frame.Events) == len(events) {
-			original = frame.Events[index]
-		}
-		if events[index].Response != nil && events[index].Response.rangeOrigin == nil {
-			inheritResponseRangeOrigin(original.Response, events[index].Response)
-		}
-		if events[index].rangeOrigin == nil && !sameEventRangeInput(&original, &events[index]) {
-			events[index].rangeOrigin = captureEventRangeOrigin(original)
+	needEventOrigin := len(compiled.mappings[EncodeEvent].semanticRanges) != 0
+	needResponseOrigin := len(compiled.mappings[EncodeResponse].semanticRanges) != 0
+	if needEventOrigin || needResponseOrigin {
+		for index := range events {
+			if events[index].SchemaVersion != ProtocolCoreVersion {
+				continue
+			}
+			var original Event
+			if len(frame.Events) == len(events) {
+				original = frame.Events[index]
+			}
+			if needResponseOrigin && events[index].Response != nil && events[index].Response.rangeOrigin == nil {
+				inheritResponseRangeOrigin(original.Response, events[index].Response)
+			}
+			if needEventOrigin && events[index].rangeOrigin == nil && !sameEventRangeInput(&original, &events[index]) {
+				events[index].rangeOrigin = captureEventRangeOrigin(original)
+			}
 		}
 	}
 	if converted.native != nil && compiled.native.Preserve && CanPreserveNative(converted.native.Source, compiled.target(EncodeEvent, options)) {
@@ -472,7 +476,7 @@ func (compiled *Compiled) encodeConvertedFrame(ctx context.Context, frame *Event
 }
 
 func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Direction, frame *EventFrame, options EvaluationContext, checked bool) (result []Value, err error) {
-	if direction == EncodeEvent && len(frame.Events) == 1 && frame.Events[0].nativeDecoded &&
+	if direction == EncodeEvent && len(frame.Events) == 1 && (checked || frame.Events[0].nativeDecoded) &&
 		compiled.mappings[direction].frameBatch && compiled.nativeCodec != nil && compiled.nativeCodec.EncodeStreamEvent != nil {
 		canNativeStream := frame.native == nil
 		replayNative := false

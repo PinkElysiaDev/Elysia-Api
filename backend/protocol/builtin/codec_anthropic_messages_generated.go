@@ -22,6 +22,8 @@ var nativeAnthropicMessagesStreamCfg = p.NativeAnthropicStreamConfig{
 	DecodeIdxItems:             0,
 	DecodeNSContentBlk:         0,
 	DecodeEntTextBlock:         1,
+	DecodeEntThinkingBlock:     2,
+	DecodeEntToolUseBlock:      4,
 	EncodeSlotResponse:         9,
 	EncodeSlotModel:            6,
 	EncodeSlotHasFailed:        1,
@@ -30,6 +32,8 @@ var nativeAnthropicMessagesStreamCfg = p.NativeAnthropicStreamConfig{
 	EncodeIdxItems:             0,
 	EncodeNSContentBlk:         0,
 	EncodeEntTextBlock:         1,
+	EncodeEntThinkingBlock:     2,
+	EncodeEntToolUseBlock:      4,
 }
 
 func init() {

@@ -74,9 +74,11 @@ type (
 )
 
 const (
-	NativeReceiptNone                = native.ReceiptNone
-	NativeReceiptOpenAIChatTextDelta = native.ReceiptOpenAIChatTextDelta
-	NativeReceiptAnthropicTextDelta  = native.ReceiptAnthropicTextDelta
+	NativeReceiptNone                    = native.ReceiptNone
+	NativeReceiptOpenAIChatTextDelta     = native.ReceiptOpenAIChatTextDelta
+	NativeReceiptAnthropicTextDelta      = native.ReceiptAnthropicTextDelta
+	NativeReceiptAnthropicThinkingDelta  = native.ReceiptAnthropicThinkingDelta
+	NativeReceiptAnthropicToolInputDelta = native.ReceiptAnthropicToolInputDelta
 )
 
 // NativeEventDeliveryReceipt allows WireStreamValidation.ConsumeTransformed to
@@ -3062,13 +3064,14 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 	if len(raw) == 0 || len(raw) > limits.BufferBytes {
 		return nil, false, nil
 	}
-	// Quick scan for {"type":"content_block_delta","index":N,"delta":{"type":"text_delta","text":"..."}}
+	// Quick scan for {"type":"content_block_delta","index":N,"delta":{"type":"text_delta"|"thinking_delta"|"input_json_delta",...}}
 	var (
 		hasType, hasIndex, hasDelta bool
 		indexVal                    int64
 		indexRaw                    string
 		textRaw                     string
 		textPlain                   bool
+		deltaKind                   NativeReceiptKind
 		fieldCount                  int
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(k string, vs, ve int) bool {
@@ -3095,34 +3098,47 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 			if hasDelta || raw[vs] != '{' {
 				return false
 			}
-			var hasDT, hasText bool
-			var dFields int
+			var (
+				deltaTypeRaw string
+				payloadKey   string
+				dFields      int
+			)
 			dEnd, dOk := nativeScanObjectFields(raw, vs, func(dk string, dvs, dve int) bool {
 				dFields++
 				dv := raw[dvs:dve]
 				switch dk {
 				case "type":
-					if hasDT || dv != `"text_delta"` {
+					if deltaTypeRaw != "" {
 						return false
 					}
-					hasDT = true
-				case "text":
-					if hasText || raw[dvs] != '"' {
+					deltaTypeRaw = dv
+				case "text", "thinking", "partial_json":
+					if payloadKey != "" || raw[dvs] != '"' {
 						return false
 					}
 					se, plain, ok := NativeScanStringStrict(raw, dvs)
 					if !ok || se != dve {
 						return false
 					}
+					payloadKey = dk
 					textRaw = dv
 					textPlain = plain
-					hasText = true
 				default:
 					return false
 				}
 				return true
 			})
-			if !dOk || dEnd != ve || !hasDT || !hasText || dFields != 2 {
+			if !dOk || dEnd != ve || dFields != 2 {
+				return false
+			}
+			switch {
+			case deltaTypeRaw == `"text_delta"` && payloadKey == "text":
+				deltaKind = NativeReceiptAnthropicTextDelta
+			case deltaTypeRaw == `"thinking_delta"` && payloadKey == "thinking":
+				deltaKind = NativeReceiptAnthropicThinkingDelta
+			case deltaTypeRaw == `"input_json_delta"` && payloadKey == "partial_json":
+				deltaKind = NativeReceiptAnthropicToolInputDelta
+			default:
 				return false
 			}
 			hasDelta = true
@@ -3132,6 +3148,18 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 		return true
 	})
 	if !ok || !hasType || !hasIndex || !hasDelta || fieldCount != 3 || skipJSONSpace(raw, endPos) != len(raw) {
+		return nil, false, nil
+	}
+	wantEnt := -1
+	switch deltaKind {
+	case NativeReceiptAnthropicTextDelta:
+		wantEnt = cfg.DecodeEntTextBlock
+	case NativeReceiptAnthropicThinkingDelta:
+		wantEnt = cfg.DecodeEntThinkingBlock
+	case NativeReceiptAnthropicToolInputDelta:
+		wantEnt = cfg.DecodeEntToolUseBlock
+	}
+	if wantEnt < 0 {
 		return nil, false, nil
 	}
 	// Unwrap text string (fast zero-alloc when plain)
@@ -3145,12 +3173,12 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 			return nil, false, nil
 		}
 	}
-	// Verify wire stream entity state: open text_block at cfg.DecodeNSContentBlk
+	// Verify wire stream entity state: matching open block at cfg.DecodeNSContentBlk
 	if cfg.DecodeNSContentBlk >= len(ps.entities) {
 		return nil, false, nil
 	}
 	entity := ps.entities[cfg.DecodeNSContentBlk][indexRaw]
-	if entity == nil || entity.definition != cfg.DecodeEntTextBlock || entity.isFinished || entity.sealed {
+	if entity == nil || entity.definition != wantEnt || entity.isFinished || entity.sealed {
 		return nil, false, nil
 	}
 	// Verify decoder packageState already initialized for this stream & has items[indexRaw]
@@ -3176,10 +3204,28 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 		return nil, false, nil
 	}
 	// All preconditions verified! Now atomically advance packageStreamValidation:
+	if deltaKind == NativeReceiptAnthropicToolInputDelta {
+		replacesPlaceholder := entity.isPlaceholder && textStr != ""
+		addedBytes := len(textStr)
+		if replacesPlaceholder {
+			addedBytes -= entity.json.Len()
+		}
+		if err := ps.checkRetainedState(ps.identityBytes, ps.snapshotBytes+addedBytes, anthropicToolInputDeltaPath); err != nil {
+			return nil, false, nil
+		}
+		if replacesPlaceholder {
+			ps.bufferedBytes -= entity.json.Len()
+			entity.json.Reset()
+			entity.isPlaceholder = false
+		}
+		entity.json.WriteString(textStr)
+		ps.bufferedBytes += len(textStr)
+	} else {
+		entity.text.Append(textStr)
+	}
 	ps.frameNumber++
 	ps.frameClass = wireFrameOrdinary
 	ps.hasPendingDelivery = false
-	entity.text.Append(textStr)
 	ps.frameHadResponse = ps.accepted.hasStarted
 	ps.frameResponseID = ps.accepted.responseID
 	ps.frameHasSequence = false
@@ -3659,8 +3705,11 @@ func NativeConsumeOpenAIChatReceipt(v *WireStreamValidation, receipt *NativeEven
 // trackers: the item body that track_text maintains, and the payload location
 // that validation records on the content block.
 const (
-	anthropicBodyChannel   = "body"
-	anthropicTextDeltaPath = "/delta/text"
+	anthropicBodyChannel        = "body"
+	anthropicArgumentsChannel   = "arguments"
+	anthropicTextDeltaPath      = "/delta/text"
+	anthropicThinkingDeltaPath  = "/delta/thinking"
+	anthropicToolInputDeltaPath = "/delta/partial_json"
 )
 
 // nativeSlotUnset reports a state slot that still holds no value: absent, an
@@ -3669,13 +3718,12 @@ func nativeSlotUnset(raw string) bool {
 	return raw == "" || raw == `""` || raw == "false" || raw == "null"
 }
 
-// nativeScanAnthropicTextDeltaWire validates that raw is exactly an Anthropic
-// content_block_delta text frame — no other keys, a two-key delta and a
-// non-negative index — and returns the wire index. The encode hook uses it on
-// a proven-equivalent native replay frame: the decoded event already tells
-// what the frame means, and the scan tells where the receipt's entity lives.
-// A frame in any other shape is left to the mapping.
-func nativeScanAnthropicTextDeltaWire(raw string) (indexRaw string, ok bool) {
+// nativeScanAnthropicDeltaWire validates that raw is exactly an Anthropic
+// content_block_delta frame for text_delta, thinking_delta or input_json_delta
+// — no other keys, a two-key delta and a non-negative index — and returns the
+// wire index, receipt kind and delivery path. The encode hook uses it on a
+// proven-equivalent native replay frame.
+func nativeScanAnthropicDeltaWire(raw string) (indexRaw string, kind NativeReceiptKind, deliveryPath string, ok bool) {
 	var (
 		hasType, hasIndex, hasDelta bool
 		fieldCount                  int
@@ -3703,32 +3751,45 @@ func nativeScanAnthropicTextDeltaWire(raw string) (indexRaw string, ok bool) {
 			if hasDelta || raw[vs] != '{' {
 				return false
 			}
-			var hasDT, hasText bool
+			var deltaTypeRaw, payloadKey string
 			var dFields int
 			dEnd, dOk := nativeScanObjectFields(raw, vs, func(dk string, dvs, dve int) bool {
 				dFields++
 				dv := raw[dvs:dve]
 				switch dk {
 				case "type":
-					if hasDT || dv != `"text_delta"` {
+					if deltaTypeRaw != "" {
 						return false
 					}
-					hasDT = true
-				case "text":
-					if hasText || raw[dvs] != '"' {
+					deltaTypeRaw = dv
+				case "text", "thinking", "partial_json":
+					if payloadKey != "" || raw[dvs] != '"' {
 						return false
 					}
 					se, _, sOK := NativeScanStringStrict(raw, dvs)
 					if !sOK || se != dve {
 						return false
 					}
-					hasText = true
+					payloadKey = dk
 				default:
 					return false
 				}
 				return true
 			})
-			if !dOk || dEnd != ve || !hasDT || !hasText || dFields != 2 {
+			if !dOk || dEnd != ve || dFields != 2 {
+				return false
+			}
+			switch {
+			case deltaTypeRaw == `"text_delta"` && payloadKey == "text":
+				kind = NativeReceiptAnthropicTextDelta
+				deliveryPath = anthropicTextDeltaPath
+			case deltaTypeRaw == `"thinking_delta"` && payloadKey == "thinking":
+				kind = NativeReceiptAnthropicThinkingDelta
+				deliveryPath = anthropicThinkingDeltaPath
+			case deltaTypeRaw == `"input_json_delta"` && payloadKey == "partial_json":
+				kind = NativeReceiptAnthropicToolInputDelta
+				deliveryPath = anthropicToolInputDeltaPath
+			default:
 				return false
 			}
 			hasDelta = true
@@ -3738,15 +3799,15 @@ func nativeScanAnthropicTextDeltaWire(raw string) (indexRaw string, ok bool) {
 		return true
 	})
 	if !scanOK || !hasType || !hasIndex || !hasDelta || fieldCount != 3 || skipJSONSpace(raw, endPos) != len(raw) {
-		return "", false
+		return "", NativeReceiptNone, "", false
 	}
-	return indexRaw, true
+	return indexRaw, kind, deliveryPath, true
 }
 
-// NativeEncodeAnthropicStreamEvent writes a steady-state text delta straight to
-// an Anthropic content_block_delta frame. Once the mapping has opened the
-// message and the block, such a delta only advances the item's body tracker;
-// every other event is left to the mapping.
+// NativeEncodeAnthropicStreamEvent writes a steady-state text, thinking or
+// tool-input delta straight to an Anthropic content_block_delta frame. Once
+// the mapping has opened the message and the block, such a delta only advances
+// the item's body tracker; every other event is left to the mapping.
 func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, event *Event, options EvaluationContext, cfg NativeAnthropicStreamConfig) ([]Value, bool, error) {
 	if !NativeCanFastPath(ctx, options) || event == nil || options.State == nil {
 		return nil, false, nil
@@ -3756,7 +3817,7 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		event.Usage != nil || event.Media != nil || !event.Error.IsZero() || event.Unmapped != nil ||
 		len(event.Metadata) != 0 || event.Collection != "" || event.rangeOrigin != nil ||
 		event.omittedAuxiliary != nil || event.omittedControl != nil || event.auxiliary != nil || event.controlReceipt != nil ||
-		event.continuation != nil || event.Control != nil || event.prelude != nil || !event.CallID.IsZero() ||
+		event.Control != nil || event.prelude != nil ||
 		!event.Delta.IsStringValue() || event.ItemID.IsZero() {
 		return nil, false, nil
 	}
@@ -3776,6 +3837,9 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		// index; every other shape is left to the mapping, whose verbatim
 		// replay emits the same bytes without a receipt.
 		// The trackers keep digests, not text, so plain deltas borrow the frame.
+		if !event.CallID.IsZero() {
+			return nil, false, nil
+		}
 		textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
 		if !textPlain {
 			var textErr error
@@ -3784,7 +3848,7 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 				return nil, false, nil
 			}
 		}
-		indexRaw, scanOK := nativeScanAnthropicTextDeltaWire(options.observedNativeFrame.raw)
+		indexRaw, receiptKind, deliveryPath, scanOK := nativeScanAnthropicDeltaWire(options.observedNativeFrame.raw)
 		if !scanOK {
 			return nil, false, nil
 		}
@@ -3794,12 +3858,12 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 			scope.receipt = NativeEventDeliveryReceipt{
 				Span:            spanIdentity(options.observedNativeFrame.raw),
 				ProtocolHash:    compiled.hash,
-				Kind:            NativeReceiptAnthropicTextDelta,
+				Kind:            receiptKind,
 				ResponseID:      respIDStr,
 				EntityNamespace: cfg.EncodeNSContentBlk,
 				EntityKey:       indexRaw,
 				Text:            textStr,
-				DeliveryPath:    anthropicTextDeltaPath,
+				DeliveryPath:    deliveryPath,
 			}
 			scope.mu.Unlock()
 		}
@@ -3850,8 +3914,57 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		}
 	}
 	record, exists := prevState.indexes[cfg.EncodeIdxItems][itemKey]
-	if !exists || !nativeHasStringField(record.raw, "kind", "text") || !nativeHasBoolField(record.raw, "hasStarted", true) ||
-		!nativeHasBoolField(record.raw, "isFinished", false) {
+	if !exists || !nativeHasBoolField(record.raw, "hasStarted", true) || !nativeHasBoolField(record.raw, "isFinished", false) {
+		return nil, false, nil
+	}
+	var (
+		prefix       string
+		middle       string
+		receiptKind  NativeReceiptKind
+		deliveryPath string
+	)
+	switch {
+	case nativeHasStringField(record.raw, "kind", "text"):
+		if !event.CallID.IsZero() {
+			return nil, false, nil
+		}
+		prefix = `{"delta":{"text":`
+		middle = `,"type":"text_delta"},"index":`
+		receiptKind = NativeReceiptAnthropicTextDelta
+		deliveryPath = anthropicTextDeltaPath
+	case nativeHasStringField(record.raw, "kind", "reasoning"):
+		if !event.CallID.IsZero() || nativeHasBoolField(record.raw, "isRedacted", true) || cfg.EncodeEntThinkingBlock < 0 {
+			return nil, false, nil
+		}
+		prefix = `{"delta":{"thinking":`
+		middle = `,"type":"thinking_delta"},"index":`
+		receiptKind = NativeReceiptAnthropicThinkingDelta
+		deliveryPath = anthropicThinkingDeltaPath
+	case nativeHasStringField(record.raw, "kind", "tool_call"):
+		if cfg.EncodeEntToolUseBlock < 0 {
+			return nil, false, nil
+		}
+		callIDRaw, hasCallID := nativeExtractRawField(record.raw, "callId")
+		if _, hasName := nativeExtractRawField(record.raw, "name"); !hasName || !hasCallID {
+			return nil, false, nil
+		}
+		if !event.CallID.IsZero() {
+			if event.CallID.raw != callIDRaw {
+				return nil, false, nil
+			}
+			callIDStr, plain := NativeUnwrapPlainString(event.CallID.raw)
+			if !plain || callIDStr == "" {
+				return nil, false, nil
+			}
+			if bound := aliases["call:"+callIDStr]; bound != "" && bound != itemKey {
+				return nil, false, nil
+			}
+		}
+		prefix = `{"delta":{"partial_json":`
+		middle = `,"type":"input_json_delta"},"index":`
+		receiptKind = NativeReceiptAnthropicToolInputDelta
+		deliveryPath = anthropicToolInputDeltaPath
+	default:
 		return nil, false, nil
 	}
 	indexRaw, ok := nativeExtractRawField(record.raw, "index")
@@ -3861,10 +3974,23 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 	if index, ok := NativeParseInt64(indexRaw); !ok || index < 0 {
 		return nil, false, nil
 	}
-	tracker := prevState.primitives.texts[streamTrackKey{channel: anthropicBodyChannel, item: itemKey}]
-	if tracker == nil {
-		// Let the mapping open the block and create the tracker.
-		return nil, false, nil
+	var (
+		tracker     *TextTracker
+		toolTracker *streamTrackedTool
+	)
+	if receiptKind == NativeReceiptAnthropicToolInputDelta {
+		toolTracker = prevState.primitives.tools[streamTrackKey{channel: anthropicArgumentsChannel, item: itemKey}]
+		if toolTracker == nil || toolTracker.kind != JSONInput || toolTracker.isDone || toolTracker.isPlaceholder ||
+			toolTracker.bufferStart != 0 || toolTracker.emitted != toolTracker.text.Length() {
+			// Let the mapping open the tool block, replace its placeholder or finish it.
+			return nil, false, nil
+		}
+	} else {
+		tracker = prevState.primitives.texts[streamTrackKey{channel: anthropicBodyChannel, item: itemKey}]
+		if tracker == nil {
+			// Let the mapping open the block and create the tracker.
+			return nil, false, nil
+		}
 	}
 	textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
 	if !textPlain {
@@ -3877,23 +4003,33 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 	if textStr == "" {
 		return nil, false, nil
 	}
+	if toolTracker != nil {
+		if options.State.packageStateBytes+len(textStr) > compiled.limits.BufferBytes {
+			return nil, false, nil
+		}
+		if options.State.retention.budget != nil {
+			if err := options.State.retention.check(options.State.packageStateItems, options.State.packageStateBytes+len(textStr)); err != nil {
+				return nil, false, nil
+			}
+		}
+	}
 	var frameVal Value
 	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
 		// Same-protocol clean native replay: preserve exact upstream wire bytes.
 		frameVal = options.observedNativeFrame
 	} else {
-		est := 64 + len(event.Delta.raw) + len(indexRaw)
+		est := len(prefix) + len(event.Delta.raw) + len(middle) + len(indexRaw) + 32
 		if est > limits.BufferBytes {
 			return nil, false, nil
 		}
 		buf := make([]byte, 0, est)
-		buf = append(buf, `{"delta":{"text":`...)
+		buf = append(buf, prefix...)
 		if textPlain && wireSpanStringUnchanged(textStr) {
 			buf = append(buf, event.Delta.raw...)
 		} else {
 			buf = NativeAppendJSONString(buf, textStr)
 		}
-		buf = append(buf, `,"type":"text_delta"},"index":`...)
+		buf = append(buf, middle...)
 		buf = append(buf, indexRaw...)
 		buf = append(buf, `,"type":"content_block_delta"}`...)
 		if len(buf) > limits.BufferBytes {
@@ -3903,7 +4039,19 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 	}
 
 	// Advance the only tracker this event moves; nothing can fail after here.
-	tracker.Append(textStr)
+	if toolTracker != nil {
+		toolTracker.input.WriteString(textStr)
+		toolTracker.text.Append(textStr)
+		toolTracker.emitted += len(textStr)
+		prevState.primitives.toolBuffered += len(textStr)
+		prevState.bytes += len(textStr)
+		options.State.packageStateBytes += len(textStr)
+		if options.State.retention.budget != nil {
+			options.State.retention.commit(options.State.packageStateItems, options.State.packageStateBytes)
+		}
+	} else {
+		tracker.Append(textStr)
+	}
 	prevState.hasRendered = true
 
 	// Record NativeEventDeliveryReceipt so ConsumeTransformed skips re-parsing.
@@ -3913,12 +4061,12 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		scope.receipt = NativeEventDeliveryReceipt{
 			Span:            spanIdentity(frameVal.raw),
 			ProtocolHash:    compiled.hash,
-			Kind:            NativeReceiptAnthropicTextDelta,
+			Kind:            receiptKind,
 			ResponseID:      respIDStr,
 			EntityNamespace: cfg.EncodeNSContentBlk,
 			EntityKey:       indexRaw,
 			Text:            textStr,
-			DeliveryPath:    anthropicTextDeltaPath,
+			DeliveryPath:    deliveryPath,
 		}
 		scope.mu.Unlock()
 	}
@@ -3928,13 +4076,29 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 // NativeConsumeAnthropicReceipt advances WireStreamValidation.packageStream
 // from a verified NativeEventDeliveryReceipt, skipping JSON re-parsing and
 // spec validation for a frame this codec has just written. It mirrors what
-// the mapping's validator does to a text delta on an open text block.
+// the mapping's validator does to a text, thinking or tool-input delta on an
+// open block.
 func NativeConsumeAnthropicReceipt(v *WireStreamValidation, receipt *NativeEventDeliveryReceipt, cfg NativeAnthropicStreamConfig) (bool, error) {
 	ps := v.packageStream
 	if ps == nil || v.deliveryAborted || ps.hasRejectedFrame || !ps.accepted.hasStarted || ps.accepted.isTerminal {
 		return false, nil
 	}
-	if receipt.Kind != NativeReceiptAnthropicTextDelta {
+	wantEnt := -1
+	deltaPath := ""
+	switch receipt.Kind {
+	case NativeReceiptAnthropicTextDelta:
+		wantEnt = cfg.EncodeEntTextBlock
+		deltaPath = anthropicTextDeltaPath
+	case NativeReceiptAnthropicThinkingDelta:
+		wantEnt = cfg.EncodeEntThinkingBlock
+		deltaPath = anthropicThinkingDeltaPath
+	case NativeReceiptAnthropicToolInputDelta:
+		wantEnt = cfg.EncodeEntToolUseBlock
+		deltaPath = anthropicToolInputDeltaPath
+	default:
+		return false, nil
+	}
+	if wantEnt < 0 {
 		return false, nil
 	}
 	if ps.accepted.responseID != "" && receipt.ResponseID != "" && ps.accepted.responseID != receipt.ResponseID {
@@ -3944,21 +4108,39 @@ func NativeConsumeAnthropicReceipt(v *WireStreamValidation, receipt *NativeEvent
 		return false, nil
 	}
 	entity := ps.entities[receipt.EntityNamespace][receipt.EntityKey]
-	if entity == nil || entity.definition != cfg.EncodeEntTextBlock || entity.isFinished || entity.sealed {
+	if entity == nil || entity.definition != wantEnt || entity.isFinished || entity.sealed {
 		return false, nil
 	}
 	prior := ps.accepted
 	// Advance packageStreamValidation exactly as a consumed content_block_delta
 	// does: the delta is a generated observation, and it moves the block's
-	// recorded payload location to its own text field.
+	// recorded payload location to its own delta field.
+	pathBytes := len(deltaPath) - len(entity.payloadPath)
+	if receipt.Kind == NativeReceiptAnthropicToolInputDelta {
+		replacesPlaceholder := entity.isPlaceholder && receipt.Text != ""
+		addedBytes := len(receipt.Text)
+		if replacesPlaceholder {
+			addedBytes -= entity.json.Len()
+		}
+		if err := ps.checkRetainedState(ps.identityBytes+pathBytes, ps.snapshotBytes+addedBytes, deltaPath); err != nil {
+			return true, err
+		}
+		if replacesPlaceholder {
+			ps.bufferedBytes -= entity.json.Len()
+			entity.json.Reset()
+			entity.isPlaceholder = false
+		}
+		entity.json.WriteString(receipt.Text)
+		ps.bufferedBytes += len(receipt.Text)
+	} else {
+		if err := ps.checkRetainedBytes(ps.identityBytes+pathBytes, deltaPath); err != nil {
+			return true, err
+		}
+		entity.text.Append(receipt.Text)
+	}
 	ps.frameNumber++
 	ps.frameClass = wireFrameGenerated
-	entity.text.Append(receipt.Text)
-	pathBytes := len(anthropicTextDeltaPath) - len(entity.payloadPath)
-	if err := ps.checkRetainedBytes(ps.identityBytes+pathBytes, anthropicTextDeltaPath); err != nil {
-		return true, err
-	}
-	entity.payloadPath = anthropicTextDeltaPath
+	entity.payloadPath = deltaPath
 	ps.identityBytes += pathBytes
 	ps.frameHadResponse, ps.frameResponseID = prior.hasStarted, prior.responseID
 	ps.frameHasSequence, ps.frameSequence = false, prior.sequence

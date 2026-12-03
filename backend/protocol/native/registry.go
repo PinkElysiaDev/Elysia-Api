@@ -9,6 +9,8 @@ const (
 	ReceiptNone ReceiptKind = iota
 	ReceiptOpenAIChatTextDelta
 	ReceiptAnthropicTextDelta
+	ReceiptAnthropicThinkingDelta
+	ReceiptAnthropicToolInputDelta
 )
 
 // RequestCodecConfig carries compile-time constants derived from a protocol
@@ -28,21 +30,25 @@ type ResponseCodecConfig struct {
 // AnthropicStreamConfig holds compile-time slot, index, and entity IDs
 // extracted by internal/protocolgen from anthropic spec.json + mapping.json.
 type AnthropicStreamConfig struct {
-	DecodeSlotResponse  int
-	DecodeIdxItems      int
-	DecodeNSContentBlk  int
-	DecodeEntTextBlock  int
-	EncodeSlotResponse  int
-	EncodeSlotModel     int
-	EncodeSlotHasFailed int
+	DecodeSlotResponse     int
+	DecodeIdxItems         int
+	DecodeNSContentBlk     int
+	DecodeEntTextBlock     int
+	DecodeEntThinkingBlock int
+	DecodeEntToolUseBlock  int
+	EncodeSlotResponse     int
+	EncodeSlotModel        int
+	EncodeSlotHasFailed    int
 	// EncodeSlotTerminal and EncodeSlotMessageContainer bound the steady-state
-	// text delta encoder: no frame follows a terminal, and a delta belongs to
+	// delta encoder: no frame follows a terminal, and a delta belongs to
 	// the open message container.
 	EncodeSlotTerminal         int
 	EncodeSlotMessageContainer int
 	EncodeIdxItems             int
 	EncodeNSContentBlk         int
 	EncodeEntTextBlock         int
+	EncodeEntThinkingBlock     int
+	EncodeEntToolUseBlock      int
 }
 
 // OpenAIChatStreamConfig holds compile-time slot, index, and entity IDs

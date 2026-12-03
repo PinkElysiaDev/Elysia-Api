@@ -71,12 +71,20 @@ func analyzeNativeIR(compiled *Compiled) *native.CompiledIR {
 			EncodeDeliveryChannel: 0,
 		}
 	} else if isStructurallyAnthropic(compiled, meta, ir.Request) {
+		streamEnt := func(entities map[string]int, name string) int {
+			if id, ok := entities[name]; ok {
+				return id
+			}
+			return -1
+		}
 		ir.Kernel = native.KernelAnthropic
 		ir.AnthropicStream = native.AnthropicStreamConfig{
 			DecodeSlotResponse:         meta.DecodeEventSlots["response"],
 			DecodeIdxItems:             meta.DecodeEventIndexes["items"],
 			DecodeNSContentBlk:         meta.DecodeStreamNS["content_block"],
-			DecodeEntTextBlock:         meta.DecodeStreamEntities["text_block"],
+			DecodeEntTextBlock:         streamEnt(meta.DecodeStreamEntities, "text_block"),
+			DecodeEntThinkingBlock:     streamEnt(meta.DecodeStreamEntities, "thinking_block"),
+			DecodeEntToolUseBlock:      streamEnt(meta.DecodeStreamEntities, "tool_use_block"),
 			EncodeSlotResponse:         meta.EncodeEventSlots["response"],
 			EncodeSlotModel:            meta.EncodeEventSlots["model"],
 			EncodeSlotHasFailed:        meta.EncodeEventSlots["hasFailed"],
@@ -84,7 +92,9 @@ func analyzeNativeIR(compiled *Compiled) *native.CompiledIR {
 			EncodeSlotMessageContainer: meta.EncodeEventSlots["messageContainer"],
 			EncodeIdxItems:             meta.EncodeEventIndexes["items"],
 			EncodeNSContentBlk:         meta.EncodeStreamNS["content_block"],
-			EncodeEntTextBlock:         meta.EncodeStreamEntities["text_block"],
+			EncodeEntTextBlock:         streamEnt(meta.EncodeStreamEntities, "text_block"),
+			EncodeEntThinkingBlock:     streamEnt(meta.EncodeStreamEntities, "thinking_block"),
+			EncodeEntToolUseBlock:      streamEnt(meta.EncodeStreamEntities, "tool_use_block"),
 		}
 	}
 	return ir

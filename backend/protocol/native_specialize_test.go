@@ -446,6 +446,96 @@ func TestAnthropicStreamTextDeltaMatchesMapping(t *testing.T) {
 	}
 }
 
+func TestAnthropicStreamThinkingAndToolDeltasMatchMapping(t *testing.T) {
+	target := compileEmbeddedPreset(t, "anthropic")
+	chatSource := compileEmbeddedPreset(t, "openai-chat")
+
+	anthropicMixed := []string{
+		`{"type":"message_start","message":{"id":"msg_mix","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}`,
+		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step 1"}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" -> \"step 2\""}}`,
+		`{"type":"content_block_stop","index":0}`,
+		`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"city\":"}}`,
+		`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"Paris\"}"}}`,
+		`{"type":"content_block_stop","index":1}`,
+		`{"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"Done."}}`,
+		`{"type":"content_block_stop","index":2}`,
+		`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":7}}`,
+		`{"type":"message_stop"}`,
+	}
+	chatTools := []string{
+		`{"id":"chatcmpl-t","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":""}}]}}]}`,
+		`{"id":"chatcmpl-t","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\":"}}]}}]}`,
+		`{"id":"chatcmpl-t","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"Paris\""}}]}}]}`,
+		`{"id":"chatcmpl-t","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}`,
+		`{"id":"chatcmpl-t","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`{"id":"chatcmpl-t","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
+	}
+
+	for _, tc := range []struct {
+		name     string
+		source   *Compiled
+		frames   []string
+		receipts map[int]NativeReceiptKind
+	}{
+		{
+			name:   "anthropic_thinking_tool_text",
+			source: target,
+			frames: anthropicMixed,
+			receipts: map[int]NativeReceiptKind{
+				2:  NativeReceiptAnthropicThinkingDelta,
+				3:  NativeReceiptAnthropicThinkingDelta,
+				6:  NativeReceiptAnthropicToolInputDelta,
+				7:  NativeReceiptAnthropicToolInputDelta,
+				10: NativeReceiptAnthropicTextDelta,
+			},
+		},
+		{
+			// OpenAI Chat decodes each tool argument chunk into a two-event frame
+			// (ItemSnapshot + ItemDelta). Native hooks must stay off while a
+			// multi-event packageStreamTransaction is open and keep exact parity.
+			name:     "chat_tool_to_anthropic",
+			source:   chatSource,
+			frames:   chatTools,
+			receipts: map[int]NativeReceiptKind{},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mapping, mappingReceipts, mappingOut, mappingState := relayToAnthropic(t, tc.source, target, tc.frames, true)
+			nativeFrames, nativeReceipts, nativeOut, nativeState := relayToAnthropic(t, tc.source, target, tc.frames, false)
+			for index := range tc.frames {
+				want := tc.receipts[index]
+				if mappingReceipts[index] != NativeReceiptNone || nativeReceipts[index] != want {
+					t.Fatalf("source frame %d: receipts mapping=%v native=%v, want none and %v", index, mappingReceipts[index], nativeReceipts[index], want)
+				}
+			}
+			if len(mapping) != len(nativeFrames) {
+				t.Fatalf("frames: mapping %d, native %d", len(mapping), len(nativeFrames))
+			}
+			for index := range mapping {
+				if mapping[index] != nativeFrames[index] {
+					t.Fatalf("frame %d: mapping %s, native %s", index, mapping[index], nativeFrames[index])
+				}
+			}
+			for _, st := range []struct {
+				name    string
+				mapping any
+				native  any
+			}{
+				{"output validation", mappingOut, nativeOut},
+				{"encoder state", mappingState, nativeState},
+			} {
+				if diffs := stateDifferences(st.name, reflect.ValueOf(st.mapping).Elem(), reflect.ValueOf(st.native).Elem()); len(diffs) != 0 {
+					t.Fatalf("native stream hooks diverge from mapping: %s", strings.Join(diffs, "; "))
+				}
+			}
+		})
+	}
+}
+
 // stateDifferences names the leaf paths where two stream states disagree, so a
 // parity failure points at the field instead of dumping both states.
 func stateDifferences(path string, a, b reflect.Value) []string {
