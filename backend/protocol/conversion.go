@@ -622,6 +622,7 @@ func (c *CompiledConversion) Request(ctx context.Context, request *Request, rout
 		!request.OutputLimitDefault &&
 		request.Parameters["safety"].IsZero() && request.Parameters["outputConstraint"].IsZero() &&
 		request.Parameters["store"].IsZero() && request.Parameters["responses_include"].IsZero() &&
+		request.Parameters["parallel_tool_calls"].IsZero() &&
 		limits.BufferBytes >= request.nativeProof.limits.BufferBytes &&
 		limits.Nodes >= request.nativeProof.limits.Nodes &&
 		limits.Depth >= request.nativeProof.limits.Depth &&

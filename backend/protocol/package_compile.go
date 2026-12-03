@@ -41,6 +41,7 @@ type compiledSemanticEffect struct {
 	corePointer, wirePointer       []string
 	when                           *compiledOutputPlan
 	whenCode                       runtimeExpression
+	reasonProgram                  runtimeExpression
 	layout                         *ProtocolAggregateLayout
 	aggregateLayout                *compiledAggregateLayout
 	valueMapping                   *ProtocolValueMapping
@@ -518,7 +519,17 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 		default:
 			return compiledMapping{}, nil, fmt.Errorf("%s/kind: unknown semantic effect %q", at, effect.Kind)
 		}
-		if (effect.Kind == "default" || effect.Kind == "drop" || effect.Kind == "reject" || effect.Kind == "warn") && strings.TrimSpace(effect.Reason) == "" {
+		if effect.ReasonExpression != nil {
+			if effect.Kind != "reject" && effect.Kind != "warn" {
+				return compiledMapping{}, nil, fmt.Errorf("%s/reasonExpression: only reject and warn effects support reasonExpression", at)
+			}
+			if strings.TrimSpace(effect.Reason) != "" {
+				return compiledMapping{}, nil, fmt.Errorf("%s/reasonExpression: cannot be combined with reason", at)
+			}
+			if isOwnerEffectScope(effect.Scope) || isRequestProjectionScope(effect.Scope) {
+				return compiledMapping{}, nil, fmt.Errorf("%s/reasonExpression: scoped effects require a static reason", at)
+			}
+		} else if (effect.Kind == "default" || effect.Kind == "drop" || effect.Kind == "reject" || effect.Kind == "warn") && strings.TrimSpace(effect.Reason) == "" {
 			return compiledMapping{}, nil, fmt.Errorf("%s/reason: semantic disposition requires a reason", at)
 		}
 		if err := validateSemanticEffectScope(direction, effect); err != nil {
@@ -611,6 +622,19 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 				entry.constantTrue = condition.value.raw == "true"
 			} else if direction == EncodeEvent && !isOwnerEffectScope(effect.Scope) && !isRequestProjectionScope(effect.Scope) {
 				entry.eventGuard = compileEffectEventGuard(entry.when)
+			}
+		}
+		if effect.ReasonExpression != nil {
+			reasonPlan, err := compiler.compilePlan(*effect.ReasonExpression, at+"/reasonExpression", scope, 1)
+			if err != nil {
+				return compiledMapping{}, nil, err
+			}
+			if !isAssignable(reasonPlan.expression.result, StringType) {
+				return compiledMapping{}, nil, fmt.Errorf("%s/reasonExpression: expected a string expression", at)
+			}
+			entry.reasonProgram, err = compiler.compileRuntimeExpression(reasonPlan)
+			if err != nil {
+				return compiledMapping{}, nil, err
 			}
 		}
 		effects = append(effects, entry)

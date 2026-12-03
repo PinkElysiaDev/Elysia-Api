@@ -952,19 +952,20 @@ type ProtocolStateIndex struct {
 // target value; it does not authorize deletion of a different selected value.
 // Declarations alone do not prove fidelity.
 type ProtocolSemanticEffect struct {
-	ID           string                   `json:"id"`
-	Kind         string                   `json:"kind"`
-	Path         string                   `json:"path"`
-	Target       string                   `json:"target,omitempty"`
-	When         *Expression              `json:"when,omitempty"`
-	Reason       string                   `json:"reason,omitempty"`
-	Layout       *ProtocolAggregateLayout `json:"layout,omitempty"`
-	ValueMapping *ProtocolValueMapping    `json:"valueMapping,omitempty"`
-	Scope        string                   `json:"scope,omitempty"`
-	Regions      []string                 `json:"regions,omitempty"`
-	Default      Value                    `json:"default,omitzero"`
-	Severity     Severity                 `json:"severity,omitempty"`
-	Diagnostic   *RejectDiagnostic        `json:"diagnostic,omitempty"`
+	ID               string                   `json:"id"`
+	Kind             string                   `json:"kind"`
+	Path             string                   `json:"path"`
+	Target           string                   `json:"target,omitempty"`
+	When             *Expression              `json:"when,omitempty"`
+	Reason           string                   `json:"reason,omitempty"`
+	ReasonExpression *Expression              `json:"reasonExpression,omitempty"`
+	Layout           *ProtocolAggregateLayout `json:"layout,omitempty"`
+	ValueMapping     *ProtocolValueMapping    `json:"valueMapping,omitempty"`
+	Scope            string                   `json:"scope,omitempty"`
+	Regions          []string                 `json:"regions,omitempty"`
+	Default          Value                    `json:"default,omitzero"`
+	Severity         Severity                 `json:"severity,omitempty"`
+	Diagnostic       *RejectDiagnostic        `json:"diagnostic,omitempty"`
 }
 
 // RejectDiagnostic classifies a declared rejection. Mapping effects supply their

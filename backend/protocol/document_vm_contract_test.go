@@ -214,3 +214,48 @@ func TestWireAssertionPlanGuardsMatchVM(t *testing.T) {
 		})
 	}
 }
+
+func TestSemanticEffectReasonExpression(t *testing.T) {
+	doc := textProtocolPackage(t)
+	enc := doc.Mapping.Directions[EncodeRequest]
+	enc.Effects = append(enc.Effects, ProtocolSemanticEffect{
+		ID:   "reject-bad-param",
+		Kind: "reject",
+		Path: "/parameters",
+		When: &Expression{Op: "exists", Source: expressionPointer(readExpression("input", "/parameters"))},
+		ReasonExpression: &Expression{
+			Op: "join",
+			Items: []Expression{
+				literalExpression("unmapped keys: "),
+				{
+					Op: "join",
+					Source: expressionPointer(Expression{
+						Op:     "map",
+						Source: expressionPointer(Expression{Op: "keys", Source: expressionPointer(readExpression("input", "/parameters"))}),
+						Body: expressionPointer(Expression{
+							Op:   "if",
+							When: expressionPointer(Expression{Op: "equal", Items: []Expression{{Op: "index"}, literalExpression(0)}}),
+							Then: expressionPointer(readExpression("item", "")),
+							Otherwise: expressionPointer(Expression{
+								Op:    "join",
+								Items: []Expression{literalExpression(", "), readExpression("item", "")},
+							}),
+						}),
+					}),
+				},
+			},
+		},
+	})
+	doc.Mapping.Directions[EncodeRequest] = enc
+	compiled := compilePackageForTest(t, doc)
+	req := &Request{
+		SchemaVersion: ProtocolCoreVersion,
+		Model:         StringValue("m"),
+		Content:       []Node{{Kind: MessageNode, Role: StringValue("user"), Children: []Node{{Kind: TextNode, Payload: StringValue("hi")}}}},
+		Parameters:    Object{"beta": Value{raw: "1"}, "alpha": Value{raw: "2"}},
+	}
+	_, err := compiled.EncodeRequestValue(t.Context(), req, EvaluationContext{})
+	if err == nil || !strings.Contains(err.Error(), "unmapped keys: alpha, beta") {
+		t.Fatalf("err = %v, want dynamic reason naming alpha, beta", err)
+	}
+}

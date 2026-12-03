@@ -315,7 +315,18 @@ func (compiled *Compiled) checkPackageEffects(direction Direction, state evaluat
 			continue
 		}
 		if effect.kind == "reject" || effect.kind == "warn" {
-			issue := compiled.packageEffectIssue(direction, effect, effect.reason)
+			reason := effect.reason
+			if effect.reasonProgram.isBound() {
+				value, err := effect.reasonProgram.evaluate(*conditions)
+				if err != nil {
+					return compiled.packageEffectError(direction, effect, "semantic effect diagnostic expression failed", err)
+				}
+				reason, err = readString(value)
+				if err != nil {
+					return compiled.packageEffectError(direction, effect, "semantic effect diagnostic must produce a string", err)
+				}
+			}
+			issue := compiled.packageEffectIssue(direction, effect, reason)
 			if diagnostic := effect.diagnostic; diagnostic != nil {
 				issue.Code, issue.Stage, issue.Suggestion = diagnostic.Code, diagnostic.Stage, diagnostic.Suggestion
 			}
