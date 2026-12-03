@@ -23,7 +23,7 @@ func (s *Server) initializeProtocolRuntime(ctx context.Context) (err error) {
 	s.protocolStartupMu.Lock()
 	defer s.protocolStartupMu.Unlock()
 	defer tightenSetupGC()()
-	return s.loadProtocolRuntime(ctx)
+	return s.loadProtocolRuntimeLocked(ctx)
 }
 
 // loadProtocolRuntime refreshes the compiled protocols and publishes them. The
@@ -31,11 +31,22 @@ func (s *Server) initializeProtocolRuntime(ctx context.Context) (err error) {
 // hungry, so only the start may tighten the GC, never a reload that runs while
 // the gateway serves requests.
 func (s *Server) loadProtocolRuntime(ctx context.Context) (err error) {
-	defer func() { s.recordProtocolRuntimeFailure(err) }()
+	s.protocolStartupMu.Lock()
+	defer s.protocolStartupMu.Unlock()
+	return s.loadProtocolRuntimeLocked(ctx)
+}
+
+func (s *Server) loadProtocolRuntimeLocked(ctx context.Context) (err error) {
+	var service *protocol.Service
+	defer func() {
+		if err != nil && (service == nil || checkRequiredPresets(service.View()) != nil) {
+			s.protocolRuntimeReady.Store(false)
+		}
+		s.recordProtocolRuntimeFailure(err)
+	}()
 	started := time.Now()
 	s.isProtocolRuntimeRequired.Store(true)
-	s.protocolRuntimeReady.Store(false)
-	service, err := s.loadProtocolService(false)
+	service, err = s.loadProtocolService(false)
 	if err != nil {
 		return &protocolStartupError{Stage: "preset_recovery", Err: err}
 	}
@@ -53,6 +64,7 @@ func (s *Server) loadProtocolRuntime(ctx context.Context) (err error) {
 		return &protocolStartupError{Stage: "runtime_verification", Err: err}
 	}
 	s.protocolRuntimeReady.Store(true)
+	s.invalidateRouteCache()
 	s.logProtocolRuntimeStage("runtime_verification", started)
 	// tightenSetupGC's exit scavenge returns compilation's temporary graphs; no
 	// second collection runs here, on management reloads or on requests.
@@ -76,9 +88,16 @@ func checkRequiredPresets(view protocol.RegistryView) error {
 }
 
 func (s *Server) reloadProtocolRuntime(ctx context.Context) (err error) {
-	defer func() { s.recordProtocolRuntimeFailure(err) }()
-	s.protocolRuntimeReady.Store(false)
-	service, err := s.protocolService()
+	s.protocolStartupMu.Lock()
+	defer s.protocolStartupMu.Unlock()
+	var service *protocol.Service
+	defer func() {
+		if err != nil && (service == nil || checkRequiredPresets(service.View()) != nil) {
+			s.protocolRuntimeReady.Store(false)
+		}
+		s.recordProtocolRuntimeFailure(err)
+	}()
+	service, err = s.protocolService()
 	if err != nil {
 		return err
 	}
@@ -92,6 +111,7 @@ func (s *Server) reloadProtocolRuntime(ctx context.Context) (err error) {
 	if s.isProtocolRuntimeRequired.Load() {
 		s.protocolRuntimeReady.Store(true)
 	}
+	s.invalidateRouteCache()
 	return nil
 }
 

@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,5 +183,69 @@ func TestRollbackMigratesLegacyRevision(t *testing.T) {
 	}
 	if pinned, _ := service.Pin("text-alpha"); pinned.Hash() != migrated.Hash() {
 		t.Fatalf("published revision = %s, want %s", pinned.Hash(), migrated.Hash())
+	}
+}
+
+func TestManualProtocolReloadZeroDowntime(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	if err := s.initializeProtocolRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	var notReadyCount atomic.Int64
+	var probes atomic.Int64
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			probes.Add(1)
+			if !s.protocolRuntimeReady.Load() || s.protocolRuntimeError() != nil {
+				notReadyCount.Add(1)
+			}
+			time.Sleep(100 * time.Microsecond)
+		}
+	}()
+
+	for range 2 {
+		c, rec := adminProtocolContext(http.MethodPost, "/api/admin/protocols/reload", "")
+		s.adminProtocolReload(t.Context(), c)
+		flushTestResponse(c)
+		if rec.Code != http.StatusOK {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("adminProtocolReload status = %d: %s", rec.Code, rec.Body.String())
+		}
+		if err := s.reloadProtocolRuntime(t.Context()); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("reloadProtocolRuntime: %v", err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+
+	if probes.Load() == 0 {
+		t.Fatal("background readiness probe did not run")
+	}
+	if drops := notReadyCount.Load(); drops > 0 {
+		t.Fatalf("runtime became unready %d times out of %d probes during live reload", drops, probes.Load())
+	}
+
+	// A canceled manual reload while already ready must preserve the existing
+	// ready view rather than flipping traffic to 503.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := s.reloadProtocolRuntime(canceled); err == nil {
+		t.Fatal("expected canceled reload to return error")
+	}
+	if !s.protocolRuntimeReady.Load() || s.protocolRuntimeError() != nil {
+		t.Fatalf("failed reload took healthy runtime offline: ready=%v err=%v", s.protocolRuntimeReady.Load(), s.protocolRuntimeError())
 	}
 }
