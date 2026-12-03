@@ -46,19 +46,45 @@ type hertzTestServer struct {
 func startTestServer(engine *route.Engine) *hertzTestServer {
 	s := &hertzTestServer{URL: "http://" + engine.GetOptions().Listener.Addr().String(), engine: engine, client: &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}, done: make(chan error, 1)}
 	go func() { s.done <- engine.Run() }()
-	deadline := time.Now().Add(5 * time.Second)
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
 	for !engine.IsRunning() {
 		select {
 		case err := <-s.done:
 			panic(err)
-		default:
-		}
-		if time.Now().After(deadline) {
+		case <-timer.C:
 			panic("Hertz test listener did not start")
+		case <-ticker.C:
 		}
-		time.Sleep(time.Millisecond)
 	}
 	return s
+}
+
+func waitUntil(t *testing.T, timeout, interval time.Duration, check func() bool, onTimeout func()) {
+	t.Helper()
+	if check() {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-t.Context().Done():
+			onTimeout()
+			return
+		case <-timer.C:
+			onTimeout()
+			return
+		case <-ticker.C:
+			if check() {
+				return
+			}
+		}
+	}
 }
 func (s *hertzTestServer) Client() *http.Client { return s.client }
 func (s *hertzTestServer) Close() {

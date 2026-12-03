@@ -406,17 +406,12 @@ func TestLoggingReviewGatewayFinalize(t *testing.T) {
 				done <- err
 			}()
 		}
-		deadline := time.Now().Add(loggingReviewWait)
-		for {
+		waitUntil(t, loggingReviewWait, 5*time.Millisecond, func() bool {
 			loggingReviewControl(t, gateway.Metrics, "logging-state", &state)
-			if state.Held == int64(workers) && state.Entered == int64(workers) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("full gateway Finalize gate not reached", state)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return state.Held == int64(workers) && state.Entered == int64(workers)
+		}, func() {
+			t.Fatal("full gateway Finalize gate not reached", state)
+		})
 		if state.Written != int64(batch*workers) || state.ActiveRequests != workers {
 			t.Fatal("held request settled early or lost lifecycle ownership", state)
 		}
@@ -457,17 +452,12 @@ func TestLoggingReviewGatewayFinalize(t *testing.T) {
 			}
 		}
 		reviewMetrics(t, gateway.Metrics, "settle")
-		deadline = time.Now().Add(loggingReviewWait)
-		for {
+		waitUntil(t, loggingReviewWait, 5*time.Millisecond, func() bool {
 			loggingReviewControl(t, gateway.Metrics, "logging-state", &state)
-			if state.Held == 0 && state.ActiveRequests == 0 && state.QueueBytes == 0 && state.Queued == 0 && state.Written == int64((batch+1)*workers) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("gateway finalization or log ownership did not drain", state)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+			return state.Held == 0 && state.ActiveRequests == 0 && state.QueueBytes == 0 && state.Queued == 0 && state.Written == int64((batch+1)*workers)
+		}, func() {
+			t.Fatal("gateway finalization or log ownership did not drain", state)
+		})
 		if calls := reviewMetrics(t, provider.Metrics, "").Calls - beforeCalls; calls != int64(workers) {
 			t.Fatal("missing or duplicated upstream generation", calls)
 		}

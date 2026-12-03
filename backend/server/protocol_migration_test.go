@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"reflect"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -209,7 +210,7 @@ func TestManualProtocolReloadZeroDowntime(t *testing.T) {
 			if !s.protocolRuntimeReady.Load() || s.protocolRuntimeError() != nil {
 				notReadyCount.Add(1)
 			}
-			time.Sleep(100 * time.Microsecond)
+			runtime.Gosched()
 		}
 	}()
 

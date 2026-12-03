@@ -538,19 +538,21 @@ func TestGatewayCanceledRequestDoesNotReachUpstream(t *testing.T) {
 func awaitFusionUsage(t *testing.T, server *Server, response *httptest.ResponseRecorder) string {
 	t.Helper()
 	requestID := response.Header().Get("X-Elysia-Request-Id")
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	var result string
+	waitUntil(t, 3*time.Second, 5*time.Millisecond, func() bool {
 		payload, ok, err := server.store.LogStore.GetUsageRecordJSON(t.Context(), requestID)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if ok {
-			return string(payload)
+			result = string(payload)
+			return true
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatal("gateway did not persist request execution evidence")
-	return ""
+		return false
+	}, func() {
+		t.Fatal("gateway did not persist request execution evidence")
+	})
+	return result
 }
 
 func assertFusionUsage(t *testing.T, server *Server, response *httptest.ResponseRecorder, want bool) {

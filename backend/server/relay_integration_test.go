@@ -93,17 +93,16 @@ func newTestServer(t *testing.T, groups []config.ModelGroupConfig, definitions .
 // latestUsageRecords 读回已落库的 usage 记录（重试等待异步 writer 冲刷）。
 func latestUsageRecords(t *testing.T, s *Server) []storage.UsageLogItem {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		_, items, err := s.store.QueryUsageLogs(context.Background(), storage.UsageQuery{})
+	var items []storage.UsageLogItem
+	waitUntil(t, 3*time.Second, 5*time.Millisecond, func() bool {
+		_, got, err := s.store.QueryUsageLogs(context.Background(), storage.UsageQuery{})
 		if err != nil {
 			t.Fatalf("QueryUsageLogs: %v", err)
 		}
-		if len(items) > 0 || time.Now().After(deadline) {
-			return items
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		items = got
+		return len(items) > 0
+	}, func() {})
+	return items
 }
 
 func openAIModel(name, baseURL string) config.ModelRef {

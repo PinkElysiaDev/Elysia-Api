@@ -870,35 +870,27 @@ func TestAgentStopTurnLandsIdleAndMessage(t *testing.T) {
 		flushTestResponse(c)
 		_ = rec
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	var lastSession *agent.Session
+	waitUntil(t, 5*time.Second, 5*time.Millisecond, func() bool {
 		session, err := s.store.GetSession(t.Context(), sessionID)
-		if err == nil && session.Status == agent.StatusRunning {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("turn never started: %+v", session)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		lastSession = session
+		return err == nil && session.Status == agent.StatusRunning
+	}, func() {
+		t.Fatalf("turn never started: %+v", lastSession)
+	})
 	c, rec = agentContextWithID(http.MethodPost, "/api/admin/agent/sessions/"+sessionID+"/stop", sessionID, "")
 	s.adminStopAgentTurn(contextForTest(c), c)
 	flushTestResponse(c)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stop: %d %s", rec.Code, rec.Body.String())
 	}
-	deadline = time.Now().Add(5 * time.Second)
 	var session *agent.Session
-	for {
+	waitUntil(t, 5*time.Second, 5*time.Millisecond, func() bool {
 		session, _ = s.store.GetSession(t.Context(), sessionID)
-		if session != nil && session.Status == agent.StatusIdle {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("session stuck in %q after stop", session.Status)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return session != nil && session.Status == agent.StatusIdle
+	}, func() {
+		t.Fatalf("session stuck in %q after stop", session.Status)
+	})
 	messages, _ := s.store.ListMessages(t.Context(), sessionID)
 	stoppedMsg := false
 	for _, message := range messages {
