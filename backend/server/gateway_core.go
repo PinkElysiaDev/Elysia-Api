@@ -363,7 +363,7 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 		return gatewayCandidate{}, nil, err
 	}
 	sink := &protocol.DiagnosticSink{}
-	candidate.continuation, err = s.newGatewayContinuation(extractAccessToken(c), plan, candidate, operationOptions, sink)
+	candidate.continuation, err = s.newGatewayContinuation(extractGatewayAccessToken(c, s.pinIngress(c)), plan, candidate, operationOptions, sink)
 	if err != nil {
 		return gatewayCandidate{}, nil, err
 	}

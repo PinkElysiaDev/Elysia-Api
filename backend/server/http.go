@@ -896,8 +896,8 @@ type assetBody struct {
 
 func (s *Server) authMiddleware() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		s.pinIngress(c)
-		token := extractAccessToken(c)
+		selection := s.pinIngress(c)
+		token := extractGatewayAccessToken(c, selection)
 		accessToken, ok := s.findAccessToken(ctx, token)
 		message := ""
 		if !ok {
@@ -976,9 +976,6 @@ func extractAccessToken(c *app.RequestContext) string {
 			return key
 		}
 	}
-	if key := strings.TrimSpace(c.Query("key")); key != "" {
-		return key
-	}
 	// The WebUI writes encodeURIComponent values.
 	if cookie := string(r.Header.Cookie("panel_access_token")); cookie != "" {
 		if decoded, err := url.QueryUnescape(cookie); err == nil {
@@ -987,6 +984,49 @@ func extractAccessToken(c *app.RequestContext) string {
 		return strings.TrimSpace(cookie)
 	}
 	return ""
+}
+
+// extractGatewayAccessToken accepts header credentials everywhere, and permits
+// query-string credentials only on Gemini-family routes (?key=) or operations
+// whose protocol spec explicitly declares auth.location == "query".
+func extractGatewayAccessToken(c *app.RequestContext, selection *ingressSelection) string {
+	if token := extractAccessToken(c); token != "" {
+		return token
+	}
+	if param, ok := gatewayQueryAuthParam(c, selection); ok {
+		return strings.TrimSpace(c.Query(param))
+	}
+	return ""
+}
+
+func gatewayQueryAuthParam(c *app.RequestContext, selection *ingressSelection) (string, bool) {
+	if selection != nil && selection.compiled != nil {
+		method := string(c.Method())
+		for name, route := range selection.compiled.OperationRoutes() {
+			if route.Method != method {
+				continue
+			}
+			if _, matches := protocol.MatchOperationPath(route.Path, selection.path); !matches {
+				continue
+			}
+			if op, ok := selection.compiled.OperationReadOnly(name); ok && strings.EqualFold(op.Auth.Location, "query") {
+				param := strings.TrimSpace(op.Auth.Name)
+				if param == "" {
+					param = "key"
+				}
+				return param, true
+			}
+		}
+		if selection.compiled.Identity().Family == string(builtin.FormatGemini) {
+			return "key", true
+		}
+		return "", false
+	}
+	path := string(c.Path())
+	if path == "/v1beta/models" || strings.HasPrefix(path, "/v1beta/models/") {
+		return "key", true
+	}
+	return "", false
 }
 
 func (s *Server) loopbackOnly() app.HandlerFunc {

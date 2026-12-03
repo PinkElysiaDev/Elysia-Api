@@ -25,7 +25,7 @@ Authorization: Bearer <AGENT_KEY>
 | Relay token without `agent` | `/v1/*`, `/v1beta/*`, subject to group authorization |
 | Key with `agent` | `/api/agent/*`, `/mcp`, `/a2a`; inference endpoints reject it |
 
-Missing or invalid remote keys return 401; missing `agent` scope returns 403, both with `WWW-Authenticate`. The Agent Card itself does not require a key. Group authorization (`allowedGroups`) and endpoint scopes (`scopes`) are separate dimensions.
+Missing or invalid remote keys return 401; missing `agent` scope returns 403, both with `WWW-Authenticate`. Remote agent endpoints and non-Gemini inference endpoints reject `?key=` URL query parameters (query-string credentials are only accepted on Gemini-family routes and custom gateway operations whose protocol spec explicitly declares `auth.location: "query"`). The Agent Card itself does not require a key. Group authorization (`allowedGroups`) and endpoint scopes (`scopes`) are separate dimensions.
 
 `agentRemote.enabled` defaults to `true`; setting it to `false` returns 404 for remote endpoints and the card. `agentRemote.publicUrl` sets the base address behind a reverse proxy; an empty value derives it from the request.
 

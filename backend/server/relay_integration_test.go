@@ -359,9 +359,9 @@ func TestExtractAccessToken(t *testing.T) {
 		r.Header.Set("x-api-key", "key789")
 	}, "key789"}, {"x-goog", func(r *http.Request) {
 		r.Header.Set("x-goog-api-key", "goog1")
-	}, "goog1"}, {"query", func(r *http.Request) {
+	}, "goog1"}, {"query rejected by generic extractor", func(r *http.Request) {
 		r.URL.RawQuery = "key=qk"
-	}, "qk"}, {"cookie", func(r *http.Request) {
+	}, ""}, {"cookie", func(r *http.Request) {
 		r.AddCookie(&http.Cookie{Name: "panel_access_token", Value: "ck123"})
 	}, "ck123"}, {"cookie encoded", func(r *http.Request) {
 		r.AddCookie(&http.Cookie{Name: "panel_access_token", Value: url.QueryEscape("面板 令牌/4+2==")})

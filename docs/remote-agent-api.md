@@ -25,7 +25,7 @@ Authorization: Bearer <AGENT_KEY>
 | 无 `agent` 作用域的推理令牌 | `/v1/*`、`/v1beta/*`，受模型组授权约束 |
 | 带 `agent` 作用域的 Key | `/api/agent/*`、`/mcp`、`/a2a`；推理端点拒绝此类 Key |
 
-无效或未提供远程 Key 返回 401，无 `agent` 作用域返回 403，均提供 `WWW-Authenticate`。Agent Card 本身不要求 Key。模型组授权 `allowedGroups` 与端点作用域 `scopes` 是不同维度。
+无效或未提供远程 Key 返回 401，无 `agent` 作用域返回 403，均提供 `WWW-Authenticate`。远程 Agent 端点与非 Gemini 推理端点均不接受 URL 查询参数 `?key=`（仅 Gemini 族及协议 Spec 显式声明 `auth.location: "query"` 的网关入口允许查询参数鉴权）。Agent Card 本身不要求 Key。模型组授权 `allowedGroups` 与端点作用域 `scopes` 是不同维度。
 
 `agentRemote.enabled` 缺省 `true`；设为 `false` 后上述远程端点及 Agent Card 返回 404。`agentRemote.publicUrl` 设置反向代理后的基础地址；空时根据请求地址生成 Agent Card。
 

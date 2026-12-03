@@ -12,7 +12,7 @@ Use the panel token:
 Authorization: Bearer <PANEL_TOKEN>
 ```
 
-The panel token comes from `config.json`. Browsers may also authenticate with the `panel_access_token` cookie. Relay tokens and Agent keys do not replace it. Requests normally use `Content-Type: application/json`.
+The panel token comes from `config.json`. Browsers may also authenticate with the `panel_access_token` cookie; management endpoints reject `?key=` URL query parameters to keep credentials out of proxy and access logs. Relay tokens and Agent keys do not replace it. Requests normally use `Content-Type: application/json`.
 
 ## Responses
 

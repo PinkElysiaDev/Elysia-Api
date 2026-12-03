@@ -12,7 +12,7 @@ WebUI 使用 `/api/admin` 管理网关。路由定义见 [admin.go](../backend/s
 Authorization: Bearer <PANEL_TOKEN>
 ```
 
-面板令牌来自 `config.json`。浏览器还可通过 `panel_access_token` Cookie 认证。推理令牌与 Agent Key 不代替面板令牌。请求通常使用 `Content-Type: application/json`。
+面板令牌来自 `config.json`。浏览器还可通过 `panel_access_token` Cookie 认证；管理端点拒绝 URL 查询参数 `?key=`，避免凭证泄入代理与访问日志。推理令牌与 Agent Key 不代替面板令牌。请求通常使用 `Content-Type: application/json`。
 
 ## 响应
 
