@@ -832,11 +832,15 @@ func (rt *vmRuntime) objectField(path, key uint32, register vmVal) error {
 		frame.encoded += rt.tape.add(frame.group, key, register) + field.keyBytes + 1 + register.bytes()
 		return nil
 	}
-	value := rt.planned(register)
 	if frame.writesWire {
-		rt.wire.field(field, value, rt.state)
+		if rt.tape != nil && register.isContainer() {
+			rt.wire.fieldTape(field, register, rt.tape)
+			return nil
+		}
+		rt.wire.field(field, rt.planned(register), rt.state)
 		return nil
 	}
+	value := rt.planned(register)
 	value = value.normalizeForContainer(rt.state.cache)
 	if len(frame.container.directFields()) != 0 {
 		frame.encoded++

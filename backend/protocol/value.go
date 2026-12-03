@@ -683,6 +683,116 @@ func fixedStringValue(text string) (Value, bool) {
 		return Value{raw: `"false"`}, true
 	case "automatic":
 		return Value{raw: `"automatic"`}, true
+	case "object":
+		return Value{raw: `"object"`}, true
+	case "array":
+		return Value{raw: `"array"`}, true
+	case "string":
+		return Value{raw: `"string"`}, true
+	case "number":
+		return Value{raw: `"number"`}, true
+	case "boolean":
+		return Value{raw: `"boolean"`}, true
+	case "null":
+		return Value{raw: `"null"`}, true
+	case "missing":
+		return Value{raw: `"missing"`}, true
+	case "decode_request":
+		return Value{raw: `"decode_request"`}, true
+	case "encode_request":
+		return Value{raw: `"encode_request"`}, true
+	case "decode_response":
+		return Value{raw: `"decode_response"`}, true
+	case "encode_response":
+		return Value{raw: `"encode_response"`}, true
+	case "decode_event":
+		return Value{raw: `"decode_event"`}, true
+	case "encode_event":
+		return Value{raw: `"encode_event"`}, true
+	case "decode_upstream_event":
+		return Value{raw: `"decode_upstream_event"`}, true
+	case "encode_upstream_event":
+		return Value{raw: `"encode_upstream_event"`}, true
+	case "observed":
+		return Value{raw: `"observed"`}, true
+	case "declared":
+		return Value{raw: `"declared"`}, true
+	case "derived":
+		return Value{raw: `"derived"`}, true
+	case "estimated":
+		return Value{raw: `"estimated"`}, true
+	case "provider":
+		return Value{raw: `"provider"`}, true
+	case "client":
+		return Value{raw: `"client"`}, true
+	case "gateway":
+		return Value{raw: `"gateway"`}, true
+	case "model":
+		return Value{raw: `"model"`}, true
+	case "wire":
+		return Value{raw: `"wire"`}, true
+	case "input":
+		return Value{raw: `"input"`}, true
+	case "output":
+		return Value{raw: `"output"`}, true
+	case "total":
+		return Value{raw: `"total"`}, true
+	case "cached":
+		return Value{raw: `"cached"`}, true
+	case "completed":
+		return Value{raw: `"completed"`}, true
+	case "incomplete":
+		return Value{raw: `"incomplete"`}, true
+	case "failed":
+		return Value{raw: `"failed"`}, true
+	case "cancelled":
+		return Value{raw: `"cancelled"`}, true
+	case "in_progress":
+		return Value{raw: `"in_progress"`}, true
+	case "stop":
+		return Value{raw: `"stop"`}, true
+	case "end_turn":
+		return Value{raw: `"end_turn"`}, true
+	case "length":
+		return Value{raw: `"length"`}, true
+	case "tool_calls":
+		return Value{raw: `"tool_calls"`}, true
+	case "max_tokens":
+		return Value{raw: `"max_tokens"`}, true
+	case "http_json":
+		return Value{raw: `"http_json"`}, true
+	case "sse":
+		return Value{raw: `"sse"`}, true
+	case "websocket":
+		return Value{raw: `"websocket"`}, true
+	case "generate":
+		return Value{raw: `"generate"`}, true
+	case "count_tokens":
+		return Value{raw: `"count_tokens"`}, true
+	case "openai-responses":
+		return Value{raw: `"openai-responses"`}, true
+	case "openai-chat-completions":
+		return Value{raw: `"openai-chat-completions"`}, true
+	case "anthropic-messages":
+		return Value{raw: `"anthropic-messages"`}, true
+	case "google-generate-content":
+		return Value{raw: `"google-generate-content"`}, true
+	case "default":
+		return Value{raw: `"default"`}, true
+	case "exact":
+		return Value{raw: `"exact"`}, true
+	case "degrade":
+		return Value{raw: `"degrade"`}, true
+	case "drop":
+		return Value{raw: `"drop"`}, true
+	case "reject":
+		return Value{raw: `"reject"`}, true
+	case "keep":
+		return Value{raw: `"keep"`}, true
+	case "preserve":
+		return Value{raw: `"preserve"`}, true
+	case "canonical":
+		return Value{raw: `"canonical"`}, true
 	default:
 		return Value{}, false
 	}

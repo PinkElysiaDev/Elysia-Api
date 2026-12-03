@@ -1740,12 +1740,25 @@ func buildCheckedWireEmission(mapping compiledMapping, state evaluation, meter *
 	if !root.isBound() {
 		return pendingWireEmission{}, fmt.Errorf("wire mapping has no admitted instruction root")
 	}
-	root.executable.initializeRoot(root.root, &state)
 	writer := documentWireOutput{meter: meter, schema: schema, matching: matching.raw, captureFields: state.nativeRegions != nil && state.nativeRegions.isBaseline}
 	var direct *documentWireOutput
 	if mapping.wireEmission != nil && !mapping.wireEmission.frameBatch {
 		direct = &writer
 	}
+	if state.acceptsVMTape() && direct != nil {
+		tape, arena := borrowVMTape(nil)
+		defer releaseVMTape(tape, arena)
+		tape.initBindings(root.executable, root.root, &state)
+		out, err := root.executable.execRegisters(root.root, &state, false, direct, tape)
+		if err != nil {
+			return pendingWireEmission{}, err
+		}
+		if writer.parts != nil {
+			return writer.finish(mapping, state, meter, schema, matching, plannedOutput{bytes: out.bytes()}), nil
+		}
+		return writer.finish(mapping, state, meter, schema, matching, plannedOutput{output: tape.output(out), bytes: out.bytes()}), nil
+	}
+	root.executable.initializeRoot(root.root, &state)
 	output, err := root.executable.executeBytecode(root.root, &state, false, direct)
 	if err != nil {
 		return pendingWireEmission{}, err
@@ -1837,6 +1850,31 @@ func (writer *documentWireOutput) field(field documentFieldOperands, value plann
 		child := writer.parts.forward.member(&writer.shape, field.key)
 		first := writer.parts.count
 		writer.err = writer.parts.collectSchema(writer.ctx, value.output, child)
+		writer.parts.rememberNativeField(field.key, first)
+	}
+}
+
+func (writer *documentWireOutput) fieldTape(field documentFieldOperands, value vmVal, tape *vmTape) {
+	if writer.count != 0 {
+		writer.bytes++
+		writer.add(",")
+	}
+	writer.count++
+	writer.bytes += field.keyBytes + 1 + value.bytes()
+	writer.parts.meterToken(0)
+	if field.quotedKeyColon != "" {
+		writer.add(field.quotedKeyColon)
+	} else if field.keyBytes == len(field.key)+2 {
+		writer.add(`"`)
+		writer.add(field.key)
+		writer.add(`":`)
+	} else {
+		writer.add(StringValue(field.key).raw + ":")
+	}
+	if writer.err == nil {
+		child := writer.parts.forward.member(&writer.shape, field.key)
+		first := writer.parts.count
+		writer.err = tape.collect(writer.ctx, writer.parts, value, child)
 		writer.parts.rememberNativeField(field.key, first)
 	}
 }
