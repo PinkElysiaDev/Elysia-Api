@@ -25307,7 +25307,83 @@
               "value": false
             }
           },
-          "reason": "request parameter has no declared target mapping; foreign protocol-specific owner requires an explicit mapping"
+          "reasonExpression": {
+            "op": "join",
+            "items": [
+              {
+                "op": "literal",
+                "value": "request parameter has no declared target mapping ("
+              },
+              {
+                "op": "join",
+                "source": {
+                  "op": "map",
+                  "source": {
+                    "op": "keys",
+                    "source": {
+                      "op": "project",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/parameters"
+                      },
+                      "keys": [
+                        "contextTruncation",
+                        "max_output_tokens",
+                        "metadata",
+                        "parallel_tool_calls",
+                        "stream",
+                        "temperature",
+                        "top_p",
+                        "user",
+                        "wire:openai_responses",
+                        "outputConstraint"
+                      ],
+                      "policy": "exclude"
+                    }
+                  },
+                  "body": {
+                    "op": "if",
+                    "when": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "index"
+                        },
+                        {
+                          "op": "literal",
+                          "value": 0
+                        }
+                      ]
+                    },
+                    "then": {
+                      "op": "read",
+                      "from": "item",
+                      "path": ""
+                    },
+                    "otherwise": {
+                      "op": "join",
+                      "items": [
+                        {
+                          "op": "literal",
+                          "value": ", "
+                        },
+                        {
+                          "op": "read",
+                          "from": "item",
+                          "path": ""
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "op": "literal",
+                "value": "); foreign protocol-specific owner requires an explicit mapping"
+              }
+            ]
+          }
         },
         {
           "id": "output-constraint-owner",

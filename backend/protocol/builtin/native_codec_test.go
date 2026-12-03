@@ -383,3 +383,115 @@ func mustVal(t *testing.T, raw string) p.Value {
 	}
 	return v
 }
+
+func TestResponsesToAnthropicParallelToolCallsAndUnmappedKeyDiagnostics(t *testing.T) {
+	ctx := t.Context()
+	resp := compileBuiltinForTest(t, "openai-responses")
+	ant := compileBuiltinForTest(t, "anthropic-messages")
+	conv, err := p.ResolveConversionForPair(resp, ant, p.DefaultConversionPolicy(resp, ant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := p.ConversionContext{
+		Source:    resp.Identity(),
+		Target:    ant.Identity(),
+		Model:     "claude-sonnet-4-5",
+		Transport: p.HTTPJSON,
+		Operation: "generate",
+	}
+
+	toolDef := `[{"type":"function","name":"get_weather","description":"Get weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]},"strict":false}]`
+	cases := []struct {
+		name           string
+		body           string
+		wantContains   []string
+		wantNotContain []string
+		wantErrContain string
+	}{
+		{
+			name:         "codex_with_tools_merges_disable_parallel",
+			body:         `{"model":"group","instructions":"You are Codex.","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"weather?"}]}],"tools":` + toolDef + `,"tool_choice":"auto","parallel_tool_calls":false,"reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":false,"include":[]}`,
+			wantContains: []string{`"tool_choice":{"disable_parallel_tool_use":true,"type":"auto"}`, `"thinking":{"budget_tokens":1638,"display":"summarized","type":"enabled"}`},
+		},
+		{
+			name:         "tools_without_tool_choice_synthesizes_auto_disable_parallel",
+			body:         `{"model":"group","input":"weather?","tools":` + toolDef + `,"parallel_tool_calls":false,"store":false}`,
+			wantContains: []string{`"tool_choice":{"disable_parallel_tool_use":true,"type":"auto"}`},
+		},
+		{
+			name:           "tools_parallel_true_without_tool_choice_omits_tool_choice",
+			body:           `{"model":"group","input":"weather?","tools":` + toolDef + `,"parallel_tool_calls":true,"store":false}`,
+			wantNotContain: []string{`"tool_choice"`},
+		},
+		{
+			name:           "codex_empty_tools_drops_non_critical_parallel_hint",
+			body:           `{"model":"group","instructions":"You are Codex.","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}],"tools":[],"tool_choice":"auto","parallel_tool_calls":false,"reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"include":[]}`,
+			wantNotContain: []string{`disable_parallel_tool_use`},
+		},
+		{
+			name:           "tool_choice_none_drops_parallel_hint",
+			body:           `{"model":"group","input":"hi","tools":` + toolDef + `,"tool_choice":"none","parallel_tool_calls":false,"store":false}`,
+			wantContains:   []string{`"tool_choice":{"type":"none"}`},
+			wantNotContain: []string{`disable_parallel_tool_use`},
+		},
+		{
+			name:           "unknown_foreign_parameter_reports_offending_key",
+			body:           `{"model":"group","input":"hi","store":false,"custom_unsupported_knob":1}`,
+			wantErrContain: "(wire:openai_responses)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := resp.DecodeRequestValue(ctx, mustVal(t, tc.body), p.EvaluationContext{})
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			proj, err := conv.Request(ctx, req, route, &p.DiagnosticSink{})
+			if err != nil {
+				if tc.wantErrContain != "" && strings.Contains(err.Error(), tc.wantErrContain) {
+					return
+				}
+				t.Fatalf("convert: %v", err)
+			}
+			proj.Model = p.StringValue("claude-sonnet-4-5")
+			wire, err := ant.EncodeRequestValue(ctx, proj, p.EvaluationContext{})
+			if tc.wantErrContain != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrContain) {
+					t.Fatalf("encode err = %v, want substring %q", err, tc.wantErrContain)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("encode: %v", err)
+			}
+			out := wire.JSONString()
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(out, sub) {
+					t.Fatalf("encoded wire missing %q: %s", sub, out)
+				}
+			}
+			for _, sub := range tc.wantNotContain {
+				if strings.Contains(out, sub) {
+					t.Fatalf("encoded wire unexpectedly contains %q: %s", sub, out)
+				}
+			}
+		})
+	}
+
+	// Conflicting explicit toolChoice.disableParallel and parallel_tool_calls must reject.
+	t.Run("conflicting_disable_parallel_rejects", func(t *testing.T) {
+		req := &p.Request{
+			SchemaVersion: p.ProtocolCoreVersion,
+			Model:         p.StringValue("claude-sonnet-4-5"),
+			Content:       []p.Node{{Kind: p.MessageNode, Role: p.StringValue("user"), Children: []p.Node{{Kind: p.TextNode, Payload: p.StringValue("hi")}}}},
+			Tools:         []p.Tool{{Kind: p.FunctionTool, Name: p.StringValue("get_weather")}},
+			ToolChoice:    mustVal(t, `{"mode":"auto","disableParallel":true}`),
+			Parameters:    p.Object{"parallel_tool_calls": mustVal(t, `true`)},
+		}
+		_, err := conv.Request(ctx, req, route, &p.DiagnosticSink{})
+		if err == nil || !strings.Contains(err.Error(), "conflicts with explicit toolChoice.disableParallel") {
+			t.Fatalf("err = %v, want conflict rejection", err)
+		}
+	})
+}

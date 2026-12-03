@@ -3206,6 +3206,20 @@ func compileControlSetter(path string) (func(*Request, JSONOutput, *valueReader)
 			return writeCoreReasoningIntentPointer(output, &request.Reasoning, reader)
 		}, ObjectType, nil
 	}
+	if path == "/toolChoice" {
+		return func(request *Request, output JSONOutput, _ *valueReader) error {
+			if output.IsZero() {
+				request.ToolChoice = Value{}
+				return nil
+			}
+			encoded, err := output.Encode(context.Background())
+			if err != nil {
+				return err
+			}
+			request.ToolChoice = encoded
+			return nil
+		}, ObjectType, nil
+	}
 	return nil, "", fmt.Errorf("request controls cannot write %s", path)
 }
 

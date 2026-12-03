@@ -738,7 +738,81 @@
                     "value": false
                   }
                 },
-                "reason": "request parameter has no declared target mapping; foreign protocol-specific owner requires an explicit mapping"
+                "reasonExpression": {
+                  "op": "join",
+                  "items": [
+                    {
+                      "op": "literal",
+                      "value": "request parameter has no declared target mapping ("
+                    },
+                    {
+                      "op": "join",
+                      "source": {
+                        "op": "map",
+                        "source": {
+                          "op": "keys",
+                          "source": {
+                            "op": "project",
+                            "source": {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/parameters"
+                            },
+                            "keys": [
+                              "max_output_tokens",
+                              "stop",
+                              "stream",
+                              "temperature",
+                              "top_k",
+                              "top_p",
+                              "user",
+                              "wire:claude"
+                            ],
+                            "policy": "exclude"
+                          }
+                        },
+                        "body": {
+                          "op": "if",
+                          "when": {
+                            "op": "equal",
+                            "items": [
+                              {
+                                "op": "index"
+                              },
+                              {
+                                "op": "literal",
+                                "value": 0
+                              }
+                            ]
+                          },
+                          "then": {
+                            "op": "read",
+                            "from": "item",
+                            "path": ""
+                          },
+                          "otherwise": {
+                            "op": "join",
+                            "items": [
+                              {
+                                "op": "literal",
+                                "value": ", "
+                              },
+                              {
+                                "op": "read",
+                                "from": "item",
+                                "path": ""
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "op": "literal",
+                      "value": "); foreign protocol-specific owner requires an explicit mapping"
+                    }
+                  ]
+                }
               }
             ],
             "capabilities": {
@@ -26415,7 +26489,82 @@
               "value": false
             }
           },
-          "reason": "request parameter has no declared target mapping; foreign protocol-specific owner requires an explicit mapping"
+          "reasonExpression": {
+            "op": "join",
+            "items": [
+              {
+                "op": "literal",
+                "value": "request parameter has no declared target mapping ("
+              },
+              {
+                "op": "join",
+                "source": {
+                  "op": "map",
+                  "source": {
+                    "op": "keys",
+                    "source": {
+                      "op": "project",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/parameters"
+                      },
+                      "keys": [
+                        "max_output_tokens",
+                        "stop",
+                        "stream",
+                        "temperature",
+                        "top_k",
+                        "top_p",
+                        "user",
+                        "wire:claude",
+                        "outputConstraint"
+                      ],
+                      "policy": "exclude"
+                    }
+                  },
+                  "body": {
+                    "op": "if",
+                    "when": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "index"
+                        },
+                        {
+                          "op": "literal",
+                          "value": 0
+                        }
+                      ]
+                    },
+                    "then": {
+                      "op": "read",
+                      "from": "item",
+                      "path": ""
+                    },
+                    "otherwise": {
+                      "op": "join",
+                      "items": [
+                        {
+                          "op": "literal",
+                          "value": ", "
+                        },
+                        {
+                          "op": "read",
+                          "from": "item",
+                          "path": ""
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "op": "literal",
+                "value": "); foreign protocol-specific owner requires an explicit mapping"
+              }
+            ]
+          }
         },
         {
           "id": "output-constraint-owner",
@@ -49280,6 +49429,383 @@
               "value": "target cannot carry this model-facing output format hint; schema constraints and enforcement remain unchanged"
             }
           }
+        }
+      ]
+    },
+    {
+      "id": "parallel-tool-calls",
+      "order": 144,
+      "enabled": true,
+      "phase": "request",
+      "steps": [
+        {
+          "when": {
+            "op": "not",
+            "source": {
+              "op": "exists",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/parameters/parallel_tool_calls"
+              }
+            }
+          },
+          "stop": true
+        },
+        {
+          "when": {
+            "op": "not",
+            "source": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/parameters/parallel_tool_calls"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "boolean"
+                }
+              ]
+            }
+          },
+          "diagnostic": {
+            "kind": "reject",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "parallel_tool_calls must be a boolean"
+            }
+          }
+        },
+        {
+          "when": {
+            "op": "if",
+            "when": {
+              "op": "if",
+              "when": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "type",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/toolChoice"
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": "object"
+                  }
+                ]
+              },
+              "then": {
+                "op": "exists",
+                "source": {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/toolChoice/disableParallel"
+                }
+              },
+              "otherwise": {
+                "op": "literal",
+                "value": false
+              }
+            },
+            "then": {
+              "op": "not",
+              "source": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/toolChoice/disableParallel"
+                  },
+                  {
+                    "op": "not",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/parameters/parallel_tool_calls"
+                    }
+                  }
+                ]
+              }
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "diagnostic": {
+            "kind": "reject",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "parallel_tool_calls conflicts with explicit toolChoice.disableParallel"
+            }
+          }
+        },
+        {
+          "when": {
+            "op": "if",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/toolChoice"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            },
+            "then": {
+              "op": "exists",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/toolChoice/disableParallel"
+              }
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "parallel_tool_calls matches explicit toolChoice.disableParallel"
+            }
+          },
+          "set": {
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
+        },
+        {
+          "when": {
+            "op": "any",
+            "items": [
+              {
+                "op": "if",
+                "when": {
+                  "op": "exists",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/tools"
+                  }
+                },
+                "then": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "length",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/tools"
+                      }
+                    },
+                    {
+                      "op": "literal",
+                      "value": 0
+                    }
+                  ]
+                },
+                "otherwise": {
+                  "op": "literal",
+                  "value": true
+                }
+              },
+              {
+                "op": "if",
+                "when": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "type",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/toolChoice"
+                      }
+                    },
+                    {
+                      "op": "literal",
+                      "value": "object"
+                    }
+                  ]
+                },
+                "then": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/toolChoice/mode"
+                    },
+                    {
+                      "op": "literal",
+                      "value": "none"
+                    }
+                  ]
+                },
+                "otherwise": {
+                  "op": "literal",
+                  "value": false
+                }
+              }
+            ]
+          },
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "parallel_tool_calls has no effect without callable tools"
+            }
+          },
+          "set": {
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
+        },
+        {
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "type",
+                "source": {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/toolChoice"
+                }
+              },
+              {
+                "op": "literal",
+                "value": "object"
+              }
+            ]
+          },
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "mapped parallel_tool_calls into toolChoice.disableParallel"
+            }
+          },
+          "set": {
+            "/toolChoice": {
+              "op": "merge",
+              "policy": "last",
+              "items": [
+                {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/toolChoice"
+                },
+                {
+                  "op": "object",
+                  "fields": {
+                    "disableParallel": {
+                      "op": "not",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/parameters/parallel_tool_calls"
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
+        },
+        {
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "read",
+                "from": "input",
+                "path": "/parameters/parallel_tool_calls"
+              },
+              {
+                "op": "literal",
+                "value": false
+              }
+            ]
+          },
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "mapped parallel_tool_calls=false to auto toolChoice with disableParallel=true"
+            }
+          },
+          "set": {
+            "/toolChoice": {
+              "op": "object",
+              "fields": {
+                "mode": {
+                  "op": "literal",
+                  "value": "auto"
+                },
+                "disableParallel": {
+                  "op": "literal",
+                  "value": true
+                }
+              }
+            },
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
+        },
+        {
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "parallel tool calls are enabled by default"
+            }
+          },
+          "set": {
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
         }
       ]
     }
