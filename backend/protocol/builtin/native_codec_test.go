@@ -1,7 +1,6 @@
 package builtin_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -252,9 +251,11 @@ func TestNativeCodecFastPathHits(t *testing.T) {
 	})
 }
 
-// The same-protocol fast path is granted by a codec generated for the exact
-// package, never by the protocol's ID: a runtime-specialized codec shares the
-// kernel but cannot vouch for the package's default rules.
+// The same-protocol fast path is granted when a codec vouches for the package's
+// wire contract and default conversion rules — either via a build-time generated
+// codec or via runtime content-digest verification against the proven preset.
+// Clones that only change protocol metadata/endpoints qualify; clones that alter
+// default conversion rules or wire semantics do not.
 func TestSameProtocolFastPathFollowsCodecPassthrough(t *testing.T) {
 	oai := compileBuiltinForTest(t, "openai-chat-completions")
 	if !oai.NativePassthrough() {
@@ -265,52 +266,80 @@ func TestSameProtocolFastPathFollowsCodecPassthrough(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var clone []byte
-	for _, raw := range pkgs {
-		if head := raw.JSONString()[:80]; strings.Contains(head, `"openai-chat-completions"`) {
-			clone = []byte(strings.ReplaceAll(raw.JSONString(), "openai-chat-completions", "custom-chat-clone"))
+	findPreset := func(id string) p.ProtocolPackage {
+		for _, raw := range pkgs {
+			if head := raw.JSONString()[:80]; strings.Contains(head, `"`+id+`"`) {
+				var pkg p.ProtocolPackage
+				if err := raw.Decode(&pkg); err != nil {
+					t.Fatal(err)
+				}
+				return pkg
+			}
 		}
+		t.Fatalf("preset package %s missing", id)
+		return p.ProtocolPackage{}
 	}
-	if len(clone) == 0 {
-		t.Fatal("openai-chat-completions package missing")
-	}
-	// A different limit set keeps the process-wide compilation cache from
-	// handing back the first graph when the clone is compiled a second time.
-	odd := p.DefaultLimits()
-	odd.BufferBytes++
-	runtimeCompiler, err := p.NewCompiler(odd, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtimeClone, issues := runtimeCompiler.CompilePackage(clone)
-	if err := p.IssuesError(issues); err != nil {
-		t.Fatal(err)
-	}
-	if runtimeClone.NativePassthrough() {
-		t.Fatal("a codec specialized at runtime must not vouch for default rules")
+	compileCustom := func(pkg p.ProtocolPackage) *p.Compiled {
+		raw, err := p.EncodeValue(pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiler, err := p.NewCompiler(p.DefaultLimits(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		compiled, issues := compiler.CompilePackage(raw.Bytes())
+		if err := p.IssuesError(issues); err != nil {
+			t.Fatal(err)
+		}
+		return compiled
 	}
 
-	// What a generator emits for the clone: the kernel plus the voucher, under
-	// any protocol ID.
-	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:             runtimeClone.Hash(),
-		ProtocolID:              "custom-chat-clone",
-		ContinuationMarker:      "elysia_continuation",
-		SameProtocolPassthrough: true,
-		DecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {
-			return p.NativeDecodeOpenAIChatRequest(ctx, compiled, input, options, p.NativeRequestCodecConfig{ProtocolID: "custom-chat-clone"})
-		},
+	// Unmodified semantic clone of OpenAI Chat (changed ID, name, endpoint path).
+	chatClonePkg := findPreset("openai-chat-completions")
+	chatClonePkg.Spec.ID = "custom-chat-clone"
+	chatClonePkg.Spec.Name = "Custom Chat Clone"
+	genOp := chatClonePkg.Spec.Operations["generate"]
+	genOp.Path = "/v2/custom/chat/completions"
+	chatClonePkg.Spec.Operations["generate"] = genOp
+	chatClone := compileCustom(chatClonePkg)
+	if !chatClone.NativePassthrough() {
+		t.Fatal("runtime-specialized clone with unchanged wire/mapping semantics must vouch")
+	}
+
+	// Unmodified semantic clone of Anthropic (changed ID and path).
+	antClonePkg := findPreset("anthropic-messages")
+	antClonePkg.Spec.ID = "custom-anthropic-clone"
+	antOp := antClonePkg.Spec.Operations["generate"]
+	antOp.Path = "/v2/custom/messages"
+	antClonePkg.Spec.Operations["generate"] = antOp
+	antClone := compileCustom(antClonePkg)
+	if !antClone.NativePassthrough() {
+		t.Fatal("runtime-specialized anthropic clone with unchanged semantics must vouch")
+	}
+
+	// Semantically altered clone: disable one conversionDefault rule.
+	alteredRulePkg := findPreset("openai-chat-completions")
+	alteredRulePkg.Spec.ID = "custom-chat-altered-rule"
+	alteredRulePkg.Mapping.ConversionDefaults[0].Enabled = false
+	alteredRule := compileCustom(alteredRulePkg)
+	if alteredRule.NativePassthrough() {
+		t.Fatal("clone with altered conversionDefaults must not vouch")
+	}
+
+	// Semantically altered clone: extra wire assertion in spec.documents.
+	alteredSpecPkg := findPreset("openai-chat-completions")
+	alteredSpecPkg.Spec.ID = "custom-chat-altered-spec"
+	reqDoc := alteredSpecPkg.Spec.Documents["request"]
+	reqDoc.Assertions = append(reqDoc.Assertions, p.WireAssertion{
+		Path:   "/model",
+		Schema: &p.ValueSchema{Type: p.StringType},
+		Reason: "custom model check",
 	})
-	compiler, err := p.NewCompiler(p.DefaultLimits(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	generatedClone, issues := compiler.CompilePackage(clone)
-	if err := p.IssuesError(issues); err != nil {
-		t.Fatal(err)
-	}
-	if generatedClone.Hash() != runtimeClone.Hash() || !generatedClone.NativePassthrough() {
-		t.Fatal("the clone's generated codec must vouch for it")
+	alteredSpecPkg.Spec.Documents["request"] = reqDoc
+	alteredSpec := compileCustom(alteredSpecPkg)
+	if alteredSpec.NativePassthrough() {
+		t.Fatal("clone with altered spec wire assertions must not vouch")
 	}
 
 	tests := []struct {
@@ -320,8 +349,10 @@ func TestSameProtocolFastPathFollowsCodecPassthrough(t *testing.T) {
 		fastPath bool
 	}{
 		{name: "builtin package without the pair", pkg: oai},
-		{name: "runtime-specialized clone", pkg: runtimeClone, pair: true},
-		{name: "clone with a generated codec", pkg: generatedClone, pair: true, fastPath: true},
+		{name: "runtime-specialized chat clone", pkg: chatClone, pair: true, fastPath: true},
+		{name: "runtime-specialized anthropic clone", pkg: antClone, pair: true, fastPath: true},
+		{name: "altered conversionDefaults clone", pkg: alteredRule, pair: true},
+		{name: "altered spec wire assertions clone", pkg: alteredSpec, pair: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

@@ -25,9 +25,11 @@ type NativeProtocolCodec struct {
 	// ContinuationMarker names the wire key that may carry a continuation.
 	ContinuationMarker string
 	// SameProtocolPassthrough vouches that this codec's proof logic was written
-	// against the package's default conversion rules, so a clean same-protocol
-	// document may skip them. Only a codec generated for that exact package may
-	// set it; a runtime-specialized codec shares the kernel but not that knowledge.
+	// against the package's wire contract and default conversion rules, so a clean
+	// same-protocol document may skip them. Build-time generated codecs set it for
+	// their exact package; runtime-specialized codecs set it only when the
+	// package's semantic content digest matches the embedded preset that the kernel
+	// was proven against.
 	SameProtocolPassthrough bool
 	DecodeRequest           func(ctx context.Context, compiled *Compiled, input Value, options EvaluationContext) (*Request, bool, error)
 	EncodeRequest           func(ctx context.Context, compiled *Compiled, request *Request, options EvaluationContext) (Value, bool, error)
@@ -39,9 +41,9 @@ type NativeProtocolCodec struct {
 }
 
 // NativePassthrough reports whether a clean same-protocol document may skip this
-// package's default conversion rules. Only a codec generated for this exact
-// package can vouch for that; a protocol whose codec was specialized at runtime
-// keeps applying its rules.
+// package's default conversion rules. Both build-time generated codecs and
+// runtime-specialized codecs whose semantic content digest matches the proven
+// preset kernel grant this voucher.
 func (compiled *Compiled) NativePassthrough() bool {
 	return compiled != nil && compiled.nativeCodec != nil && compiled.nativeCodec.SameProtocolPassthrough
 }

@@ -195,7 +195,7 @@ func (compiler *Compiler) finalizePackage(document ProtocolPackage, compiled *Co
 	}
 	compiled.nativeIR = analyzeNativeIR(compiled)
 	if compiled.nativeCodec == nil {
-		compiled.nativeCodec = compileRuntimeNativeCodec(compiled)
+		compiled.nativeCodec = compileRuntimeNativeCodec(compiled, document)
 	}
 	compiled.releaseDirectionPlans()
 	for _, name := range sortedKeys(compiled.packagePlan.tokenCounts) {

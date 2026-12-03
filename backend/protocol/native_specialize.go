@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"sync"
 	"unsafe"
 
 	"github.com/elysia-api/backend/protocol/native"
@@ -467,10 +468,85 @@ func analyzeGenericResponseIR(compiled *Compiled) native.ResponseIR {
 // Runtime Flat Native Specialization (#2 — Zero External Go Toolchain!)
 // ============================================================================
 
+type passthroughSemanticContent struct {
+	CoreVersion        int                                    `json:"coreVersion"`
+	DSLVersion         int                                    `json:"dslVersion"`
+	Documents          map[string]WireContractSpec            `json:"documents,omitempty"`
+	SpecExpressions    map[string]Expression                  `json:"specExpressions,omitempty"`
+	SpecConstraints    map[string][]WireAssertion             `json:"specConstraints,omitempty"`
+	Capabilities       CapabilitySet                          `json:"capabilities,omitempty"`
+	Native             NativePolicy                           `json:"native"`
+	Limits             *Limits                                `json:"limits,omitempty"`
+	Continuation       *ProtocolContinuationMapping           `json:"continuation,omitempty"`
+	ConversionDefaults []ProtocolConversionDefault            `json:"conversionDefaults,omitempty"`
+	FieldObservations  map[string]ProtocolFieldObservation    `json:"fieldObservations,omitempty"`
+	ModelPolicy        *ProtocolModelPolicy                   `json:"modelPolicy,omitempty"`
+	Operations         map[string]ProtocolOperationMapping    `json:"operations,omitempty"`
+	Directions         map[Direction]ProtocolDirectionMapping `json:"directions,omitempty"`
+	MappingExpressions map[string]Expression                  `json:"mappingExpressions,omitempty"`
+}
+
+func protocolPassthroughContentDigest(document ProtocolPackage) (string, bool) {
+	encoded, err := EncodeValue(passthroughSemanticContent{
+		CoreVersion:        document.Mapping.CoreVersion,
+		DSLVersion:         document.Mapping.DSLVersion,
+		Documents:          document.Spec.Documents,
+		SpecExpressions:    document.Spec.Expressions,
+		SpecConstraints:    document.Spec.Constraints,
+		Capabilities:       document.Mapping.Capabilities,
+		Native:             document.Mapping.Native,
+		Limits:             document.Mapping.Limits,
+		Continuation:       document.Mapping.Continuation,
+		ConversionDefaults: document.Mapping.ConversionDefaults,
+		FieldObservations:  document.Mapping.FieldObservations,
+		ModelPolicy:        document.Mapping.ModelPolicy,
+		Operations:         document.Mapping.Operations,
+		Directions:         document.Mapping.Directions,
+		MappingExpressions: document.Mapping.Expressions,
+	})
+	if err != nil {
+		return "", false
+	}
+	return hashValue(encoded), true
+}
+
+var vouchedPassthroughDigests = sync.OnceValue(func() map[native.KernelKind]string {
+	digests := make(map[native.KernelKind]string, 2)
+	for _, entry := range []struct {
+		kernel native.KernelKind
+		folder string
+	}{
+		{native.KernelOpenAIChat, "openai-chat"},
+		{native.KernelAnthropic, "anthropic"},
+	} {
+		raw, err := embeddedPresetPackage(entry.folder)
+		if err != nil {
+			continue
+		}
+		var pkg ProtocolPackage
+		if err := raw.Decode(&pkg); err != nil {
+			continue
+		}
+		if digest, ok := protocolPassthroughContentDigest(pkg); ok {
+			digests[entry.kernel] = digest
+		}
+	}
+	return digests
+})
+
+func canVouchSameProtocolPassthrough(kernel native.KernelKind, document ProtocolPackage) bool {
+	expected, ok := vouchedPassthroughDigests()[kernel]
+	if !ok || expected == "" {
+		return false
+	}
+	actual, ok := protocolPassthroughContentDigest(document)
+	return ok && actual == expected
+}
+
 // compileRuntimeNativeCodec attaches a specialized flat native codec to any
 // compiled DSL 3 package (including arbitrary user-authored custom protocols
 // activated at runtime) when no build-time AOT codec is registered for its hash.
-func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
+func compileRuntimeNativeCodec(compiled *Compiled, document ProtocolPackage) *NativeProtocolCodec {
 	if compiled == nil || compiled.nativeIR == nil {
 		return nil
 	}
@@ -481,9 +557,10 @@ func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
 		respCfg := NativeResponseCodecConfig{ProtocolID: compiled.identity.DefinitionID}
 		streamCfg := ir.OpenAIChatStream
 		return &NativeProtocolCodec{
-			PackageHash:        compiled.hash,
-			ProtocolID:         compiled.identity.DefinitionID,
-			ContinuationMarker: ir.ContinuationMarker,
+			PackageHash:             compiled.hash,
+			ProtocolID:              compiled.identity.DefinitionID,
+			ContinuationMarker:      ir.ContinuationMarker,
+			SameProtocolPassthrough: canVouchSameProtocolPassthrough(native.KernelOpenAIChat, document),
 			DecodeRequest: func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
 				return NativeDecodeOpenAIChatRequest(ctx, c, input, options, reqCfg)
 			},
@@ -511,9 +588,10 @@ func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
 		respCfg := NativeResponseCodecConfig{ProtocolID: compiled.identity.DefinitionID}
 		streamCfg := ir.AnthropicStream
 		return &NativeProtocolCodec{
-			PackageHash:        compiled.hash,
-			ProtocolID:         compiled.identity.DefinitionID,
-			ContinuationMarker: ir.ContinuationMarker,
+			PackageHash:             compiled.hash,
+			ProtocolID:              compiled.identity.DefinitionID,
+			ContinuationMarker:      ir.ContinuationMarker,
+			SameProtocolPassthrough: canVouchSameProtocolPassthrough(native.KernelAnthropic, document),
 			DecodeRequest: func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
 				return NativeDecodeAnthropicRequest(ctx, c, input, options, reqCfg)
 			},
