@@ -45,6 +45,15 @@ jobs:
       # Verifies login-trace assets, typechecks and writes packages/webui/dist;
       # no CI job built the WebUI before this step was added.
       - run: npm run build:webui
+      - name: Check Go formatting
+        working-directory: backend
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
       - run: go vet ./...
         working-directory: backend
         env:
