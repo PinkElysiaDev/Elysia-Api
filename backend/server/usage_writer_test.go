@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -189,5 +190,111 @@ func BenchmarkBodyOnErrorOnlySuccessCapture(b *testing.B) {
 		record.OutgoingBody = record.sanitizeBodyText(payload)
 		record.ProviderResponse = record.sanitizeBodyText(payload)
 		s.prepareUsageWrite(record)
+	}
+}
+
+func TestSweepAssetsOrphanGraceAndConcurrentPersistence(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	ctx := t.Context()
+	root := s.usageAssetsRoot()
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	referenced := storage.UsageAsset{File: "0123456789abcdef.png", SizeBytes: 16}
+	unreferenced := storage.UsageAsset{File: "fedcba9876543210.png", SizeBytes: 16}
+	freshOrphan := "1111111111111111.png"
+	staleOrphan := "2222222222222222.png"
+	staleTmp := ".tmp-interrupted-asset"
+
+	for _, name := range []string{referenced.File, unreferenced.File, freshOrphan, staleOrphan, staleTmp} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("0123456789abcdef"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := time.Now().Add(-retentionOrphanGrace - time.Hour)
+	for _, name := range []string{staleOrphan, staleTmp} {
+		if err := os.Chtimes(filepath.Join(root, name), oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Now()
+	if err := s.store.SaveUsageRecordJSON(ctx, []byte(`{"keep":true}`), storage.UsageLogItem{RequestID: "req-keep", StartedAt: now}, now, referenced); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.SaveUsageRecordJSON(ctx, []byte(`{"drop":true}`), storage.UsageLogItem{RequestID: "req-drop", StartedAt: now.Add(-time.Hour)}, now.Add(-time.Hour), unreferenced); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.PruneLogBatch(ctx, false, storage.LogPrunePolicy{MaxRecords: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	ret := &usageRetention{
+		store:           s.store,
+		usageLogConfig:  s.usageLogConfig,
+		systemLogConfig: s.config.GetSystemLogConfig,
+		usageAssetsRoot: s.usageAssetsRoot,
+		persistMu:       &s.usagePersistMu,
+		changed:         func() {},
+	}
+
+	removed, err := ret.sweepAssets(ctx)
+	if err != nil {
+		t.Fatalf("sweepAssets: %v", err)
+	}
+	if removed != 3 {
+		t.Fatalf("removed = %d, want 3 (unreferenced DB asset + stale orphan + stale tmp)", removed)
+	}
+	for _, wantPresent := range []string{referenced.File, freshOrphan} {
+		if _, err := os.Stat(filepath.Join(root, wantPresent)); err != nil {
+			t.Fatalf("expected %s to remain: %v", wantPresent, err)
+		}
+	}
+	for _, wantGone := range []string{unreferenced.File, staleOrphan, staleTmp} {
+		if _, err := os.Stat(filepath.Join(root, wantGone)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be deleted, stat err=%v", wantGone, err)
+		}
+	}
+
+	// Concurrent persistence and sweepAssets under -race must never lose a
+	// newly referenced asset sharing a hash with a pruned record.
+	payload := makeUsagePayloadWithMediaAndSecret(4096)
+	c, _ := adminProtocolContext(http.MethodPost, "/v1/chat/completions", "")
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 25 {
+			c.Set("requestID", fmt.Sprintf("race-rec-%d", i))
+			rec := s.newUsageRecord(c, time.Now(), builtin.FormatOpenAIChat)
+			rec.IncomingBody = rec.sanitizeBodyText(payload)
+			if err := s.saveUsageRecordToStore(rec); err != nil {
+				t.Errorf("saveUsageRecordToStore(%d): %v", i, err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 15 {
+			if _, err := ret.sweepAssets(ctx); err != nil {
+				t.Errorf("concurrent sweepAssets: %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+
+	assets, err := s.store.UsageAssets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, asset := range assets {
+		if asset.Referenced {
+			if _, err := os.Stat(filepath.Join(root, asset.File)); err != nil {
+				t.Fatalf("referenced asset %s missing after concurrent sweep: %v", asset.File, err)
+			}
+		}
 	}
 }

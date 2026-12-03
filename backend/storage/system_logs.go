@@ -46,6 +46,7 @@ func (s *LogStore) WriteSystemLogBatch(ctx context.Context, batch [][]byte) erro
 				return err
 			}
 		}
+		s.systemWriteSeq.Add(1)
 		return nil
 	})
 }
@@ -58,6 +59,9 @@ func (s *LogStore) InsertSystemLog(ctx context.Context, level, message string, f
 	now := time.Now()
 	created := now.UTC().Format(time.RFC3339Nano)
 	_, err = s.db.ExecContext(ctx, `INSERT INTO system_logs(created_at, created_ms, level, message, fields_json, content_bytes) VALUES(?, ?, ?, ?, ?, ?)`, created, now.UnixMilli(), level, message, string(payload), len(created)+len(level)+len(message)+len(payload))
+	if err == nil {
+		s.systemWriteSeq.Add(1)
+	}
 	return err
 }
 

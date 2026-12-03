@@ -57,3 +57,11 @@ func (s *LogStore) HasUsageAsset(ctx context.Context, requestID, file string) (b
 	err := s.readDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_asset_refs WHERE request_id=? AND asset_file=?)`, requestID, file).Scan(&exists)
 	return exists, err
 }
+
+// IsAssetReferenced checks the writer connection for any remaining reference
+// to file. Callers hold the file-lifecycle lock while deciding whether to unlink.
+func (s *LogStore) IsAssetReferenced(ctx context.Context, file string) (bool, error) {
+	var referenced bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_asset_refs WHERE asset_file=?)`, file).Scan(&referenced)
+	return referenced, err
+}

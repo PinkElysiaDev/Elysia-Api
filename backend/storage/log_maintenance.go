@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"os"
+	"strings"
 )
 
 const (
@@ -118,38 +119,71 @@ type LogDeleted struct {
 
 func (d LogDeleted) Total() int { return d.ByTTL + d.ByRecords + d.ByContent }
 
+// LogPruneState carries exact table totals across consecutive prune batches
+// within a single retention pass. When no concurrent write modifies the table
+// between batches, subsequent batches skip the full-table count/sum scan while
+// keeping exact byte-level quota decisions.
+type LogPruneState struct {
+	initialized bool
+	writeSeq    uint64
+	count       int64
+	bytes       int64
+	hasMedia    bool
+}
+
 // PruneLogBatch makes decisions from exact content bytes, not database pages or
 // an estimated average. Each transaction deletes at most 500 oldest records.
 func (s *LogStore) PruneLogBatch(ctx context.Context, system bool, policy LogPrunePolicy) (LogDeleted, error) {
+	return s.PruneLogBatchWithState(ctx, system, policy, nil)
+}
+
+// PruneLogBatchWithState runs one bounded prune batch, reusing incremental
+// totals from state when the table has not been modified since the prior batch.
+func (s *LogStore) PruneLogBatchWithState(ctx context.Context, system bool, policy LogPrunePolicy, state *LogPruneState) (LogDeleted, error) {
 	var deleted LogDeleted
 	if policy.CutoffMS == 0 && policy.MaxRecords == 0 && policy.MaxContentBytes == 0 {
 		return deleted, nil
 	}
 	table, key, stamp := "usage_records", "request_id", "started_ms"
+	seqCounter := &s.usageWriteSeq
 	if system {
 		table, key, stamp = "system_logs", "id", "created_ms"
+		seqCounter = &s.systemWriteSeq
 	}
 	err := withTx(ctx, s.db, func(tx *sql.Tx) error {
+		curSeq := seqCounter.Load()
 		var count, bytes int64
-		if err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(content_bytes),0) FROM `+table).Scan(&count, &bytes); err != nil {
-			return err
-		}
-		if !system {
-			var media int64
-			if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(size_bytes),0) FROM usage_assets a WHERE EXISTS(SELECT 1 FROM usage_asset_refs r WHERE r.asset_file=a.asset_file)`).Scan(&media); err != nil {
+		var hasMedia bool
+		if state != nil && state.initialized && state.writeSeq == curSeq {
+			count, bytes, hasMedia = state.count, state.bytes, state.hasMedia
+		} else {
+			if err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(content_bytes),0) FROM `+table).Scan(&count, &bytes); err != nil {
 				return err
 			}
-			bytes += media
+			if !system {
+				var media int64
+				if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(size_bytes),0) FROM usage_assets a WHERE EXISTS(SELECT 1 FROM usage_asset_refs r WHERE r.asset_file=a.asset_file)`).Scan(&media); err != nil {
+					return err
+				}
+				hasMedia = media > 0
+				bytes += media
+			}
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT CAST(`+key+` AS TEXT),content_bytes,`+stamp+` FROM `+table+` ORDER BY `+stamp+`,`+key+` LIMIT ?`, logPruneBatchSize)
+		if policy.CutoffMS == 0 && (policy.MaxRecords == 0 || count <= policy.MaxRecords) && (policy.MaxContentBytes == 0 || bytes <= policy.MaxContentBytes) {
+			if state != nil {
+				*state = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia}
+			}
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+key+`,content_bytes,`+stamp+` FROM `+table+` ORDER BY `+stamp+`,`+key+` LIMIT ?`, logPruneBatchSize)
 		if err != nil {
 			return err
 		}
 		type candidate struct {
-			id           string
+			id           any
 			bytes, stamp int64
 		}
-		var batch []candidate
+		batch := make([]candidate, 0, min(count, logPruneBatchSize))
 		for rows.Next() {
 			var c candidate
 			if err := rows.Scan(&c.id, &c.bytes, &c.stamp); err != nil {
@@ -163,6 +197,56 @@ func (s *LogStore) PruneLogBatch(ctx context.Context, system bool, policy LogPru
 		if err != nil {
 			return err
 		}
+		if len(batch) == 0 {
+			if state != nil {
+				*state = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia}
+			}
+			return nil
+		}
+
+		// When enforcing a usage content byte budget with referenced media, load
+		// all asset references for this batch in a single query instead of running
+		// a correlated subquery per deleted row.
+		var refsByReq map[string][]string
+		var assetSize map[string]int64
+		var assetRemRefs map[string]int
+		if !system && hasMedia && policy.MaxContentBytes > 0 {
+			args := make([]any, len(batch))
+			for i, c := range batch {
+				args[i] = c.id
+			}
+			refRows, err := tx.QueryContext(ctx,
+				`SELECT r.request_id, r.asset_file, a.size_bytes, (SELECT count(*) FROM usage_asset_refs allr WHERE allr.asset_file=r.asset_file) `+
+					`FROM usage_asset_refs r JOIN usage_assets a ON a.asset_file=r.asset_file `+
+					`WHERE r.request_id IN (`+sqlPlaceholders(len(args))+`)`, args...)
+			if err != nil {
+				return err
+			}
+			for refRows.Next() {
+				var reqID, file string
+				var size int64
+				var totalRefs int
+				if err := refRows.Scan(&reqID, &file, &size, &totalRefs); err != nil {
+					refRows.Close()
+					return err
+				}
+				if refsByReq == nil {
+					refsByReq = make(map[string][]string)
+					assetSize = make(map[string]int64)
+					assetRemRefs = make(map[string]int)
+				}
+				refsByReq[reqID] = append(refsByReq[reqID], file)
+				assetSize[file] = size
+				assetRemRefs[file] = totalRefs
+			}
+			err = refRows.Err()
+			refRows.Close()
+			if err != nil {
+				return err
+			}
+		}
+
+		deleteIDs := make([]any, 0, len(batch))
 		for _, c := range batch {
 			switch {
 			case policy.CutoffMS > 0 && c.stamp < policy.CutoffMS:
@@ -172,20 +256,31 @@ func (s *LogStore) PruneLogBatch(ctx context.Context, system bool, policy LogPru
 			case policy.MaxContentBytes > 0 && bytes > policy.MaxContentBytes:
 				deleted.ByContent++
 			default:
-				return nil
+				goto flushDeletes
 			}
-			if !system {
-				var freed int64
-				if err := tx.QueryRowContext(ctx, `SELECT coalesce(sum(a.size_bytes),0) FROM usage_assets a JOIN usage_asset_refs r ON r.asset_file=a.asset_file WHERE r.request_id=? AND NOT EXISTS(SELECT 1 FROM usage_asset_refs other WHERE other.asset_file=a.asset_file AND other.request_id<>?)`, c.id, c.id).Scan(&freed); err != nil {
-					return err
-				}
-				bytes -= freed
-			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+key+`=?`, c.id); err != nil {
-				return err
-			}
+			deleteIDs = append(deleteIDs, c.id)
 			count--
 			bytes -= c.bytes
+			if len(refsByReq) > 0 {
+				if reqID, ok := c.id.(string); ok {
+					for _, file := range refsByReq[reqID] {
+						assetRemRefs[file]--
+						if assetRemRefs[file] == 0 {
+							bytes -= assetSize[file]
+						}
+					}
+				}
+			}
+		}
+
+	flushDeletes:
+		if len(deleteIDs) > 0 {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+key+` IN (`+sqlPlaceholders(len(deleteIDs))+`)`, deleteIDs...); err != nil {
+				return err
+			}
+		}
+		if state != nil {
+			*state = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia}
 		}
 		return nil
 	})
@@ -193,4 +288,11 @@ func (s *LogStore) PruneLogBatch(ctx context.Context, system bool, policy LogPru
 		return LogDeleted{}, err
 	}
 	return deleted, nil
+}
+
+func sqlPlaceholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
 }

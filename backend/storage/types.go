@@ -38,8 +38,10 @@ type LogStore struct {
 	rollupMu    sync.Mutex // 序列化回填执行（防重复启动）
 	rollupWG    sync.WaitGroup
 	// rollupCtx 在 Close 时取消，让后台回填在关库前退出。
-	rollupCtx    context.Context
-	rollupCancel context.CancelFunc
+	rollupCtx      context.Context
+	rollupCancel   context.CancelFunc
+	usageWriteSeq  atomic.Uint64
+	systemWriteSeq atomic.Uint64
 }
 
 type ModelSource struct {

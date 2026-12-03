@@ -188,6 +188,7 @@ func (r *usageRetention) pruneLogType(st *retentionStats, system bool, cleanupEr
 			policy.CutoffMS = time.Now().AddDate(0, 0, -cfg.RetentionDays).UnixMilli()
 		}
 	}
+	var pruneState storage.LogPruneState
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -195,7 +196,7 @@ func (r *usageRetention) pruneLogType(st *retentionStats, system bool, cleanupEr
 		// Short transactions share the attachment lifecycle lock with persistence
 		// and reset. No file can acquire a new reference between GC's check/unlink.
 		r.persistMu.Lock()
-		deleted, err := r.store.PruneLogBatch(ctx, system, policy)
+		deleted, err := r.store.PruneLogBatchWithState(ctx, system, policy, &pruneState)
 		r.persistMu.Unlock()
 		if err != nil {
 			*cleanupErr = errors.Join(*cleanupErr, err)
@@ -277,8 +278,6 @@ func (r *usageRetention) yield() error {
 }
 
 func (r *usageRetention) sweepAssets(ctx context.Context) (int, error) {
-	r.persistMu.Lock()
-	defer r.persistMu.Unlock()
 	assets, err := r.store.UsageAssets(ctx)
 	if err != nil {
 		return 0, err
@@ -291,11 +290,11 @@ func (r *usageRetention) sweepAssets(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	known := make(map[string]bool, len(assets))
-	removed := 0
+	var unreferenced []string
 	var failures error
 	for _, asset := range assets {
 		if err := ctx.Err(); err != nil {
-			return removed, errors.Join(failures, err)
+			return 0, errors.Join(failures, err)
 		}
 		known[asset.File] = true
 		if asset.Referenced {
@@ -305,16 +304,36 @@ func (r *usageRetention) sweepAssets(ctx context.Context) (int, error) {
 			failures = errors.Join(failures, fmt.Errorf("invalid asset name: %q", asset.File))
 			continue
 		}
-		err := os.Remove(filepath.Join(root, asset.File))
-		if err != nil && !os.IsNotExist(err) {
+		unreferenced = append(unreferenced, asset.File)
+	}
+	removed := 0
+	for _, file := range unreferenced {
+		if err := ctx.Err(); err != nil {
+			return removed, errors.Join(failures, err)
+		}
+		// Hold persistMu only across the atomic verify-unlink-forget window so
+		// directory scans and stat calls never stall online usage persistence.
+		r.persistMu.Lock()
+		referenced, err := r.store.IsAssetReferenced(ctx, file)
+		if err != nil {
+			r.persistMu.Unlock()
 			failures = errors.Join(failures, err)
 			continue
 		}
-		if err := r.store.ForgetUnusedAsset(ctx, asset.File); err != nil {
-			failures = errors.Join(failures, err)
-			continue
+		if !referenced {
+			if err := os.Remove(filepath.Join(root, file)); err != nil && !os.IsNotExist(err) {
+				r.persistMu.Unlock()
+				failures = errors.Join(failures, err)
+				continue
+			}
+			if err := r.store.ForgetUnusedAsset(ctx, file); err != nil {
+				r.persistMu.Unlock()
+				failures = errors.Join(failures, err)
+				continue
+			}
+			removed++
 		}
-		removed++
+		r.persistMu.Unlock()
 	}
 	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
@@ -323,16 +342,18 @@ func (r *usageRetention) sweepAssets(ctx context.Context) (int, error) {
 	if err != nil {
 		return removed, errors.Join(failures, err)
 	}
+	var orphanCandidates []string
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return removed, errors.Join(failures, err)
 		}
-		if entry.IsDir() || known[entry.Name()] {
+		name := entry.Name()
+		if entry.IsDir() || known[name] {
 			continue
 		}
-		_, _, valid := parseAssetFileName(entry.Name())
+		_, _, valid := parseAssetFileName(name)
 		// Also collect interrupted atomic writes after the grace period.
-		if !valid && !strings.HasPrefix(entry.Name(), ".") {
+		if !valid && !strings.HasPrefix(name, ".") {
 			continue
 		}
 		info, err := entry.Info()
@@ -343,11 +364,35 @@ func (r *usageRetention) sweepAssets(ctx context.Context) (int, error) {
 		if time.Since(info.ModTime()) < retentionOrphanGrace {
 			continue
 		}
-		if err := os.Remove(filepath.Join(root, entry.Name())); err != nil {
-			failures = errors.Join(failures, err)
-		} else {
-			removed++
+		orphanCandidates = append(orphanCandidates, name)
+	}
+	for _, name := range orphanCandidates {
+		if err := ctx.Err(); err != nil {
+			return removed, errors.Join(failures, err)
 		}
+		path := filepath.Join(root, name)
+		r.persistMu.Lock()
+		referenced, err := r.store.IsAssetReferenced(ctx, name)
+		if err != nil {
+			r.persistMu.Unlock()
+			failures = errors.Join(failures, err)
+			continue
+		}
+		if !referenced {
+			info, err := os.Stat(path)
+			if err != nil {
+				if !os.IsNotExist(err) {
+					failures = errors.Join(failures, err)
+				}
+			} else if time.Since(info.ModTime()) >= retentionOrphanGrace {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					failures = errors.Join(failures, err)
+				} else {
+					removed++
+				}
+			}
+		}
+		r.persistMu.Unlock()
 	}
 	return removed, failures
 }

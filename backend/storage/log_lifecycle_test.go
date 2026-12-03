@@ -202,3 +202,121 @@ func TestIncrementalReclamationAndBusyCheckpoint(t *testing.T) {
 		t.Fatal("canceled maintenance executed")
 	}
 }
+
+func TestPruneLogBatchWithStateRefreshesOnConcurrentWriteAndSharedMedia(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "state.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	shared := UsageAsset{File: "abcdef0123456789.png", SizeBytes: 1024 * 1024}
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	batch := make([]UsageRecordInput, 0, 520)
+	for i := range 520 {
+		ts := base.Add(time.Duration(i) * time.Second)
+		var assets []UsageAsset
+		if i == 0 || i == 519 {
+			assets = []UsageAsset{shared}
+		}
+		batch = append(batch, UsageRecordInput{
+			Payload: []byte(`{"ok":true}`),
+			Summary: UsageLogItem{RequestID: fmt.Sprintf("r-%04d", i), StartedAt: ts, TotalTokens: 1},
+			EndedAt: ts,
+			Assets:  assets,
+		})
+	}
+	if err := s.SaveUsageBatch(ctx, batch); err != nil {
+		t.Fatal(err)
+	}
+
+	var state LogPruneState
+	// First batch deletes 500 records (including r-0000); shared asset is still referenced by r-0519.
+	deleted, err := s.PruneLogBatchWithState(ctx, false, LogPrunePolicy{MaxRecords: 10}, &state)
+	if err != nil || deleted.ByRecords != 500 {
+		t.Fatalf("batch 1: deleted=%+v err=%v", deleted, err)
+	}
+	// Simulate a concurrent write between batches; writeSeq must invalidate cached totals.
+	if err := s.SaveUsageRecordJSON(ctx, []byte(`{"late":true}`), UsageLogItem{RequestID: "r-late", StartedAt: base.Add(time.Hour)}, base.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err = s.PruneLogBatchWithState(ctx, false, LogPrunePolicy{MaxRecords: 10}, &state)
+	if err != nil || deleted.ByRecords != 11 {
+		t.Fatalf("batch 2 after concurrent write: deleted=%+v want 11, err=%v", deleted, err)
+	}
+	stats, err := s.LogContentStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.UsageRecords != 10 || stats.MediaBytes != shared.SizeBytes {
+		t.Fatalf("unexpected post-prune stats: %+v", stats)
+	}
+	// Now enforce a tight content budget that requires dropping r-0519 to free the 1 MiB shared asset.
+	deleted, err = s.PruneLogBatchWithState(ctx, false, LogPrunePolicy{MaxContentBytes: 1024}, &state)
+	if err != nil || deleted.ByContent != 9 {
+		t.Fatalf("content prune: deleted=%+v want 9 (stops once r-0519 frees 1 MiB), err=%v", deleted, err)
+	}
+	stats, err = s.LogContentStats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.UsageRecords != 1 || stats.MediaBytes != 0 || stats.PendingMediaBytes != shared.SizeBytes {
+		t.Fatalf("unexpected stats after freeing shared media: %+v", stats)
+	}
+}
+
+func BenchmarkPruneLogBatchMultiBatch(b *testing.B) {
+	ctx := context.Background()
+	const totalRows = 3000
+	const keepRows = 500
+	body := []byte(`{"model":"gpt-4o","usage":{"total_tokens":42}}`)
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+
+	seed := func(b *testing.B) *Store {
+		b.Helper()
+		s, err := Open(filepath.Join(b.TempDir(), "bench.sqlite3"))
+		if err != nil {
+			b.Fatal(err)
+		}
+		batch := make([]UsageRecordInput, 0, 250)
+		for i := range totalRows {
+			ts := base.Add(time.Duration(i) * time.Second)
+			batch = append(batch, UsageRecordInput{
+				Payload: body,
+				Summary: UsageLogItem{RequestID: fmt.Sprintf("req-%05d", i), StartedAt: ts, TotalTokens: 42},
+				EndedAt: ts,
+			})
+			if len(batch) == cap(batch) {
+				if err := s.SaveUsageBatch(ctx, batch); err != nil {
+					b.Fatal(err)
+				}
+				batch = batch[:0]
+			}
+		}
+		if len(batch) > 0 {
+			if err := s.SaveUsageBatch(ctx, batch); err != nil {
+				b.Fatal(err)
+			}
+		}
+		return s
+	}
+
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		s := seed(b)
+		b.StartTimer()
+		var state LogPruneState
+		for {
+			deleted, err := s.PruneLogBatchWithState(ctx, false, LogPrunePolicy{MaxRecords: keepRows}, &state)
+			if err != nil {
+				b.Fatal(err)
+			}
+			if deleted.Total() == 0 {
+				break
+			}
+		}
+		b.StopTimer()
+		_ = s.Close()
+	}
+}

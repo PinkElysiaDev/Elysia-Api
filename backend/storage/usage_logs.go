@@ -180,6 +180,7 @@ func (s *LogStore) SaveUsageBatch(ctx context.Context, records []UsageRecordInpu
 				return err
 			}
 		}
+		s.usageWriteSeq.Add(1)
 		return nil
 	})
 	if errors.Is(err, errUsageBatchConflict) {
@@ -215,6 +216,7 @@ func (s *LogStore) saveUsageBatchPerRow(ctx context.Context, records []UsageReco
 				return err
 			}
 		}
+		s.usageWriteSeq.Add(1)
 		return nil
 	})
 }
@@ -372,6 +374,9 @@ func (s *LogStore) ClearUsage(ctx context.Context) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO usage_rollup_state(key, int_value) VALUES(?, ?), (?, ?), (?, 1)
 			ON CONFLICT(key) DO UPDATE SET int_value = excluded.int_value`,
 			rollupStateUntil, now, rollupStateThrough, now, rollupStateReady)
+		if err == nil {
+			s.usageWriteSeq.Add(1)
+		}
 		return err
 	}); err != nil {
 		return err
