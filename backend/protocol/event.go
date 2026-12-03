@@ -193,14 +193,14 @@ type EventFrame struct {
 	nativeCleanDelta bool
 	nativeOrigEvent  Event
 	digest           [sha256.Size]byte
-	encoderHash  string
-	decoderHash  string
-	wireDigest   [sha256.Size]byte
-	hasWire      bool
-	eventDigests [][sha256.Size]byte
-	onEmission   func(Event, int)
-	sink         *projectedEventSink
-	invocations  []EventInvocation
+	encoderHash      string
+	decoderHash      string
+	wireDigest       [sha256.Size]byte
+	hasWire          bool
+	eventDigests     [][sha256.Size]byte
+	onEmission       func(Event, int)
+	sink             *projectedEventSink
+	invocations      []EventInvocation
 }
 
 // HasNativeFrame reports whether decode retained a provenance-bound frame.

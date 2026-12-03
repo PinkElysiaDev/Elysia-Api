@@ -678,9 +678,9 @@ func (compiled *Compiled) DeclaredCapabilities() CapabilitySet {
 // --- registry.go ---
 
 type registrySnapshot struct {
-	entries     map[string]*Compiled
-	failures    map[string]string
-	sequence    uint64
+	entries  map[string]*Compiled
+	failures map[string]string
+	sequence uint64
 }
 
 var registryPublicationSequence atomic.Uint64

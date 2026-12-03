@@ -22,7 +22,7 @@ func readSlotTool(*Tool, coreSlotPath, coreReadContext) (vmVal, error) { panic("
 func readSlotResponseMetadata(*ResponseMetadata, coreSlotPath, coreReadContext) (vmVal, error) {
 	panic("coreplan generation")
 }
-func (coreReadContext) readTool(Tool, []string) (JSONOutput, error)    { panic("coreplan generation") }
+func (coreReadContext) readTool(Tool, []string) (JSONOutput, error) { panic("coreplan generation") }
 func (coreReadContext) readToolSlice([]Tool, []string) (JSONOutput, error) {
 	panic("coreplan generation")
 }
@@ -60,7 +60,7 @@ func normalizeCoreResponseMetadataSlice(*[]ResponseMetadata, *semanticCache) {
 	panic("coreplan generation")
 }
 func normalizeCoreResponsePointer(**Response, *semanticCache) { panic("coreplan generation") }
-func normalizeCoreResponse(*Response, *semanticCache)        { panic("coreplan generation") }
+func normalizeCoreResponse(*Response, *semanticCache)         { panic("coreplan generation") }
 func normalizeCoreString(*string, *semanticCache)             { panic("coreplan generation") }
 func normalizeCoreStringSlice(*[]string, *semanticCache)      { panic("coreplan generation") }
 func normalizeCoreUsagePointer(**Usage, *semanticCache)       { panic("coreplan generation") }

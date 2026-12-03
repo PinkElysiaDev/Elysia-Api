@@ -544,14 +544,14 @@ func (compiled *Compiled) CoreVersion() int {
 // --- diagnostic.go ---
 
 type (
-	Severity            = diagnostic.Severity
-	IssueCode           = diagnostic.IssueCode
-	ConversionIssue     = diagnostic.ConversionIssue
-	DiagnosticSink      = diagnostic.DiagnosticSink
-	ConversionError     = diagnostic.ConversionError
-	VerificationKind    = diagnostic.VerificationKind
-	VerificationReport  = diagnostic.VerificationReport
-	VerificationCheck   = diagnostic.VerificationCheck
+	Severity           = diagnostic.Severity
+	IssueCode          = diagnostic.IssueCode
+	ConversionIssue    = diagnostic.ConversionIssue
+	DiagnosticSink     = diagnostic.DiagnosticSink
+	ConversionError    = diagnostic.ConversionError
+	VerificationKind   = diagnostic.VerificationKind
+	VerificationReport = diagnostic.VerificationReport
+	VerificationCheck  = diagnostic.VerificationCheck
 )
 
 const (
@@ -840,7 +840,7 @@ func mergeArrayDeltas(initial Value, deltas []Value) (Value, error) {
 // --- model_discovery.go ---
 
 type ModelDiscovery struct {
-	CursorParameter string  `json:"cursorParameter,omitempty"`
+	CursorParameter string `json:"cursorParameter,omitempty"`
 }
 
 // DiscoveredModel contains catalog metadata, never inferred LLM capabilities.

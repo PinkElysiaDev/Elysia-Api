@@ -143,40 +143,40 @@ func NewCompiler(limits Limits, features []string) (*Compiler, error) {
 }
 
 type compiledMapping struct {
-	preservesDynamicNative bool
-	hasNativeTarget        bool
-	hasNativeCapture       bool
-	hasSourceCapture       bool
-	readsOutputStream      bool
-	canReuseRequestOutput  bool
-	canReuseRequestDecode  bool
-	requestRuntimeReads    runtimeReadMask
-	canReuseResponseReplay bool
-	readsResponseIntent    bool
-	nativeWhen             runtimeExpression
-	finalCheck                  runtimeExpression
-	finalCheckEmptyOK           bool
-	finalCheckDefaultStorageOK  bool
-	finalCheckOnlyStorage       bool
-	finalCheckWireKeys          []string
-	deliveryRanges         []compiledDeliveryRange
-	semanticRanges         []compiledDeliveryRange
-	streamObserver         runtimeExpression
-	failureObservation     runtimeExpression
-	capabilities           CapabilitySet
-	outputPlan             *compiledOutputPlan
-	executable             *documentExecutable
-	wireEmission           *compiledWireEmission
-	nativeRegions          []nativeRegion
-	streamState            *compiledPackageState
-	streamFinalizer        runtimeExpression
-	hasCoreInputPlan       bool
-	hasCoreOutputPlan      bool
-	input, output          *runtimeValueSchema
-	frameBatch             bool
-	isEventBatch           bool
-	canDeferEvents         bool
-	definitionHash         string
+	preservesDynamicNative     bool
+	hasNativeTarget            bool
+	hasNativeCapture           bool
+	hasSourceCapture           bool
+	readsOutputStream          bool
+	canReuseRequestOutput      bool
+	canReuseRequestDecode      bool
+	requestRuntimeReads        runtimeReadMask
+	canReuseResponseReplay     bool
+	readsResponseIntent        bool
+	nativeWhen                 runtimeExpression
+	finalCheck                 runtimeExpression
+	finalCheckEmptyOK          bool
+	finalCheckDefaultStorageOK bool
+	finalCheckOnlyStorage      bool
+	finalCheckWireKeys         []string
+	deliveryRanges             []compiledDeliveryRange
+	semanticRanges             []compiledDeliveryRange
+	streamObserver             runtimeExpression
+	failureObservation         runtimeExpression
+	capabilities               CapabilitySet
+	outputPlan                 *compiledOutputPlan
+	executable                 *documentExecutable
+	wireEmission               *compiledWireEmission
+	nativeRegions              []nativeRegion
+	streamState                *compiledPackageState
+	streamFinalizer            runtimeExpression
+	hasCoreInputPlan           bool
+	hasCoreOutputPlan          bool
+	input, output              *runtimeValueSchema
+	frameBatch                 bool
+	isEventBatch               bool
+	canDeferEvents             bool
+	definitionHash             string
 }
 
 // Compiled is an immutable protocol revision; mutable event state belongs to a

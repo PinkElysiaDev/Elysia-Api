@@ -198,7 +198,6 @@ func (hasher *streamValueHasher) writeValue(output JSONOutput) error {
 	return nil
 }
 
-
 func (hasher *streamValueHasher) writeObject(value Value) error {
 	fields, err := value.readObjectWithin(&hasher.reader)
 	if err != nil {

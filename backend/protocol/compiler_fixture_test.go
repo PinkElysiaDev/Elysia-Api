@@ -10,12 +10,16 @@ func evaluateFixturePlan(ctx context.Context, compiled *Compiled, direction Dire
 }
 
 func testDocument(direction Direction) string {
-	if isEventDirection(direction) { return "event" }
+	if isEventDirection(direction) {
+		return "event"
+	}
 	return "test"
 }
 
 func generationFixtureEffects(direction Direction) []ProtocolSemanticEffect {
-	if isEventDirection(direction) { return nil }
+	if isEventDirection(direction) {
+		return nil
+	}
 	return []ProtocolSemanticEffect{{ID: "task-boundary", Kind: "reject", Path: "/task", When: expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/task"))}), Reason: "This generation fixture does not map asynchronous task state."}}
 }
 

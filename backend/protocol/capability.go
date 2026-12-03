@@ -276,9 +276,9 @@ func (check *capabilityCheck) callPath(node Node, path diagnosticPath) {
 			check.addPath(InvalidAssociation, path.suffix("/callId"), "", "call identity was already used")
 		}
 		if check.calls == nil {
-		check.calls = make(map[string]struct{}, 4)
-	}
-	check.calls[id] = struct{}{}
+			check.calls = make(map[string]struct{}, 4)
+		}
+		check.calls[id] = struct{}{}
 	}
 	if node.Input == nil || node.Input.Value.IsZero() {
 		check.addPath(InvalidInput, path.suffix("/input"), "", "tool input is missing")

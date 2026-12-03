@@ -1393,17 +1393,17 @@ type vmDirectWriter struct {
 	// Frame-batch mode for EncodeEvent: top-level array items write individual
 	// wire frames into buf while tracking outer batch metering and per-frame
 	// wire proofs.
-	isFrameBatch   bool
-	batchMeter     valueTokenMeter
-	batchMeterErr  error
-	batchBytes     int
-	batchLimits    Limits
-	frameSchema    *wireSchemaPlan
-	frameMeter     valueTokenMeter
-	frameForward   wireForwardCheck
-	frameStart     int
-	frames         []vmDirectFrame
-	framesInline   [4]vmDirectFrame
+	isFrameBatch  bool
+	batchMeter    valueTokenMeter
+	batchMeterErr error
+	batchBytes    int
+	batchLimits   Limits
+	frameSchema   *wireSchemaPlan
+	frameMeter    valueTokenMeter
+	frameForward  wireForwardCheck
+	frameStart    int
+	frames        []vmDirectFrame
+	framesInline  [4]vmDirectFrame
 }
 
 func (d *vmDirectWriter) initSingle(ctx context.Context, scratch []byte, reserve int, meter *valueTokenMeter, schema *wireSchemaPlan, cache *semanticCache) {

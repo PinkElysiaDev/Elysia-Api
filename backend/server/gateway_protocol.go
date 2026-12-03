@@ -362,13 +362,13 @@ type gatewayConversionPlans struct {
 }
 
 type gatewayCandidateCacheKey struct {
-	viewSeq     uint64
-	sourceID    string
-	modelID     string
-	baseURL     string
-	apiKey      [16]byte
-	transport   protocol.Transport
-	kind        string
+	viewSeq   uint64
+	sourceID  string
+	modelID   string
+	baseURL   string
+	apiKey    [16]byte
+	transport protocol.Transport
+	kind      string
 }
 
 // Candidate and context entries are keyed per registry publication. Cap them so

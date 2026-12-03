@@ -3334,10 +3334,10 @@ func (expression *expressionOperands) selectAssociatedFields(items, keys []JSONO
 // --- plan_scalar_array.go ---
 
 type scalarArrayReader struct {
-	raw           string
-	node          *jsonOutputNode
-	offset        int
-	embedded      bool
+	raw      string
+	node     *jsonOutputNode
+	offset   int
+	embedded bool
 }
 
 func newScalarArrayReader(output JSONOutput) (scalarArrayReader, error) {

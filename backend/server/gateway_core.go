@@ -731,16 +731,16 @@ func scheduleGatewayContinuationDelivery(c *app.RequestContext, continuation *ga
 // --- gateway_route.go ---
 
 type gatewayCandidate struct {
-	registry      protocol.RegistryView
-	finalAttempt  bool
-	encoding      *gatewayRequestEncoding
-	conversion    *protocol.CompiledConversion
-	routeBinding  protocol.Binding
-	prepared      *protocol.Request
-	continuation  *gatewayContinuation
-	model         config.ModelRef
-	compiled      *protocol.Compiled
-	binding       protocol.Binding
+	registry            protocol.RegistryView
+	finalAttempt        bool
+	encoding            *gatewayRequestEncoding
+	conversion          *protocol.CompiledConversion
+	routeBinding        protocol.Binding
+	prepared            *protocol.Request
+	continuation        *gatewayContinuation
+	model               config.ModelRef
+	compiled            *protocol.Compiled
+	binding             protocol.Binding
 	operation           protocol.Operation
 	operationName       string
 	scope               protocol.Scope

@@ -1200,7 +1200,6 @@ func visitControlNodes(state evaluation, document any, visit func(*Node, string)
 	return visitControlNodesPath(state, document, func(node *Node, path diagnosticPath) error { return visit(node, path.String()) })
 }
 
-
 func visitControlNodesPath(state evaluation, document any, visit func(*Node, diagnosticPath) error) error {
 	var buffer [256]byte
 	root := diagnosticPath(buffer[:0])

@@ -39,19 +39,19 @@ func testDefinition(id, model, history, functions, reply string) ProtocolPackage
 	decodeEvent := objectExpression(map[string]Expression{"schemaVersion": literalExpression(ProtocolCoreVersion), "type": Expression{Op: "enum", Source: expressionPointer(readExpression("input", "/event")), Values: map[string]Value{"token": StringValue(string(ItemDelta)), "end": StringValue(string(ResponseFinished))}}, "delta": readExpression("input", "/token"), "itemId": readExpression("input", "/item")})
 	encodeEvent := objectExpression(map[string]Expression{"event": Expression{Op: "enum", Source: expressionPointer(readExpression("input", "/type")), Values: map[string]Value{string(ItemDelta): StringValue("token"), string(ResponseFinished): StringValue("end")}}, "token": readExpression("input", "/delta"), "item": readExpression("input", "/itemId")})
 	return ProtocolPackage{
-        SchemaVersion: ProtocolPackageSchemaVersion,
-        Spec: ProtocolSpec{ID: id, Name: id, Version: "1", Family: id, WireVersion: "1",
-            Documents: map[string]WireContractSpec{"test": {Schema: &ValueSchema{Type: AnyType}}, "event": {Schema: &ValueSchema{Type: AnyType}, Stream: testFrameContract()}},
-            Operations: map[string]ProtocolOperationSpec{"generate": {Kind: "generate", Method: "POST", Path: "/generate", Transport: HTTPJSON, Request: "test", Response: "test", Auth: Credential{Location: "none"}}}},
-        Mapping: ProtocolMapping{CoreVersion: ProtocolCoreVersion, DSLVersion: ProtocolDSLVersion,
-            Capabilities: CapabilitySet{TextCapability: true, FunctionToolsCapability: true},
-            Directions: map[Direction]ProtocolDirectionMapping{
-                DecodeRequest: {Document: "test", Program: decodeRequest, Effects: []ProtocolSemanticEffect{{ID: "model", Kind: "emit", Path: "/model", Target: "/"+model}}}, EncodeRequest: {Document: "test", Program: encodeRequest, Effects: []ProtocolSemanticEffect{{ID: "model", Kind: "emit", Path: "/model", Target: "/"+model}}},
-                DecodeResponse: {Document: "test", Program: decodeResponse, Effects: []ProtocolSemanticEffect{{ID: "id", Kind: "emit", Path: "/id", Target: "/request", When: expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/request"))})}}}, EncodeResponse: {Document: "test", Program: encodeResponse, Effects: []ProtocolSemanticEffect{{ID: "id", Kind: "emit", Path: "/id", Target: "/request", When: expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/id"))})}}},
-                DecodeEvent: {Document: "event", Program: decodeEvent}, EncodeEvent: {Document: "event", Program: encodeEvent}},
-            Operations: map[string]ProtocolOperationMapping{"generate": {Request: EncodeRequest, Response: DecodeResponse}},
-            Samples: []Sample{}},
-    }
+		SchemaVersion: ProtocolPackageSchemaVersion,
+		Spec: ProtocolSpec{ID: id, Name: id, Version: "1", Family: id, WireVersion: "1",
+			Documents:  map[string]WireContractSpec{"test": {Schema: &ValueSchema{Type: AnyType}}, "event": {Schema: &ValueSchema{Type: AnyType}, Stream: testFrameContract()}},
+			Operations: map[string]ProtocolOperationSpec{"generate": {Kind: "generate", Method: "POST", Path: "/generate", Transport: HTTPJSON, Request: "test", Response: "test", Auth: Credential{Location: "none"}}}},
+		Mapping: ProtocolMapping{CoreVersion: ProtocolCoreVersion, DSLVersion: ProtocolDSLVersion,
+			Capabilities: CapabilitySet{TextCapability: true, FunctionToolsCapability: true},
+			Directions: map[Direction]ProtocolDirectionMapping{
+				DecodeRequest: {Document: "test", Program: decodeRequest, Effects: []ProtocolSemanticEffect{{ID: "model", Kind: "emit", Path: "/model", Target: "/" + model}}}, EncodeRequest: {Document: "test", Program: encodeRequest, Effects: []ProtocolSemanticEffect{{ID: "model", Kind: "emit", Path: "/model", Target: "/" + model}}},
+				DecodeResponse: {Document: "test", Program: decodeResponse, Effects: []ProtocolSemanticEffect{{ID: "id", Kind: "emit", Path: "/id", Target: "/request", When: expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/request"))})}}}, EncodeResponse: {Document: "test", Program: encodeResponse, Effects: []ProtocolSemanticEffect{{ID: "id", Kind: "emit", Path: "/id", Target: "/request", When: expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/id"))})}}},
+				DecodeEvent: {Document: "event", Program: decodeEvent}, EncodeEvent: {Document: "event", Program: encodeEvent}},
+			Operations: map[string]ProtocolOperationMapping{"generate": {Request: EncodeRequest, Response: DecodeResponse}},
+			Samples:    []Sample{}},
+	}
 }
 
 func compileTestDefinition(t *testing.T, definition ProtocolPackage) *Compiled {

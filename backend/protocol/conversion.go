@@ -2845,8 +2845,8 @@ func (c *CompiledConversion) ProjectCollectedResponse(ctx context.Context, respo
 // --- conversion_response_shape.go ---
 
 type DeliveryState struct {
-	ID       Value
-	Created  Value
+	ID      Value
+	Created Value
 }
 
 func NewDeliveryState() *DeliveryState {

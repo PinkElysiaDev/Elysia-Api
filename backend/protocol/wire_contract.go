@@ -2360,11 +2360,11 @@ func (v *WireStreamValidation) Finish() error {
 type wireValidationScopeKey struct{}
 
 type wireValidationScope struct {
-	mu          sync.Mutex
-	spec        wireValidationReceipt
-	operation   wireValidationReceipt
-	rootSpan    immutableSpan
-	rootLimits  Limits
+	mu               sync.Mutex
+	spec             wireValidationReceipt
+	operation        wireValidationReceipt
+	rootSpan         immutableSpan
+	rootLimits       Limits
 	rootUTF8         bool
 	rootChecked      bool
 	noResponseRanges bool
