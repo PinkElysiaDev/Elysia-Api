@@ -778,11 +778,6 @@ func isWirePlanInputPath(plan *compiledOutputPlan) (string, []string, bool) {
 	}
 }
 
-func isWirePlanInputRead(plan *compiledOutputPlan) (string, bool) {
-	key, path, ok := isWirePlanInputPath(plan)
-	return key, ok && key != "" && len(path) == 0
-}
-
 func isWirePlanPlainLiteral(plan *compiledOutputPlan) (string, bool) {
 	if plan == nil || plan.expression == nil || plan.expression.op != "literal" || plan.expression.value.IsZero() {
 		return "", false

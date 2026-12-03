@@ -886,11 +886,6 @@ func (parts *jsonOutputParts) encode(ctx context.Context) (Value, error) {
 	return value, nil
 }
 
-func (parts *jsonOutputParts) noteCopy(bytes int) {
-	if parts.trace != nil {
-	}
-}
-
 func (parts *jsonOutputParts) equalBytes(ctx context.Context, other *jsonOutputParts) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -1195,23 +1190,6 @@ func (value Value) readObjectView(reader *valueReader) (*objectFieldView, error)
 		return nil, err
 	}
 	return builder.finish(), nil
-}
-
-func (builder *objectFieldBuilder) finishInto(dst *mediumObjectFieldView) *objectFieldView {
-	if dst != nil && builder.mapped == nil {
-		if builder.count == 0 {
-			dst.fields = nil
-			dst.mapped = nil
-			return &dst.objectFieldView
-		}
-		if builder.count <= objectFieldInlineCapacity {
-			copy(dst.storage[:builder.count], builder.fields[:builder.count])
-			dst.fields = dst.storage[:builder.count]
-			dst.mapped = nil
-			return &dst.objectFieldView
-		}
-	}
-	return builder.finish()
 }
 
 func (value Value) readOutputFields(keys []string, isInclude bool) ([]jsonOutputField, error) {

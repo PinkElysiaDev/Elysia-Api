@@ -507,11 +507,6 @@ func normalizeWireStringWithKind(raw string, trace *MaterializationTrace, region
 	return result, false, false
 }
 
-func compactObservedWireSpan(raw string, trace *MaterializationTrace, region EngineRegion) (string, bool) {
-	compact, proven, _ := compactObservedWireSpanKind(raw, trace, region)
-	return compact, proven
-}
-
 func compactObservedWireSpanKind(raw string, trace *MaterializationTrace, region EngineRegion) (string, bool, bool) {
 	firstSpace := len(raw)
 	visited := 0

@@ -18,16 +18,6 @@ export type SourceForm = Omit<ModelSource, 'apiKeys' | 'manualModels' | 'keyStra
 
 export type ManualKeySelection = Record<number, number[]>
 
-// 按「线路 API 协议」命名，取代旧的厂商混称（openai/openai-compatible/claude/gemini）。
-// 选择 Responses API 表示上游端点类型；默认仍经过 Maheshvara，显式 relay.passthrough
-// 才会启用同协议透传。
-export const PLATFORMS: { value: string; label: string; hint: string }[] = [
-  { value: 'responses', label: 'Openai Responses', hint: '上游原生 Responses（默认经过 Maheshvara）' },
-  { value: 'chat_completions', label: 'Openai Chat Completions', hint: 'Chat Completions 兼容协议，最通用' },
-  { value: 'anthropic', label: 'Anthropic Messages', hint: 'Claude /v1/messages' },
-  { value: 'gemini', label: 'Google Generate-content', hint: 'Gemini /v1beta generateContent' },
-]
-
 // 把历史 platform 值归一化到新的四个 apiFormat，使旧源在新下拉里正确回显
 // （与后端 NormalizeAPIFormat 保持一致）。
 export function normalizePlatform(raw: string | undefined): Platform {

@@ -36,11 +36,6 @@ export function setSendKeyMode(mode: SendKeyMode): void {
   window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
-/** 当前生效的发送键模式（组件外也可用，如按钮 title 计算）。 */
-export function sendKeyMode(): SendKeyMode {
-  return readMode();
-}
-
 /** 组件内订阅式读取。 */
 export function useSendKeyMode(): SendKeyMode {
   return useSyncExternalStore(subscribe, readMode, () => "enter");

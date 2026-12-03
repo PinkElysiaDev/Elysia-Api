@@ -1506,12 +1506,6 @@ type conversionOption struct {
 	err   error
 }
 
-func parseConversionOption[T any](raw Value) conversionOption {
-	var value T
-	err := raw.Decode(&value)
-	return conversionOption{raw: raw, value: value, err: err}
-}
-
 // Compiled options are immutable. A copied/overridden rule only uses the cache
 // when its exact value and expected type still agree; errors stay at execution.
 func readConversionOption[T any](c *CompiledConversion, rule ConversionRule) (T, error) {

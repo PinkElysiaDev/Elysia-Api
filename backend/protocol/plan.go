@@ -1073,8 +1073,6 @@ func encodeNativeBaseline(ctx context.Context, compiled *Compiled, direction Dir
 	if err != nil {
 		return Value{}, Value{}, wireEmissionProof{}, compiled.mappingError(direction, err)
 	}
-	if options.nativeRegions.reused != 0 {
-	}
 	if pending.canUseNativeRanges(mapping, compiled.wireContracts[direction], outputLimits) {
 		validator := compiled.wireContracts[direction].contextValidator.(*specWireValidator)
 		if validator.checkNativeBaselineAssertions(ctx, direction, pending.parts, current, outputLimits, options.nativeRegions.outputLimits) {
@@ -1521,10 +1519,6 @@ func (state *evaluation) hasOutputReader(from string) bool {
 		return true
 	}
 	return false
-}
-
-func (state *evaluation) hasBorrowedOutputReader(from string) bool {
-	return state.hasOutputReader(from)
 }
 
 // Core readers select only the requested field. Container values stay as output
@@ -2344,13 +2338,6 @@ func (expression *expressionOperands) insertObjectEntry(state *evaluation, field
 	}
 	fields[key] = value
 	return nil
-}
-
-func addReboundEntryBytes(bytes int, key string, valueBytes int) int {
-	if bytes != 2 {
-		bytes++
-	}
-	return bytes + len(`{"key":,"value":}`) + jsonStringBytes(key) + valueBytes
 }
 
 // --- plan_object_reader.go ---

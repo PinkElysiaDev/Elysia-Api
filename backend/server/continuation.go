@@ -62,18 +62,6 @@ func (g *gatewayContinuation) needsRecovery(tokens []string) bool {
 	return g != nil && (len(tokens) > 0 || g.codec != nil && g.settings.Persist && g.session != "")
 }
 
-func (g *gatewayContinuation) prepareParentNodes(nodes iter.Seq[protocol.Node]) {
-	if g == nil || g.codec == nil || !g.settings.ClientCarrier && !(g.settings.Persist && g.session != "") {
-		return
-	}
-	if !g.conversion.HasContinuationRecovery(g.phase, g.route) {
-		return
-	}
-	if g.parent == "" {
-		g.parent = g.historyDigestNodes(nodes)
-	}
-}
-
 func (g *gatewayContinuation) prepareParentNodesSlice(nodes []protocol.Node) {
 	if g == nil || g.codec == nil || !g.settings.ClientCarrier && !(g.settings.Persist && g.session != "") {
 		return
@@ -319,10 +307,6 @@ type continuationHistoryNode struct {
 }
 
 type continuationHistoryPart struct{ role, digest string }
-
-func (history *continuationHistory) prepare(ctx context.Context, nodes []protocol.Node) error {
-	return history.prepareRegions(ctx, slices.Values(nodes))
-}
 
 func (history *continuationHistory) prepareRegions(ctx context.Context, nodes iter.Seq[protocol.Node]) error {
 	if history.nodes != nil {
