@@ -1210,7 +1210,7 @@ func (s *Server) bindGatewayRoute(ctx context.Context, c *app.RequestContext, bi
 	if !s.tokenAllowsGroup(ctx, c, groupName) {
 		return &gatewayFailure{http.StatusForbidden, fmt.Errorf("API key is not allowed to access this model group")}
 	}
-	group, failure := s.validateModelGroup(groupName)
+	group, failure := s.validateModelGroup(ctx, groupName)
 	if failure != nil {
 		return &gatewayFailure{failure.Class.HTTPStatus(), failure}
 	}

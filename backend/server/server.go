@@ -898,28 +898,31 @@ func (s *Server) forgetGroupRuntimeState(groupID string) {
 	s.affinity.removeGroup(groupID)
 }
 
-func (s *Server) routeSnapshot() *routing.Snapshot {
+func (s *Server) routeSnapshot(ctx context.Context) *routing.Snapshot {
 	if s.store == nil {
 		return nil
 	}
-	snapshot, err := s.routes.Load(context.Background(), func(ctx context.Context) (*routing.Snapshot, error) {
-		return routing.Load(ctx, s.store)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	snapshot, err := s.routes.Load(ctx, func(loadCtx context.Context) (*routing.Snapshot, error) {
+		return routing.Load(loadCtx, s.store)
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) {
 		s.logEvent("error").Err(err).Msg("failed to load routes from sqlite")
 	}
 	return snapshot
 }
 
-func (s *Server) getGroups() []config.ModelGroupConfig {
-	if snapshot := s.routeSnapshot(); snapshot != nil {
+func (s *Server) getGroups(ctx context.Context) []config.ModelGroupConfig {
+	if snapshot := s.routeSnapshot(ctx); snapshot != nil {
 		return snapshot.Groups
 	}
 	return nil
 }
 
-func (s *Server) findGroupByName(name string) *config.ModelGroupConfig {
-	for _, group := range s.getGroups() {
+func (s *Server) findGroupByName(ctx context.Context, name string) *config.ModelGroupConfig {
+	for _, group := range s.getGroups(ctx) {
 		if group.Name == name {
 			// Copy only the matched group; the cached snapshot remains read-only.
 			groupCopy := group
@@ -989,9 +992,9 @@ func (s *Server) getContinuationCodec() *protocol.ContinuationCodec {
 	return codec
 }
 
-func (s *Server) findAccessToken(token string) (config.AccessToken, bool) {
+func (s *Server) findAccessToken(ctx context.Context, token string) (config.AccessToken, bool) {
 	if strings.TrimSpace(token) != "" {
-		if snapshot := s.routeSnapshot(); snapshot != nil {
+		if snapshot := s.routeSnapshot(ctx); snapshot != nil {
 			item, ok := snapshot.Tokens[token]
 			return item, ok
 		}

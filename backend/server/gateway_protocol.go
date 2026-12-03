@@ -744,7 +744,7 @@ func (s *Server) serveGatewayJobControl(ctx context.Context, c *app.RequestConte
 		return true
 	}
 	canAccessGroup := false
-	for _, group := range s.getGroups() {
+	for _, group := range s.getGroups(ctx) {
 		if group.ID == job.GroupID && s.tokenAllowsGroup(ctx, c, group.Name) {
 			canAccessGroup = true
 			break
@@ -940,7 +940,7 @@ func (executor gatewayJobExecutor) resolve(ctx context.Context, job protocol.Gen
 	if err != nil {
 		return nil, config.ModelRef{}, err
 	}
-	for _, group := range s.getGroups() {
+	for _, group := range s.getGroups(ctx) {
 		if group.ID != job.GroupID {
 			continue
 		}

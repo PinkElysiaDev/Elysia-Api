@@ -152,11 +152,17 @@ func (e *Engine) summarizeHead(ctx context.Context, session *Session, head []con
 	}
 	var last error
 	for attempt := 0; attempt <= compactionRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		result, err := e.caller.Call(ctx, req, StreamCallbacks{})
 		if err == nil && result != nil && strings.TrimSpace(result.Text) != "" {
 			return strings.TrimSpace(result.Text), nil
 		}
 		last = err
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 	if last == nil {
 		last = fmt.Errorf("empty summary")

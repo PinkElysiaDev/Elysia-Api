@@ -82,3 +82,59 @@ func TestCacheCoalescesLoadsAndRetriesFailures(t *testing.T) {
 		t.Fatalf("concurrent cache reads performed %d loads", calls.Load())
 	}
 }
+
+func TestCacheLoadHonorsCallerContextCancellation(t *testing.T) {
+	t.Parallel()
+	var cache Cache
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	called := false
+	if _, err := cache.Load(canceled, func(context.Context) (*Snapshot, error) {
+		called = true
+		return &Snapshot{}, nil
+	}); !errors.Is(err, context.Canceled) || called {
+		t.Fatalf("pre-canceled Load: err=%v called=%v, want context.Canceled and called=false", err, called)
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	want := &Snapshot{}
+
+	waiterDone := make(chan error, 1)
+	go func() {
+		view, err := cache.Load(t.Context(), func(context.Context) (*Snapshot, error) {
+			close(started)
+			<-release
+			return want, nil
+		})
+		if err == nil && view != want {
+			err = errors.New("unexpected snapshot")
+		}
+		waiterDone <- err
+	}()
+	<-started
+
+	callerCtx, callerCancel := context.WithCancel(t.Context())
+	callerDone := make(chan error, 1)
+	go func() {
+		_, err := cache.Load(callerCtx, func(context.Context) (*Snapshot, error) {
+			return nil, errors.New("should coalesce")
+		})
+		callerDone <- err
+	}()
+	callerCancel()
+	select {
+	case err := <-callerDone:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled waiter err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("canceled waiter blocked until singleflight finished")
+	}
+	close(release)
+	if err := <-waiterDone; err != nil {
+		t.Fatalf("healthy sibling waiter failed after peer canceled: %v", err)
+	}
+}

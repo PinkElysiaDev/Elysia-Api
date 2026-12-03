@@ -5,10 +5,13 @@ import (
 	"context"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/elysia-api/backend/config"
 	"golang.org/x/sync/singleflight"
 )
+
+const routeLoadFlightTimeout = 15 * time.Second
 
 // Snapshot is immutable after publication. Callers must not mutate its slices,
 // maps, or nested model/key data.
@@ -27,20 +30,28 @@ type Cache struct {
 }
 
 func (c *Cache) Load(ctx context.Context, load func(context.Context) (*Snapshot, error)) (*Snapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	c.mu.RLock()
 	generation, snapshot := c.generation, c.snapshot
 	c.mu.RUnlock()
 	if snapshot != nil {
 		return snapshot, nil
 	}
-	result, err, _ := c.flights.Do(strconv.FormatUint(generation, 10), func() (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ch := c.flights.DoChan(strconv.FormatUint(generation, 10), func() (any, error) {
 		c.mu.RLock()
 		current, snapshot := c.generation == generation, c.snapshot
 		c.mu.RUnlock()
 		if !current || snapshot != nil {
 			return snapshot, nil
 		}
-		snapshot, err := load(ctx)
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), routeLoadFlightTimeout)
+		defer cancel()
+		snapshot, err := load(flightCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -52,15 +63,21 @@ func (c *Cache) Load(ctx context.Context, load func(context.Context) (*Snapshot,
 		c.snapshot = snapshot
 		return snapshot, nil
 	})
-	if err != nil {
-		return nil, err
+	var res singleflight.Result
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res = <-ch:
+	}
+	if res.Err != nil {
+		return nil, res.Err
 	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.generation != generation {
 		return nil, nil
 	}
-	return result.(*Snapshot), nil
+	return res.Val.(*Snapshot), nil
 }
 
 func (c *Cache) Invalidate() {

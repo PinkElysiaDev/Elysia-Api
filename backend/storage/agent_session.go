@@ -87,7 +87,9 @@ func (s *Store) ListAgentSessions(ctx context.Context) ([]agent.Session, error) 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	s.attachSessionStats(ctx, items)
+	if err := s.attachSessionStats(ctx, items); err != nil {
+		return nil, err
+	}
 	return items, nil
 }
 
@@ -111,33 +113,46 @@ func (s *Store) LatestAgentSession(ctx context.Context) (*agent.Session, error) 
 // attachSessionStats 给列表补每会话的用户轮数与 token 合计。单独一条聚合，
 // 不读消息正文：轮数按 user 消息计（与前端轮数条同一口径），用量取
 // assistant 消息 usage_json 的 total_tokens。
-func (s *Store) attachSessionStats(ctx context.Context, items []agent.Session) {
+func (s *Store) attachSessionStats(ctx context.Context, items []agent.Session) error {
 	if len(items) == 0 {
-		return
+		return nil
 	}
-	// usage_json 为空串（非 assistant 消息落库值）时 json_extract 会抛
-	// malformed JSON 并中止整条聚合——必须先判空再提取（CASE 惰性求值短路），
-	// 否则统计整列静默归零。WHERE 顺带跳过两种都不是的行。
-	rows, err := s.db.QueryContext(ctx, `SELECT session_id,
+	type stat struct{ turns, tokens int }
+	stats := make(map[string]stat, len(items))
+	const chunkSize = 500
+	for start := 0; start < len(items); start += chunkSize {
+		end := min(start+chunkSize, len(items))
+		args := make([]any, end-start)
+		for i := start; i < end; i++ {
+			args[i-start] = items[i].ID
+		}
+		// usage_json 为空串（非 assistant 消息落库值）时 json_extract 会抛
+		// malformed JSON 并中止整条聚合——必须先判空再提取（CASE 惰性求值短路），
+		// 否则统计整列静默归零。WHERE 限定 session_id IN (...) 走 (session_id, seq) 索引。
+		query := `SELECT session_id,
 			SUM(CASE WHEN role = 'user' THEN 1 ELSE 0 END),
 			COALESCE(SUM(CASE WHEN usage_json != '' THEN CAST(COALESCE(json_extract(usage_json, '$.total.count'), json_extract(usage_json, '$.total_tokens')) AS INTEGER) ELSE 0 END), 0)
-			FROM agent_messages WHERE role = 'user' OR usage_json != '' GROUP BY session_id`)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	type stat struct{ turns, tokens int }
-	stats := map[string]stat{}
-	for rows.Next() {
-		var id string
-		var item stat
-		if err := rows.Scan(&id, &item.turns, &item.tokens); err != nil {
-			return
+			FROM agent_messages
+			WHERE session_id IN (` + sqlPlaceholders(len(args)) + `) AND (role = 'user' OR usage_json != '')
+			GROUP BY session_id`
+		rows, err := s.db.QueryContext(ctx, query, args...)
+		if err != nil {
+			return err
 		}
-		stats[id] = item
-	}
-	if err := rows.Err(); err != nil {
-		return
+		for rows.Next() {
+			var id string
+			var item stat
+			if err := rows.Scan(&id, &item.turns, &item.tokens); err != nil {
+				rows.Close()
+				return err
+			}
+			stats[id] = item
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
 	}
 	for index := range items {
 		if item, ok := stats[items[index].ID]; ok {
@@ -145,6 +160,7 @@ func (s *Store) attachSessionStats(ctx context.Context, items []agent.Session) {
 			items[index].TotalTokens = item.tokens
 		}
 	}
+	return nil
 }
 
 // GetAgentSession 返回单个会话（管理面/详情用；测试凭证已解密）。

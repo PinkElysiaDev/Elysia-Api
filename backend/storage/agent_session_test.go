@@ -238,6 +238,43 @@ func thinkingState(settings agent.Settings) string {
 	return "off"
 }
 
+func TestAttachSessionStatsScopedAndReturnsErrors(t *testing.T) {
+	store := newAgentTestStore(t)
+	ctx := t.Context()
+
+	s1, err := store.CreateAgentSession(ctx, AgentSessionUpsert{Title: "one"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := store.CreateAgentSession(ctx, AgentSessionUpsert{Title: "two"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ctx, s1.ID, "user", "hi", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ctx, s1.ID, "assistant", "ok", "m", []byte(`{"total_tokens":42}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ctx, s2.ID, "user", "hi2", "", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	items := []agent.Session{*s1}
+	if err := store.attachSessionStats(ctx, items); err != nil {
+		t.Fatalf("attachSessionStats: %v", err)
+	}
+	if items[0].UserTurns != 1 || items[0].TotalTokens != 42 {
+		t.Fatalf("stats = (%d, %d), want (1, 42)", items[0].UserTurns, items[0].TotalTokens)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := store.attachSessionStats(canceled, items); err == nil {
+		t.Fatal("attachSessionStats silently swallowed canceled context error")
+	}
+}
+
 func TestAgentSessionDraftRestoreRoundtrip(t *testing.T) {
 	ctx := context.Background()
 	store := newAgentTestStore(t)

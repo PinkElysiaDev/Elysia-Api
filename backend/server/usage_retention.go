@@ -52,9 +52,10 @@ const retentionOrphanGrace = 24 * time.Hour
 // 巡检退避与让步节奏:waiting(如 VACUUM checkpoint 忙)短退避重试,failed
 // 长退避;prune 批间让步给 usage 落库。
 const (
-	retentionWaitingRetryDelay = 5 * time.Second
-	retentionFailedRetryDelay  = 30 * time.Second
-	retentionYieldPause        = 10 * time.Millisecond
+	retentionWaitingRetryDelay   = 5 * time.Second
+	retentionFailedRetryDelay    = 30 * time.Second
+	retentionYieldPause          = 10 * time.Millisecond
+	retentionMaxNoProgressPasses = 3
 )
 
 func (r *usageRetention) start() {
@@ -222,12 +223,27 @@ func (r *usageRetention) pruneLogType(st *retentionStats, system bool, cleanupEr
 	}
 }
 
+func advanceReclaimNoProgress(freePages int64, prevFree *int64, noProgress *int) bool {
+	if *prevFree >= 0 && freePages >= *prevFree {
+		*noProgress++
+		if *noProgress >= retentionMaxNoProgressPasses {
+			return true
+		}
+	} else {
+		*noProgress = 0
+	}
+	*prevFree = freePages
+	return false
+}
+
 // reclaimFreePages 回收 auto_vacuum 空闲页直至清零,最后做一次 TRUNCATE
-// checkpoint;checkpoint 被并发读者占用(Busy)时标记受阻并留待下轮。
+// checkpoint;checkpoint 被并发读者占用(Busy)或连续零进展时标记受阻并留待下轮。
 func (r *usageRetention) reclaimFreePages(st *retentionStats) error {
 	ctx := r.ctx
 	st.Phase = "reclaim"
 	r.publish(*st)
+	prevFree := int64(-1)
+	noProgress := 0
 	for {
 		pages, err := r.store.UsageDBPageStats(ctx)
 		if err != nil {
@@ -237,6 +253,10 @@ func (r *usageRetention) reclaimFreePages(st *retentionStats) error {
 		r.publish(*st)
 		if pages.FreePages == 0 {
 			break
+		}
+		if advanceReclaimNoProgress(pages.FreePages, &prevFree, &noProgress) {
+			st.CheckpointBlocked = true
+			return nil
 		}
 		if err := r.store.ReclaimLogPages(ctx); err != nil {
 			return err

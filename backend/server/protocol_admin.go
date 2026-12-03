@@ -197,7 +197,7 @@ func (s *Server) adminSaveProtocolBinding(ctx context.Context, c *app.RequestCon
 }
 
 func (s *Server) checkProtocolBindingTarget(ctx context.Context, binding storage.ProtocolBinding) error {
-	groups := s.getGroups()
+	groups := s.getGroups(ctx)
 	if binding.Kind == "group" {
 		for _, group := range groups {
 			if group.ID != binding.GroupID {
@@ -882,7 +882,7 @@ func (s *Server) serveModelCatalog(ctx context.Context, c *app.RequestContext, c
 			s.writeIngressError(ctx, c, &builtin.GatewayError{Class: builtin.ErrorClassInvalidRequest, Status: http.StatusNotFound, Message: "protocol has no declared client catalog operation"})
 			return true
 		}
-		groups := s.getGroups()
+		groups := s.getGroups(ctx)
 		page := protocol.ModelPage{Models: make([]protocol.DiscoveredModel, 0, len(groups))}
 		for _, group := range groups {
 			if group.Enabled {

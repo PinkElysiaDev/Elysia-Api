@@ -216,11 +216,11 @@ func (s *Server) responses(ctx context.Context, c *app.RequestContext) {
 
 // validateModelGroup 验证模型组配置,失败返回按稳定错误分类组织的核心错误
 // (各线制的状态码/type/code 由分类派生;消息不暴露内部「组」概念)。
-func (s *Server) validateModelGroup(groupName string) (*config.ModelGroupConfig, *builtin.GatewayError) {
+func (s *Server) validateModelGroup(ctx context.Context, groupName string) (*config.ModelGroupConfig, *builtin.GatewayError) {
 	if groupName == "" {
 		return nil, &builtin.GatewayError{Class: builtin.ErrorClassInvalidRequest, Message: "model name is required"}
 	}
-	group := s.findGroupByName(groupName)
+	group := s.findGroupByName(ctx, groupName)
 	if group == nil || len(group.Models) == 0 {
 		// 组不存在与组内无可用模型对客户端同义:该模型不可用。
 		// 4xx 让 SDK/Codex 停止自动重试并正确提示。
@@ -898,7 +898,7 @@ func (s *Server) authMiddleware() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		s.pinIngress(c)
 		token := extractAccessToken(c)
-		accessToken, ok := s.findAccessToken(token)
+		accessToken, ok := s.findAccessToken(ctx, token)
 		message := ""
 		if !ok {
 			message = "Incorrect API key provided"
@@ -935,7 +935,7 @@ func (s *Server) dashboardAuthMiddleware() app.HandlerFunc {
 // All remote Agent surfaces share scope checks and WWW-Authenticate responses.
 func (s *Server) agentRemoteAuth() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		accessToken, ok := s.findAccessToken(extractAccessToken(c))
+		accessToken, ok := s.findAccessToken(ctx, extractAccessToken(c))
 		if !ok {
 			c.Header("WWW-Authenticate", `Bearer realm="elysia-agent"`)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, utils.H{"error": "invalid or missing API key"})
