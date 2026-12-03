@@ -114,5 +114,3 @@ Runner 固定 `-parallel=2`，普通层 `-p=1`、race 层 `-p=2`；`-p` 控制�
 ## 已知未覆盖
 
 - 与旧引擎的逐字节一致性、差分模糊测试。
-- A2A `message/send` 到 `completed` 的完整回合、WebSocket 会话回放、资源限额的恰好达到与超出一单位边界。
-- Agent 默认会话设置（思考关闭、档位为空）配 Gemini 后端时请求被映射以 `invalid thinking level` 拒绝；`TestAgentTurnAcrossPresetBackends` 显式开启思考绕开了它，是否影响真实绑定尚待确认。

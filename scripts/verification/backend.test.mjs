@@ -89,6 +89,16 @@ test('race full tier shards every non-server package and partitions all server t
   }
 })
 
+test('Dockerfile Go builder image matches backend/go.mod toolchain version', () => {
+  const goMod = readFileSync(new URL('../../backend/go.mod', import.meta.url), 'utf8')
+  const dockerfile = readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8')
+  const modMatch = goMod.match(/^go\s+(\d+\.\d+\.\d+)/m)
+  const dockerMatch = dockerfile.match(/^FROM\s+golang:(\d+\.\d+\.\d+)-/m)
+  assert.ok(modMatch, 'backend/go.mod must declare a patch-pinned Go version')
+  assert.ok(dockerMatch, 'Dockerfile must declare a patch-pinned golang builder image')
+  assert.equal(dockerMatch[1], modMatch[1], 'Dockerfile golang image must match backend/go.mod Go version')
+})
+
 test('invalid selection cannot silently run a smaller or unbounded suite', () => {
   for (const args of [['--suite=unknown'], ['--jobs=0'], ['--jobs=5'], ['--jobs=1.5'], ['--jobs=no'], ['--typo']]) {
     assert.throws(() => buildBackendTestPlan(args, {}, packages))
