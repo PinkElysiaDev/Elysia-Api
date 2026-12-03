@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { stopAgentTurn } from "./api";
 import { streamAgentEvents } from "./sse";
 import { agentUsageToTurn } from "./types";
 import type {
@@ -216,22 +217,63 @@ export function useAgentStream(
   const abortRef = useRef<AbortController | null>(null);
   const activeSessionRef = useRef<string | undefined>(sessionId);
   const optionsRef = useRef(options);
+  const pendingDeltaRef = useRef({ text: "", reasoning: "" });
+  const rafIdRef = useRef<number | null>(null);
+  const timerIdRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   optionsRef.current = options;
   activeSessionRef.current = sessionId;
 
+  const cancelScheduledFlush = useCallback(() => {
+    if (rafIdRef.current != null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    if (timerIdRef.current != null) {
+      clearTimeout(timerIdRef.current);
+      timerIdRef.current = null;
+    }
+  }, []);
+
+  const takePendingDeltas = useCallback(() => {
+    cancelScheduledFlush();
+    const { text, reasoning } = pendingDeltaRef.current;
+    pendingDeltaRef.current = { text: "", reasoning: "" };
+    return { text, reasoning };
+  }, [cancelScheduledFlush]);
+
+  const applyPendingDeltas = (
+    state: AgentLiveState,
+    pending: { text: string; reasoning: string },
+  ): AgentLiveState => {
+    if (!pending.text && !pending.reasoning) return state;
+    return {
+      ...state,
+      text: pending.text ? state.text + pending.text : state.text,
+      reasoning: pending.reasoning
+        ? state.reasoning + pending.reasoning
+        : state.reasoning,
+    };
+  };
+
   useEffect(() => {
-    // 会话切换重置现场。
+    // 会话切换重置现场并取消上一会话未落帧的增量缓冲。
     activeSessionRef.current = sessionId;
+    cancelScheduledFlush();
+    pendingDeltaRef.current = { text: "", reasoning: "" };
     setLive(initialState);
     return () => {
+      cancelScheduledFlush();
+      pendingDeltaRef.current = { text: "", reasoning: "" };
       abortRef.current?.abort();
       abortRef.current = null;
     };
-  }, [sessionId]);
+  }, [sessionId, cancelScheduledFlush]);
 
   const runStream = useCallback(
     (path: string, body: unknown) => {
       if (!sessionId) return;
+      cancelScheduledFlush();
+      pendingDeltaRef.current = { text: "", reasoning: "" };
       setLive((state) => ({
         ...initialState,
         running: true,
@@ -244,6 +286,28 @@ export function useAgentStream(
       const controller = new AbortController();
       abortRef.current = controller;
       const isCurrent = () => activeSessionRef.current === sessionId && abortRef.current === controller;
+      const flushBufferedDeltas = () => {
+        const pending = takePendingDeltas();
+        if (!pending.text && !pending.reasoning) return;
+        setLive((state) => (isCurrent() ? applyPendingDeltas(state, pending) : state));
+      };
+      const scheduleDeltaFlush = () => {
+        if (rafIdRef.current != null || timerIdRef.current != null) return;
+        const canUseRAF =
+          typeof requestAnimationFrame === "function" &&
+          (typeof document === "undefined" || document.visibilityState !== "hidden");
+        if (canUseRAF) {
+          rafIdRef.current = requestAnimationFrame(() => {
+            rafIdRef.current = null;
+            flushBufferedDeltas();
+          });
+        } else {
+          timerIdRef.current = setTimeout(() => {
+            timerIdRef.current = null;
+            flushBufferedDeltas();
+          }, 50);
+        }
+      };
       streamAgentEvents(
         `/api/admin/agent/sessions/${sessionId}${path}`,
         body,
@@ -251,6 +315,19 @@ export function useAgentStream(
           // 会话归属守卫：abort 只断流，已解析入队的事件还会派发一次——
           // 快速 A→B 切换的毫秒窗口内，A 的尾部事件不得混进 B 的现场/消息列表。
           if (!isCurrent()) return;
+          // 高频增量按渲染帧合并，避免每个分片都重跑全量 Markdown 解析。
+          if (
+            (event.type === "text_delta" || event.type === "reasoning_delta") &&
+            !event.message
+          ) {
+            if (event.type === "text_delta") {
+              pendingDeltaRef.current.text += event.delta ?? "";
+            } else {
+              pendingDeltaRef.current.reasoning += event.delta ?? "";
+            }
+            scheduleDeltaFlush();
+            return;
+          }
           // tool_result 事件直接携带落库消息，并不会再发送单独的 message
           // 事件。所有带消息的事件都即时并入时间线，不能等 turn_done 刷新。
           if (event.message) optionsRef.current.onMessage?.(event);
@@ -261,9 +338,11 @@ export function useAgentStream(
           ) {
             optionsRef.current.onSessionDirty?.();
           }
+          const pending = takePendingDeltas();
           setLive((state) => {
             if (!isCurrent()) return state;
-            const next = reduce(state, event);
+            const merged = applyPendingDeltas(state, pending);
+            const next = reduce(merged, event);
             // 落库与清理现场使用同一套逻辑，保留不带消息的旧事件兼容性。
             return event.message && event.type !== "message"
               ? reduce(next, { type: "message", message: event.message })
@@ -274,10 +353,13 @@ export function useAgentStream(
       ).catch((err: unknown) => {
         if (!isCurrent()) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
-        setLive((state) =>
-          isCurrent() && state.running
+        const pending = takePendingDeltas();
+        setLive((state) => {
+          if (!isCurrent()) return state;
+          const merged = applyPendingDeltas(state, pending);
+          return merged.running
             ? {
-                ...state,
+                ...merged,
                 running: false,
                 statusText: "",
                 error: {
@@ -285,21 +367,24 @@ export function useAgentStream(
                   retryable: true,
                 },
               }
-            : state,
-        );
+            : merged;
+        });
         optionsRef.current.onSessionDirty?.();
       }).then(() => {
         if (!isCurrent()) return;
+        const pending = takePendingDeltas();
         // 兜底：流结束（reader done / 连接断）但没收到 turn_done/error 终态
         // 时也必须退出 running，否则界面永卡「进行中」。
-        setLive((state) =>
-          isCurrent() && state.running
-            ? { ...state, running: false, statusText: "", toolCards: [] }
-            : state,
-        );
+        setLive((state) => {
+          if (!isCurrent()) return state;
+          const merged = applyPendingDeltas(state, pending);
+          return merged.running
+            ? { ...merged, running: false, statusText: "", toolCards: [] }
+            : merged;
+        });
       });
     },
-    [sessionId],
+    [sessionId, cancelScheduledFlush, takePendingDeltas],
   );
 
   const send = useCallback(
@@ -331,13 +416,14 @@ export function useAgentStream(
       // 先等后端 Stop 同步收尾（期间 error/turn_done 终态事件可经 SSE 到达
       // 并正常 reduce），再断开连接——反过来（先 abort）终态永远到不了，
       // live.running 挂死、界面卡「进行中」。
-      const { stopAgentTurn } = await import("./api");
       if (!isCurrent()) return;
       await stopAgentTurn(sessionId);
     } catch {
       /* 停止请求失败也要复位本地状态（onSessionDirty 会拉回真实状态） */
     } finally {
       if (isCurrent()) {
+        cancelScheduledFlush();
+        pendingDeltaRef.current = { text: "", reasoning: "" };
         controller?.abort();
         // 兜底复位：流可能已断（终态事件没到），不主动清 running 会永挂。
         setLive((state) =>
@@ -348,7 +434,7 @@ export function useAgentStream(
         optionsRef.current.onSessionDirty?.();
       }
     }
-  }, [sessionId]);
+  }, [sessionId, cancelScheduledFlush]);
 
   const dismissError = useCallback(() => {
     setLive((state) => ({ ...state, error: null }));

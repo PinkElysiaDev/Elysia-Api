@@ -129,13 +129,27 @@ const usageConfig: SWRConfiguration = {
   refreshInterval: POLL.USAGE,
 }
 
-/** 登录后探测 usage 序号：原子计数，无 SQL。序号变化才重拉 KPI/日志/图表。 */
+/** 登录后探测 usage 序号：原子计数，无 SQL。序号变化才重拉 KPI/日志/图表。
+ *  标签页隐藏时暂停 2 s 轮询，切回可见时立即补刷一次。 */
 export function useUsageLive() {
-  const { data } = useSWR('usage-seq', () => api.usageSeq(), {
+  const [visible, setVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  )
+  const { data, mutate } = useSWR('usage-seq', () => api.usageSeq(), {
     ...defaultConfig,
-    refreshInterval: POLL.SEQ,
+    refreshInterval: visible ? POLL.SEQ : 0,
     dedupingInterval: 1_000,
   })
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      const nextVisible = document.visibilityState !== 'hidden'
+      setVisible(nextVisible)
+      if (nextVisible) void mutate()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [mutate])
   const seq = data?.seq
   const prev = useRef<number | undefined>()
   useEffect(() => {
