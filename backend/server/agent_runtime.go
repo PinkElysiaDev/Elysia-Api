@@ -342,7 +342,7 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 	// 探针是真实上游调用：与 Agent 调用同一口径入账，费用可审计。
 	started := time.Now()
 	logConfig := s.usageLogConfig()
-	record := &usageRecord{RequestID: usageRequestID(started), StartedAt: started, KeyName: AgentUsageKeyName, RequestedModelGroup: model.Name, ModelName: model.Name, SourceID: model.SourceID, Platform: model.Platform, TargetFormat: entry.Binding.ProtocolID, UpstreamRevision: compiled.Hash(), RelayMode: agentRelayMode, Stream: agentTransport(entry.Binding, compiled) != protocol.HTTPJSON, StatusCode: http.StatusOK, bodyOpts: usageBodyOptions{maxBytes: logConfig.BodyMaxBytes, externalize: logConfig.ExternalizeMedia}}
+	record := &usageRecord{RequestID: usageRequestID(started), StartedAt: started, KeyName: AgentUsageKeyName, RequestedModelGroup: model.Name, ModelName: model.Name, SourceID: model.SourceID, Platform: model.Platform, TargetFormat: entry.Binding.ProtocolID, UpstreamRevision: compiled.Hash(), RelayMode: agentRelayMode, Stream: agentTransport(entry.Binding, compiled) != protocol.HTTPJSON, StatusCode: http.StatusOK, bodyOpts: usageBodyOptions{maxBytes: logConfig.BodyMaxBytes, externalize: logConfig.ExternalizeMedia, bodyOnErrorOnly: logConfig.BodyOnErrorOnly}}
 	record.assets = newAssetSink(record.RequestID)
 	defer func() {
 		record.EndedAt = time.Now()
@@ -498,7 +498,7 @@ func (caller *agentStreamCaller) callBoundProtocol(ctx context.Context, input ag
 	isStream := transport != protocol.HTTPJSON
 	started := time.Now()
 	logConfig := caller.server.usageLogConfig()
-	record := &usageRecord{RequestID: usageRequestID(started), StartedAt: started, KeyName: AgentUsageKeyName, RequestedModelGroup: input.Model, ModelName: model.Name, SourceID: model.SourceID, Platform: model.Platform, TargetFormat: entry.Binding.ProtocolID, UpstreamRevision: compiled.Hash(), RelayMode: agentRelayMode, Stream: isStream, StatusCode: http.StatusOK, bodyOpts: usageBodyOptions{maxBytes: logConfig.BodyMaxBytes, externalize: logConfig.ExternalizeMedia}}
+	record := &usageRecord{RequestID: usageRequestID(started), StartedAt: started, KeyName: AgentUsageKeyName, RequestedModelGroup: input.Model, ModelName: model.Name, SourceID: model.SourceID, Platform: model.Platform, TargetFormat: entry.Binding.ProtocolID, UpstreamRevision: compiled.Hash(), RelayMode: agentRelayMode, Stream: isStream, StatusCode: http.StatusOK, bodyOpts: usageBodyOptions{maxBytes: logConfig.BodyMaxBytes, externalize: logConfig.ExternalizeMedia, bodyOnErrorOnly: logConfig.BodyOnErrorOnly}}
 	record.assets = newAssetSink(record.RequestID)
 	if record.bodyOpts.maxBytes > 0 {
 		body, err := sonic.ConfigStd.Marshal(input)

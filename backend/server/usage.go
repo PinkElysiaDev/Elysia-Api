@@ -160,12 +160,16 @@ type usageRecord struct {
 	// StreamEventsCacheMax 条），recordUsage 物化为 ProviderResponse。
 	pendingStreamEvents    []json.RawMessage `json:"-"`
 	pendingStreamTruncated bool              `json:"-"`
+	// deferredSanitize 为 true 表示 bodyOnErrorOnly 开启期间仅保留了原始正文，
+	// 尚未执行 JSON 脱敏与媒体外置；确认落库正文前必须统一补做。
+	deferredSanitize bool `json:"-"`
 }
 
 // usageBodyOptions snapshots capture policy once per request; zero disables capture.
 type usageBodyOptions struct {
-	maxBytes    int
-	externalize bool
+	maxBytes        int
+	externalize     bool
+	bodyOnErrorOnly bool
 }
 
 const shortTokenHashCacheCapacity = 4096
@@ -216,7 +220,7 @@ func (s *Server) newUsageRecord(c *app.RequestContext, start time.Time, inputFor
 		KeyHash:     c.GetString("elysiaKeyHash"),
 		InputFormat: string(inputFormat),
 		StatusCode:  http.StatusOK,
-		bodyOpts:    usageBodyOptions{maxBytes: cfg.BodyMaxBytes, externalize: cfg.ExternalizeMedia},
+		bodyOpts:    usageBodyOptions{maxBytes: cfg.BodyMaxBytes, externalize: cfg.ExternalizeMedia, bodyOnErrorOnly: cfg.BodyOnErrorOnly},
 		assets:      newAssetSink(requestID),
 	}
 	return record
@@ -243,7 +247,20 @@ func (r *usageRecord) sanitizeBody(data []byte) usageBody {
 
 // sanitizeBodyText borrows immutable input only while cleaning; retained log
 // text and asset metadata own their storage before this call returns.
+// Under bodyOnErrorOnly, capture defers JSON parsing, redaction, and media
+// extraction until settlement confirms the record actually failed.
 func (r *usageRecord) sanitizeBodyText(input string) usageBody {
+	if r.bodyOpts.maxBytes == 0 || input == "" {
+		return usageBody{}
+	}
+	if r.bodyOpts.bodyOnErrorOnly {
+		r.deferredSanitize = true
+		return usageBody{Content: input}
+	}
+	return r.sanitizeBodyTextNow(input)
+}
+
+func (r *usageRecord) sanitizeBodyTextNow(input string) usageBody {
 	maxBytes := r.bodyOpts.maxBytes
 	if maxBytes == 0 || input == "" {
 		return usageBody{}
@@ -264,6 +281,55 @@ func (r *usageRecord) sanitizeBodyText(input string) usageBody {
 		body.Content = strings.Clone(body.Content)
 	}
 	return body
+}
+
+// finalizeDeferredBodies either discards all four bodies and pending capture
+// state (successful bodyOnErrorOnly requests) or runs any deferred redaction,
+// downstream body finalization, and stream event materialization.
+func (r *usageRecord) finalizeDeferredBodies(dropBodies bool) {
+	if dropBodies {
+		r.IncomingBody = usageBody{}
+		r.OutgoingBody = usageBody{}
+		r.ProviderResponse = usageBody{}
+		r.DownstreamResponse = usageBody{}
+		r.pendingStreamEvents = nil
+		r.pendingStreamTruncated = false
+		r.assets = assetSink{}
+		r.deferredSanitize = false
+		return
+	}
+	if r.assets.requestID == "" {
+		r.assets.requestID = r.RequestID
+	}
+	if r.deferredSanitize {
+		r.deferredSanitize = false
+		if r.IncomingBody.Content != "" {
+			truncated := r.IncomingBody.Truncated
+			r.IncomingBody = r.sanitizeBodyTextNow(r.IncomingBody.Content)
+			r.IncomingBody.Truncated = r.IncomingBody.Truncated || truncated
+		}
+		if r.OutgoingBody.Content != "" {
+			truncated := r.OutgoingBody.Truncated
+			r.OutgoingBody = r.sanitizeBodyTextNow(r.OutgoingBody.Content)
+			r.OutgoingBody.Truncated = r.OutgoingBody.Truncated || truncated
+		}
+		if r.ProviderResponse.Content != "" {
+			truncated := r.ProviderResponse.Truncated
+			r.ProviderResponse = r.sanitizeBodyTextNow(r.ProviderResponse.Content)
+			r.ProviderResponse.Truncated = r.ProviderResponse.Truncated || truncated
+		}
+		if r.DownstreamResponse.Content != "" {
+			r.DownstreamResponse = r.finalizeDownstreamBody(r.DownstreamResponse)
+		}
+	}
+	// 回读「返回下游」内容（第四段链路）：缓冲响应或流式写入的有界副本。
+	// 仅在还没显式设置过时回填，避免覆盖特殊路径手动赋的值。
+	// 物化后统一走 finalize（外置 + 最终截断）。
+	if r.downstream != nil && r.DownstreamResponse.Content == "" {
+		r.DownstreamResponse = r.finalizeDownstreamBody(r.downstream.downstreamBody())
+	}
+	// 流式路径的 ProviderResponse 在此一次性物化（捕获期只登记事件）。
+	r.materializeStreamEvents()
 }
 
 // finalizeDownstreamBody 处理第四段「返回下游」：tee 捕获的是流式原始字节，
@@ -338,7 +404,7 @@ func (r *usageRecord) materializeStreamEvents() {
 		return
 	}
 	if eventBytes, err := marshalUsageJSON(r.pendingStreamEvents); err == nil {
-		r.ProviderResponse = r.sanitizeBody(eventBytes)
+		r.ProviderResponse = r.sanitizeBodyTextNow(string(eventBytes))
 		r.ProviderResponse.Truncated = r.ProviderResponse.Truncated || r.pendingStreamTruncated
 	}
 }
@@ -408,18 +474,14 @@ func (s *Server) prepareUsageWrite(record *usageRecord) bool {
 	if record == nil {
 		return false
 	}
-	// 回读「返回下游」内容（第四段链路）：缓冲响应或流式写入的有界副本。
-	// 仅在还没显式设置过时回填，避免覆盖特殊路径手动赋的值。
-	// 物化后统一走 finalize（外置 + 最终截断）。
-	if record.downstream != nil && record.DownstreamResponse.Content == "" {
-		record.DownstreamResponse = record.finalizeDownstreamBody(record.downstream.downstreamBody())
-	}
-	// 流式路径的 ProviderResponse 在此一次性物化（捕获期只登记事件）。
-	record.materializeStreamEvents()
+	cfg := s.usageLogConfig()
 	// 日志持久化总开关（usageLog.persistEnabled，默认 true）：关闭后完全不落库。
-	if !s.usageLogConfig().PersistEnabled {
+	if !cfg.PersistEnabled || s.store == nil {
+		record.pendingStreamEvents = nil
+		record.pendingStreamTruncated = false
 		return false
 	}
+	record.finalizeDeferredBodies(cfg.BodyOnErrorOnly && record.Error == "")
 	if record.EndedAt.IsZero() {
 		record.EndedAt = time.Now()
 	}
@@ -427,10 +489,6 @@ func (s *Server) prepareUsageWrite(record *usageRecord) bool {
 		record.DurationMs = record.EndedAt.Sub(record.StartedAt).Milliseconds()
 	}
 
-	if s.store == nil {
-		// 无 store 的降级模式不再留存 usage（遗留面板已下线，无任何读取方）。
-		return false
-	}
 	record.writeGen = s.usageWriteGen.Load()
 	return true
 }
@@ -568,11 +626,7 @@ type assetSink struct {
 }
 
 func newAssetSink(requestID string) assetSink {
-	return assetSink{
-		requestID: requestID,
-		byHash:    make(map[string]int),
-		memo:      make(map[string]string),
-	}
+	return assetSink{requestID: requestID}
 }
 
 // Persistence owns asset metadata and shares immutable payloads. Capture-only
@@ -688,6 +742,9 @@ func (a *assetSink) registerMemo(raw, mime, ext, base64Payload string) string {
 	if !ok {
 		return raw
 	}
+	if a.memo == nil {
+		a.memo = make(map[string]string)
+	}
 	a.memo[fp] = placeholder
 	return placeholder
 }
@@ -706,6 +763,9 @@ func (a *assetSink) register(mime, ext, base64Payload string) (string, bool) {
 	if idx, ok := a.byHash[hash]; ok {
 		item := a.items[idx]
 		return assetPlaceholder(a.requestID, item.Hash, item.Ext), true
+	}
+	if a.byHash == nil {
+		a.byHash = make(map[string]int)
 	}
 	a.byHash[hash] = len(a.items)
 	// MIME/extension can be short slices of a complete data URL. Retained
@@ -1188,22 +1248,23 @@ func (s *Server) prepareUsageRecord(record *usageRecord) (storage.UsageRecordInp
 	cfg := s.usageLogConfig()
 	var assets []storage.UsageAsset
 	// bodyOnErrorOnly：成功请求的请求体没有排查价值，四段 body 与外置媒体
-	// 全部不落。错误在请求结束才确定，因此判定只能在持久化末端做——
-	// 捕获期仍照常提取占位符；成功请求只写元数据，不保存正文或媒体资产。
+	// 全部不落。捕获期只保留原始文本，确认失败或策略关闭后再惰性脱敏与外置。
 	if cfg.BodyOnErrorOnly && record.Error == "" {
-		record.IncomingBody = usageBody{}
-		record.OutgoingBody = usageBody{}
-		record.ProviderResponse = usageBody{}
-		record.DownstreamResponse = usageBody{}
-	} else if record.assets.count() > 0 {
-		var err error
-		assets, err = writeUsageAssets(s.usageAssetsRoot(), record.assets.items)
-		if err != nil {
-			record.RequestWarnings = append(record.RequestWarnings, "media attachment missing: "+err.Error())
-			s.logEvent("error").Str("request_id", record.RequestID).Err(err).Msg("failed to write usage assets")
+		record.finalizeDeferredBodies(true)
+	} else {
+		if record.deferredSanitize {
+			record.finalizeDeferredBodies(false)
 		}
-		if len(assets) > 0 {
-			record.RequestWarnings = append(record.RequestWarnings, fmt.Sprintf("%d media assets externalized", len(assets)))
+		if record.assets.count() > 0 {
+			var err error
+			assets, err = writeUsageAssets(s.usageAssetsRoot(), record.assets.items)
+			if err != nil {
+				record.RequestWarnings = append(record.RequestWarnings, "media attachment missing: "+err.Error())
+				s.logEvent("error").Str("request_id", record.RequestID).Err(err).Msg("failed to write usage assets")
+			}
+			if len(assets) > 0 {
+				record.RequestWarnings = append(record.RequestWarnings, fmt.Sprintf("%d media assets externalized", len(assets)))
+			}
 		}
 	}
 	payload, err := marshalUsageJSON(record)
