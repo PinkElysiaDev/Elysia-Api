@@ -16,7 +16,7 @@ The same PR added three more defects:
 
 `gatewayPlan` snapshots `clientModel` and `clientStructure` in `prepareGatewayRequest`, before any candidate is prepared. Everything after the conversion reads only the snapshot: the response alias (`responsePlan()`), the usage record's `systemStructure.before`, the candidate record and the session adapter, on the HTTP, WebSocket and record paths.
 
-The continuation takes its parent-node slice before the conversion (`prepareParentNodesSlice`). `WithOwnedInput()` is granted only when the group has one candidate, that slice is not retained (`retainsParentNodes()`), no recovery is needed and no cache synthesis applies; while the history is held, the conversion receives a request it may not rewrite.
+The continuation takes its parent digest before the conversion, while the request is still the client's (`takeParentDigest`), and keeps no nodes: the engine requires that the caller not read an adopted input after the conversion, and the conversion may indeed rewrite it in place. The digest is computed only for routes that declare continuation recovery on the response direction, because it walks and hashes the history. `WithOwnedInput()` is granted when the group has one candidate, no recovery is needed and no cache synthesis applies (`ownsConversionInput`).
 
 Since 2026-12-01 `tightenSetupGC` is called only from `initializeProtocolRuntime` (with a 40 / 48 MiB budget; see [the startup GC budget note](../performance/2026-11-30-startup-gc-budget-and-conversion-memo.en.md)). The A2A stream goroutine reports its panic through `logging.Error()`.
 
@@ -31,6 +31,8 @@ Candidates are keyed by a 16-byte digest of the API key (`credentialDigest`, the
 ## Testing
 
 - `TestGatewaySingleCandidateKeepsClientRequest` covers chat and Anthropic ingress with same- and cross-protocol upstreams. It requires the response `model` to be the requested group and the usage record's `systemStructure.before` to be the client's structure.
+- `TestGatewaySingleCandidateConversionOwnsRequest` locks the granting condition: a single-candidate request that carries content and has the client continuation carrier enabled still adopts its input; recovery, cache synthesis or several candidates keep it from adopting.
+- `TestGatewayContinuationParentIsTheClientHistory` serves a real gateway request (Anthropic ingress, Gemini upstream, a signed thinking block), opens the continuation envelope in the answer and requires `Parent` to be the digest of the request as the client sent it; with `takeParentDigest` turned into a no-op it fails with `continuation parent = ""`.
 - `TestSetupGCTighteningStaysOutsideServingHandlers` parses every non-test file of the package and requires the callers of `tightenSetupGC` to be exactly `initializeProtocolRuntime`: a source guard in the style of `internal/architecture`.
 - `TestA2AStreamPanicIsLoggedAtDefaultLevel` serves a handler whose event iterator panics, and requires the report at the default level and the `-32603` reply.
 - `TestShutdownFlushesQueuedUsage` queues 300 records across more than one batch and requires all of them persisted at shutdown.
@@ -41,6 +43,10 @@ Each was checked to fail on the unfixed code first; the request test does so wit
 
 **Restore the per-candidate `Clone()` before every conversion.** Rejected: it costs an allocation on the hot path that the rewrite removed.
 
+**Retain the parent-node slice before the conversion and withhold `WithOwnedInput()` while it is held.** This was the first realization of this note (`prepareParentNodesSlice` with `retainsParentNodes`), rejected on 2026-12-06. Every request with content retained the slice, so every single-candidate request fell back to the path that re-checks and copies its input. On the frozen harness the five same-protocol scenes lost 39–58% of their throughput against PR #101 as merged, with up to 3.4× the CPU per request. The in-process benchmark measures the conversion alone, and later engine work offset the loss on the cross-protocol scenes, so several stages in a row did not surface it.
+
+**Decode the client's raw body again and compute the digest only when it is needed.** Not done: a second decode has to carry the scope-resolver callback that runs routing and candidate collection, and the risk of a digest that differs from the first decode outweighs the hashing it saves. The cost on large requests remains; see Consequences.
+
 **Keep `tightenSetupGC` in the admin handlers with relaxed parameters.** Rejected: it still raises GC frequency for in-flight traffic.
 
 **Hash the `shortTokenHashCache` key.** Rejected: it defeats the cache, because the hash is the cached work.
@@ -48,5 +54,9 @@ Each was checked to fail on the unfixed code first; the request test does so wit
 ## Consequences
 
 The alias, the structure diagnostic and the continuation parent digest describe the client's request again. Admin saves no longer throttle inference, and an A2A stream panic is visible at the default log level. Each candidate lookup pays a few nanoseconds of hashing, and raw provider keys no longer sit in long-lived map keys. After many publications within one generation the conversion caches are rebuilt rather than grown without bound; rebuilding is cheap (`makeGatewayCandidate`). `shortTokenHashCache` still keeps raw tokens as keys, up to 4096 of them, and loses its whole history when it fills.
+
+Single-candidate requests adopt their input in place again. On 2026-12-06 the frozen harness compared this branch with PR #101 as merged over five rounds each; a change marked `*` has a 95% interval that contains zero. Throughput differs by −13.8%* to +0.3%* across the eight scenes, same-protocol streaming takes −14.8%* CPU and the image scene +30.6%. The price is one hash of the history per request on routes that declare response continuation recovery: too small to measure on short requests, about 0.7–0.8 ms per request for a 2 MiB image (a control binary with the digest disabled is back at the merged version's level) and about 0.42 MiB more allocation per request (+28%) for a 256 KiB history.
+
+In the same measurement the peak working set is 27–52% above the merged version, independently of the adoption: in the commit bisect `98839829` peaks where the merged version does (129 against 131 MiB), and the peak rises to 165–168 MiB only once `tightenSetupGC` leaves the admin handlers. The frozen harness seeds its model source, group and bindings through the admin API before the load, so the merged version was force-collected there; the branch waits for the first natural GC during the load and reaches a higher high-water mark. The peak does not follow the request count of a window (4,096 short requests and 256 history requests both peak near 185 MiB), so it is the high-water mark left between an admin operation and the next natural GC rather than retention that grows with requests; the idle live heap was not re-measured in this round.
 
 This note used to record one open observation: with a Gemini backend, the Agent's default session settings were rejected with `invalid thinking level`. It was resolved on 2026-12-01; see [two long-standing preset defects](2026-11-30-preset-thinking-and-system-guard.en.md) and [the tri-state thinking setting](../feature/2026-11-30-agent-thinking-tri-state.en.md).
