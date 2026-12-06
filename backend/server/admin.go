@@ -1102,7 +1102,6 @@ func (s *Server) usageAssetsUsage() usageAssetsUsage {
 		return nil
 	})
 
-	s.assetsUsageMu.Lock()
 	s.assetsUsage, s.assetsUsageAt = usage, time.Now()
 	return usage
 }

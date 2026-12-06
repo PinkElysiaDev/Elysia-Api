@@ -349,3 +349,39 @@ func TestReclaimFreePagesStopsOnZeroProgress(t *testing.T) {
 		t.Fatalf("zero-progress guard did not stop at cap: stopped=%v noProgress=%d", stopped, noProgress)
 	}
 }
+
+// GET /api/admin/usage/storage must answer on a cold asset-usage cache. The
+// cache-miss path once locked its mutex a second time before returning, which
+// hung the handler forever and kept the gateway from shutting down gracefully.
+func TestUsageStorageAnswersOnColdAssetCache(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	call := func() map[string]any {
+		t.Helper()
+		c, rec := adminProtocolContext(http.MethodGet, "/api/admin/usage/storage", "")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.adminUsageStorage(t.Context(), c)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("GET /api/admin/usage/storage did not answer on a cold asset-usage cache")
+		}
+		flushTestResponse(c)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+		}
+		return decodeAdminData(t, rec)
+	}
+	// The first call walks the attachment directory; the second is served from the cache.
+	for _, cached := range []bool{false, true} {
+		data := call()
+		if _, ok := data["assets"]; !ok {
+			t.Fatalf("cached=%v: response has no assets usage: %#v", cached, data)
+		}
+		if _, ok := data["writers"]; !ok {
+			t.Fatalf("cached=%v: response has no writer stats: %#v", cached, data)
+		}
+	}
+}
