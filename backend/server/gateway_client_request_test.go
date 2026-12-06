@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bytedance/sonic"
+	"github.com/elysia-api/backend/config"
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/storage"
 )
@@ -81,6 +83,88 @@ func TestGatewaySingleCandidateKeepsClientRequest(t *testing.T) {
 				t.Fatalf("structure before = %+v, want %+v", record.SystemStructure, test.wantBefore)
 			}
 		})
+	}
+}
+
+// A content-bearing request with continuation enabled must still let a
+// single-candidate conversion adopt it in place. Holding on to the request's
+// nodes for a later parent digest once switched every such request to the
+// copying path, which cost the same-protocol scenes about 40% of their
+// throughput. Recovery and cache synthesis keep reading the request, so they
+// still get their own copy.
+func TestGatewaySingleCandidateConversionOwnsRequest(t *testing.T) {
+	t.Parallel()
+	plan := &gatewayPlan{request: &protocol.Request{Content: []protocol.Node{{Kind: protocol.MessageNode}}}}
+	plan.candidates = []gatewayCandidate{{continuation: &gatewayContinuation{settings: protocol.ContinuationSettings{ClientCarrier: true}}}}
+	candidate := plan.candidates[0]
+	candidate.continuation.takeParentDigest(plan.request.Content)
+	if !ownsConversionInput(plan, candidate) {
+		t.Fatal("a single-candidate conversion does not adopt a request that carries content and a client-carrier continuation")
+	}
+	plan.carriers = []string{"carrier"}
+	if ownsConversionInput(plan, candidate) {
+		t.Fatal("a conversion that restores continuation carriers must not adopt the request")
+	}
+	plan.carriers, candidate.model = nil, config.ModelRef{CacheSynthesis: true}
+	if ownsConversionInput(plan, candidate) {
+		t.Fatal("a conversion that synthesizes cache breakpoints must not adopt the request")
+	}
+	candidate.model = config.ModelRef{}
+	plan.candidates = append(plan.candidates, gatewayCandidate{})
+	if ownsConversionInput(plan, candidate) {
+		t.Fatal("one of several candidates must not adopt the request")
+	}
+}
+
+// The parent sealed into a continuation is the digest of the request as the
+// client sent it. The conversion that produced the answer may have adopted and
+// rewritten that request in place, so the digest has to be taken before it runs.
+func TestGatewayContinuationParentIsTheClientHistory(t *testing.T) {
+	t.Parallel()
+	s, _ := newProtocolAdminTestServer(t)
+	activateDiscoveryPresets(t, s)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream, _ := service.Pin(protocol.PresetGeminiID)
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello","thoughtSignature":"signed-text"}]},"finishReason":"STOP"}]}`)
+	}))
+	defer provider.Close()
+	setupGatewayModel(t, s, upstream, provider.URL)
+	const body = `{"model":"group","max_tokens":100,"messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/gateway/"+protocol.PresetAnthropicID+"/v1/messages", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer gateway-test-token")
+	rec := httptest.NewRecorder()
+	serveTestHTTP(s.engine, rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("gateway: %d %s", rec.Code, rec.Body)
+	}
+	start := strings.Index(rec.Body.String(), protocol.ContinuationPrefix)
+	if start < 0 {
+		t.Fatalf("the answer carries no continuation: %s", rec.Body)
+	}
+	token := rec.Body.String()[start:]
+	if end := strings.IndexByte(token, '"'); end > 0 {
+		token = token[:end]
+	}
+	sealed, err := s.getContinuationCodec().Open(token, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingress, _ := service.Pin(protocol.PresetAnthropicID)
+	options := protocol.EvaluationContext{}
+	options.ResolveRequestScope = func(*protocol.Request) (protocol.Scope, error) { return protocol.Scope{}, nil }
+	sent, _, err := ingress.DecodeRequestText(t.Context(), body, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := (&gatewayContinuation{codec: s.getContinuationCodec()}).historyDigestNodes(slices.Values(sent.Content))
+	if sealed.Parent == "" || sealed.Parent != want {
+		t.Fatalf("continuation parent = %q, want the digest of the request as the client sent it (%q)", sealed.Parent, want)
 	}
 }
 

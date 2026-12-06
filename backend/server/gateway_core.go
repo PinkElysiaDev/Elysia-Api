@@ -341,6 +341,16 @@ func (s *Server) decodeGatewayRequest(ctx context.Context, c *app.RequestContext
 	return req, input, err
 }
 
+// ownsConversionInput reports whether a single-candidate conversion may adopt the
+// client's request in place. That skips the engine's semantic re-check and
+// normalized copy of the request, which is what keeps same-protocol forwarding
+// cheap. Everything read back afterwards is snapshotted before the conversion:
+// the client's model and structure on the plan, the continuation parent digest
+// on the candidate.
+func ownsConversionInput(plan *gatewayPlan, candidate gatewayCandidate) bool {
+	return len(plan.candidates) == 1 && !candidate.continuation.needsRecovery(plan.carriers) && !candidate.model.CacheSynthesis
+}
+
 func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, candidate gatewayCandidate, operationOptions protocol.EvaluationContext, history *continuationHistory) (_ gatewayCandidate, _ []protocol.ConversionIssue, err error) {
 	if plan.operation.Transport == protocol.WebSocket {
 		if err := protocol.CheckSessionCompatibility(plan.operation, candidate.operation); err != nil {
@@ -375,7 +385,7 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 		}()
 	}
 	if plan.operation.Transport != protocol.WebSocket && plan.request != nil {
-		candidate.continuation.prepareParentNodesSlice(plan.request.Content)
+		candidate.continuation.takeParentDigest(plan.request.Content)
 	}
 	restored := plan.request
 	if candidate.continuation.needsRecovery(plan.carriers) {
@@ -385,7 +395,7 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 		}
 	}
 	route := candidate.conversionContext(plan.ingress, false).WithOperation(operationOptions)
-	if len(plan.candidates) == 1 && !candidate.continuation.retainsParentNodes() && !candidate.continuation.needsRecovery(plan.carriers) && !candidate.model.CacheSynthesis {
+	if ownsConversionInput(plan, candidate) {
 		route = route.WithOwnedInput()
 	}
 	if plan.operation.Transport != protocol.WebSocket {

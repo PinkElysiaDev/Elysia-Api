@@ -22,7 +22,6 @@ type gatewayContinuation struct {
 	token                            string
 	ownerReady                       bool
 	owner, session, parent, scopeKey string
-	parentNodes                      []protocol.Node
 	scope                            protocol.Scope
 	identity                         protocol.Identity
 	settings                         protocol.ContinuationSettings
@@ -62,31 +61,23 @@ func (g *gatewayContinuation) needsRecovery(tokens []string) bool {
 	return g != nil && (len(tokens) > 0 || g.codec != nil && g.settings.Persist && g.session != "")
 }
 
-func (g *gatewayContinuation) prepareParentNodesSlice(nodes []protocol.Node) {
-	if g == nil || g.codec == nil || !g.settings.ClientCarrier && !(g.settings.Persist && g.session != "") {
+// takeParentDigest records the digest of the client's request history while the
+// request is still the client's. A single-candidate conversion may adopt and
+// rewrite the request in place, and the engine must not see the caller read it
+// afterwards, so the digest is taken here rather than from retained nodes.
+func (g *gatewayContinuation) takeParentDigest(nodes []protocol.Node) {
+	if g == nil || g.parent != "" || len(nodes) == 0 {
 		return
 	}
-	if g.parent == "" && len(nodes) > 0 {
-		g.parentNodes = nodes
-	}
-}
-
-// retainsParentNodes reports whether the client's request history is still held
-// for a later parent digest. An owned conversion would rewrite that history.
-func (g *gatewayContinuation) retainsParentNodes() bool {
-	return g != nil && len(g.parentNodes) != 0
-}
-
-func (g *gatewayContinuation) ensureParent() {
-	if g == nil || g.parent != "" || len(g.parentNodes) == 0 {
+	if g.codec == nil || !g.settings.ClientCarrier && !(g.settings.Persist && g.session != "") {
 		return
 	}
+	// Without response recovery for this route no captured node ever asks for
+	// the parent, and hashing the history would be wasted work.
 	if !g.conversion.HasContinuationRecovery(g.phase, g.route) {
-		g.parentNodes = nil
 		return
 	}
-	g.parent = g.historyDigestNodes(slices.Values(g.parentNodes))
-	g.parentNodes = nil
+	g.parent = g.historyDigestNodes(slices.Values(nodes))
 }
 
 func (g *gatewayContinuation) warning(reason string) error {
@@ -414,7 +405,6 @@ func (s *Server) captureContinuationNode(ctx context.Context, g *gatewayContinua
 		return g.warning("signature recovery requires the configured master key")
 	}
 	g.ensureOwnerScope()
-	g.ensureParent()
 	if !g.settings.ClientCarrier && !g.settings.Persist {
 		return g.warning("signature recovery is disabled")
 	}
