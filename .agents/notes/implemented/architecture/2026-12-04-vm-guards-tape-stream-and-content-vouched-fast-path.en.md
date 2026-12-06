@@ -6,9 +6,9 @@ Status: implemented
 
 After Stage 3 (`2026-12-02`), four structural gaps remained in the DSL 3 engine:
 
-- VM-tier presets (`openai-responses`, `google-generate-content`) still spent 5.5–6.7× more CPU and allocations than AOT-specialized presets (`openai-chat`, `anthropic`) on short requests. Two generic hotspots accounted for a large share of that overhead: `validateWrittenWire` re-scanned serialized output and entered the VM for wire assertions whose guards were statically decidable from the wire shape, and `vmTape.output` materialized an intermediate `jsonOutputNode` tree only to flatten it immediately into `jsonOutputParts`.
+- VM-tier presets (`openai-responses`, `google-generate-content`) still cost more than the AOT-specialized presets (`openai-chat`, `anthropic`) on short requests: about 4.5–5.6× the CPU and 7–7.8× the allocations. Two generic hotspots accounted for a large share of that overhead: `validateWrittenWire` re-scanned serialized output and entered the VM for wire assertions whose guards were statically decidable from the wire shape, and `vmTape.output` materialized an intermediate `jsonOutputNode` tree only to flatten it immediately into `jsonOutputParts`.
 - Custom or cloned protocols structurally identical to OpenAI Chat or Anthropic could not use `SameProtocolPassthrough`, because the Stage 3 voucher lived only on `protocolgen`-emitted codecs.
-- On streaming relays, `anthropic → chat` still paid ~31–45 ms/req and ~59.5k allocs/req because `encodeConvertedFrame` always captured `rangeOrigin` and `NativeEncodeAnthropicStreamEvent` bailed when `event.continuation != nil`, while steady Anthropic `thinking_delta` and `input_json_delta` frames still fell back to the VM mapping program.
+- On streaming relays, `anthropic → chat` still paid about 35 ms CPU, 24.7 MiB and 59.5k allocs per request (256 × 4 KiB fixture) because `encodeConvertedFrame` always captured `rangeOrigin` and `NativeEncodeAnthropicStreamEvent` bailed when `event.continuation != nil`, while steady Anthropic `thinking_delta` and `input_json_delta` frames still fell back to the VM mapping program.
 - An audit uncovered a pre-existing bug where `KernelGenericFlat` skipped `WireAssertion` evaluation on directions that declared assertions, plus dead code across `protocol`, `server`, and `webui`.
 
 ## Decision
@@ -21,21 +21,26 @@ After Stage 3 (`2026-12-02`), four structural gaps remained in the DSL 3 engine:
 
 ## Measurements
 
-Windows 11, Go 1.27.2, `GOMAXPROCS=2`, `benchmark-performance.mjs --execution=production --mode=measure` (Stage 4 baseline `2f11f167` → after VM steps `b564fc1b`):
+Windows 11, Go 1.27.2, `GOMAXPROCS=2`, production execution (`ELYSIA_CONVERSION_HTTP_EXECUTION=production`). The baseline `2f11f167` and the Stage 4 head `9d6f23a3` were each built as a test binary from a pristine source tree and run back to back in alternating order: 4,096 requests per repeat for the short cases (9 samples per side; 12–18 for `gemini-short` and the native-tier bisect) and 512 per repeat for the stream fixtures (9 samples per side); medians are reported.
+
+Process CPU time comes from the operating system, is quantized by the system clock, and drifts between sessions for the same code: on native-tier same-protocol short cases (about 0.15–0.2 ms/req) the drift reaches ±15–30%, and running the binaries of ten commits in alternation shows no step at any single commit. The table therefore treats only allocation counts and the CPU of the two stream directions as findings; for short cases it reports CPU as "no discernible change".
 
 | Scenario | CPU ms/req | Allocs/req | KiB/req |
 | --- | ---: | ---: | ---: |
-| `responses-short` | 1.068 → 0.824 (−22.8%) | 3,078 → 2,866 (−212) | 298.5 → 294.0 |
-| `gemini-short` | 0.946 → 0.916 (−3.2%) | 2,790 → 2,594 (−196) | 263.7 → 257.2 |
-| `chat-responses` | 0.824 → 0.427 (−48.2%) | 1,247 → 1,202 (−45) | — |
-| `stream256-cross` | 8.759 → 7.904 (−9.8%) | 20,973 → 20,769 (−204) | — |
-| `history256k` | 2.686 → 2.533 (−5.7%) | 6,401 → 6,142 (−259) | 1,575.3 → 1,565.8 |
+| `responses-short` | 0.965 → 0.992 (no discernible change) | 3,079 → 2,867 (−6.9%) | 298.0 → 294.9 |
+| `gemini-short` | 0.807 → 0.834 (no discernible change) | 2,785 → 2,594 (−6.9%) | 262.7 → 258.6 |
+| `chat-responses` | 0.534 → 0.504 (no discernible change) | 1,248 → 1,201 (−3.7%) | 140.1 → 139.7 |
+| `history256k` | 2.026 → 1.980 (no discernible change) | 6,399 → 6,141 (−4.0%) | 1,569.5 → 1,559.9 |
+| `chat-short` | within drift | 398 → 397 | 39.0 → 39.0 |
+| `anthropic-short` | within drift | 420 → 418 | 43.5 → 43.5 |
 
-Real-gateway stream flamegraph (`TestConversionFlamegraph`, 256 × 4 KiB SSE, `ELYSIA_CONVERSION_HTTP_EXECUTION=production`, `d8d60063`):
+Stream fixtures (256 frames):
 
 | Stream direction | CPU ms/req | KiB/req | Allocs/req |
 | --- | ---: | ---: | ---: |
-| `anthropic → chat` | 31.3 → 21.48 (−31.4%) | 25,400 → 19,055 (−25.0%) | 59,560 → 21,848 (−63.3%) |
+| `anthropic → chat`, 256 B frames | 18.10 → 7.48 (−58.7%) | 6,275 → 3,081 (−50.9%) | 57,924 → 20,148 (−65.2%) |
+| `anthropic → chat`, 4 KiB frames | 34.70 → 21.79 (−37.2%) | 25,307 → 19,091 (−24.6%) | 59,542 → 21,863 (−63.3%) |
+| `chat → anthropic`, 256 B frames (control) | 7.60 → 7.17 (no discernible change) | 3,141 → 3,123 | 20,971 → 20,771 (−1.0%) |
 
 ## Alternatives considered
 
@@ -43,4 +48,4 @@ Real-gateway stream flamegraph (`TestConversionFlamegraph`, 256 × 4 KiB SSE, `E
 
 ## Consequences
 
-Every VM-executed protocol benefits from compile-time assertion guard pruning and direct tape emission without bespoke Go codecs. Cloned Chat/Anthropic custom protocols with different IDs or endpoints automatically enter the same-protocol fast path while modified rule sets fall back safely. `anthropic → chat` streaming allocation count is now on par with `chat → anthropic`, and Anthropic thinking/tool-argument delta streams run natively.
+Every VM-executed protocol gets compile-time assertion guard pruning and direct tape emission without bespoke Go codecs: allocation counts drop 3.7–6.9% on the measured cases, while short-case CPU shows no discernible change. Cloned Chat/Anthropic custom protocols with different IDs or endpoints automatically enter the same-protocol fast path while modified rule sets fall back safely. `anthropic → chat` streaming drops sharply in CPU, allocation count and allocated bytes; its allocation count is on par with `chat → anthropic`, and Anthropic thinking/tool-argument delta streams run natively.

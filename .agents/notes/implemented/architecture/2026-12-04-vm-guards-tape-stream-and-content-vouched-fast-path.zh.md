@@ -6,9 +6,9 @@ Status: implemented
 
 第三阶段（`2026-12-02`）之后，DSL 3 引擎仍存在四处结构性缺口：
 
-- VM 档预置（`openai-responses`、`google-generate-content`）在短请求上的 CPU 与分配仍高于 AOT 原生档（`openai-chat`、`anthropic`）5.5–6.7×。其中两处通用热点占比显著：`validateWrittenWire` 仍反复重扫已写出字节并落回 VM 执行可静态判定的线协议断言；`vmTape.output` 先逐容器物化 `jsonOutputNode` 树，再立刻展平为 `jsonOutputParts`。
+- VM 档预置（`openai-responses`、`google-generate-content`）在短请求上仍高于 AOT 原生档（`openai-chat`、`anthropic`）：CPU 约 4.5–5.6×，分配次数约 7–7.8×。其中两处通用热点占比显著：`validateWrittenWire` 仍反复重扫已写出字节并落回 VM 执行可静态判定的线协议断言；`vmTape.output` 先逐容器物化 `jsonOutputNode` 树，再立刻展平为 `jsonOutputParts`。
 - 结构与 OpenAI Chat 或 Anthropic 完全一致的自定义/克隆协议无法走 `SameProtocolPassthrough`，因为第三阶段的担保位只写在 `protocolgen` 生成的编解码器上。
-- 流式转发中，`anthropic → chat` 每请求仍需 31–45 ms 与 59.5k 次分配（`encodeConvertedFrame` 无条件捕获 `rangeOrigin`，且 `NativeEncodeAnthropicStreamEvent` 在 `event.continuation != nil` 时过早放弃），Anthropic 稳态 `thinking_delta` 与 `input_json_delta` 也仍回退到 VM 映射。
+- 流式转发中，`anthropic → chat` 每请求仍需约 35 ms CPU、约 24.7 MiB 分配与 59.5k 次分配（256 帧 × 4 KiB 夹具；`encodeConvertedFrame` 无条件捕获 `rangeOrigin`，且 `NativeEncodeAnthropicStreamEvent` 在 `event.continuation != nil` 时过早放弃），Anthropic 稳态 `thinking_delta` 与 `input_json_delta` 也仍回退到 VM 映射。
 - 审计顺带暴露了既有缺陷：`KernelGenericFlat` 在声明了 `WireAssertion` 的方向上会绕过断言校验；同时各包存在已确认的死代码。
 
 ## Decision
@@ -21,21 +21,26 @@ Status: implemented
 
 ## Measurements
 
-Windows 11、Go 1.27.2、`GOMAXPROCS=2`，`benchmark-performance.mjs --execution=production --mode=measure`（第四阶段基线 `2f11f167` → VM 两步后 `b564fc1b`）：
+Windows 11、Go 1.27.2、`GOMAXPROCS=2`，生产执行路径（`ELYSIA_CONVERSION_HTTP_EXECUTION=production`）。基线 `2f11f167` 与第四阶段末 `9d6f23a3` 各自从干净源码树构建测试二进制，背靠背交替运行；短场景每轮 4,096 个请求（`gemini-short` 与原生档二分每侧 12–18 个样本，其余每侧 9 个），流式场景每轮 512 个、每侧 9 个，取中位数。
+
+进程 CPU 时间来自操作系统，按系统计时器量化，而且同一份代码在不同时段的读数会漂移：原生档同协议短场景（约 0.15–0.2 ms/请求）的漂移达 ±15–30%，把十个提交的二进制交替运行，在任何一处提交上都看不出台阶。所以下表只把分配次数和流式两个方向的 CPU 当作结论，短场景的 CPU 只报告「没有可辨变化」。
 
 | 场景 | CPU ms/请求 | 分配次数/请求 | KiB/请求 |
 | --- | ---: | ---: | ---: |
-| `responses-short` | 1.068 → 0.824（−22.8%） | 3,078 → 2,866（−212） | 298.5 → 294.0 |
-| `gemini-short` | 0.946 → 0.916（−3.2%） | 2,790 → 2,594（−196） | 263.7 → 257.2 |
-| `chat-responses` | 0.824 → 0.427（−48.2%） | 1,247 → 1,202（−45） | — |
-| `stream256-cross` | 8.759 → 7.904（−9.8%） | 20,973 → 20,769（−204） | — |
-| `history256k` | 2.686 → 2.533（−5.7%） | 6,401 → 6,142（−259） | 1,575.3 → 1,565.8 |
+| `responses-short` | 0.965 → 0.992（无可辨变化） | 3,079 → 2,867（−6.9%） | 298.0 → 294.9 |
+| `gemini-short` | 0.807 → 0.834（无可辨变化） | 2,785 → 2,594（−6.9%） | 262.7 → 258.6 |
+| `chat-responses` | 0.534 → 0.504（无可辨变化） | 1,248 → 1,201（−3.7%） | 140.1 → 139.7 |
+| `history256k` | 2.026 → 1.980（无可辨变化） | 6,399 → 6,141（−4.0%） | 1,569.5 → 1,559.9 |
+| `chat-short` | 漂移之内 | 398 → 397 | 39.0 → 39.0 |
+| `anthropic-short` | 漂移之内 | 420 → 418 | 43.5 → 43.5 |
 
-网关真实路径流式火焰图（`TestConversionFlamegraph`，256 × 4 KiB SSE，`ELYSIA_CONVERSION_HTTP_EXECUTION=production`，`d8d60063`）：
+流式夹具（256 帧）：
 
 | 流方向 | CPU ms/请求 | KiB/请求 | 分配次数/请求 |
 | --- | ---: | ---: | ---: |
-| `anthropic → chat` | 31.3 → 21.48（−31.4%） | 25,400 → 19,055（−25.0%） | 59,560 → 21,848（−63.3%） |
+| `anthropic → chat`，256 B 帧 | 18.10 → 7.48（−58.7%） | 6,275 → 3,081（−50.9%） | 57,924 → 20,148（−65.2%） |
+| `anthropic → chat`，4 KiB 帧 | 34.70 → 21.79（−37.2%） | 25,307 → 19,091（−24.6%） | 59,542 → 21,863（−63.3%） |
+| `chat → anthropic`，256 B 帧（对照） | 7.60 → 7.17（无可辨变化） | 3,141 → 3,123 | 20,971 → 20,771（−1.0%） |
 
 ## Alternatives considered
 
@@ -43,4 +48,4 @@ Windows 11、Go 1.27.2、`GOMAXPROCS=2`，`benchmark-performance.mjs --execution
 
 ## Consequences
 
-所有走 VM 的声明式协议均自动获得断言守卫剪枝与 tape 直出收益；仅修改 ID 或端点的 Chat/Anthropic 自定义克隆协议可自动享受同协议快路径，改过规则语义则安全回退；`anthropic → chat` 流式分配次数降至与 `chat → anthropic` 持平，且 Anthropic 思考/工具参数增量流全部原生化。
+所有走 VM 的声明式协议均自动获得断言守卫剪枝与 tape 直出：所测场景的分配次数下降 3.7%–6.9%，短场景的 CPU 没有可辨变化；仅修改 ID 或端点的 Chat/Anthropic 自定义克隆协议可自动享受同协议快路径，改过规则语义则安全回退；`anthropic → chat` 流式的 CPU、分配次数与分配字节数都大幅下降，分配次数与 `chat → anthropic` 持平，且 Anthropic 思考/工具参数增量流全部原生化。

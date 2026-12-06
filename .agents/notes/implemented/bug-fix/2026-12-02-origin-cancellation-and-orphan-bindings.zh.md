@@ -28,12 +28,12 @@ Status: implemented
 - REST 创建走 `createRemoteAgentSession`；面板创建保持不继承。新建与更新共用同一套设置校验；标题在创建时截断；更新不存在的会话返回 404（`UpdateSessionState` 包装 `agent.ErrSessionNotFound`）。`agent.ReconciledStatus` 是面板、远程列表与远程详情共用的状态对账规则。
 - 回滚调用 `Rollback`（对 schema 5 的修订它本就委托给 `Activate`，受影响的只有旧版修订），两个动作都清路由缓存。探测失败把状态与原因写进用量记录，`protocolErrorStatus` 是协议错误到 HTTP 状态的唯一映射。
 - 删除模型、删除组、清扫缺席模型时在同一事务里删除绑定。
-- 状态锁只保护状态；目录体积统计在锁内只走一遍；健康检查在首轮之后起定时器；每个源最多八个并发拉取。
+- 状态锁只保护状态；目录体积统计在进入时加锁并持有到返回，缓存未命中的调用方排队等同一次遍历；健康检查在首轮之后起定时器；每个源最多八个并发拉取。
 - 组更新在进入修改段时 `defer` 清缓存，任何出口都生效。
 
 ## Testing
 
-修复前确认失败的测试：`TestMCPOriginValidation`（前缀判断下伪造 Origin 通过）、`TestExecuteCalls_StopsBeforeNextToolAfterCancel`、`TestEmitTerminal_SurvivesCancelledContext`、`TestToolResultTurn_FollowsToolPreviewDirection`、`TestRemoteRESTAgentSessionEndpoints`（继承、400、404、状态对账）、`TestRemovingModelsAndGroupsRemovesTheirBindings`、`TestProtocolRevisionUsesDropIdleCounters`、`TestSetupGCTighteningStaysOutsideServingHandlers`（扩展为沿调用链检查）。`TestWebsocketSessionOperationStartsFromCleanDeadline` 覆盖截止时间的清理规则。用量缓存的 URL 解析检查没有可复现的失败：Hertz 在请求行解析阶段就拒绝了无法解析的请求目标，只加了错误检查。
+修复前确认失败的测试：`TestMCPOriginValidation`（前缀判断下伪造 Origin 通过）、`TestExecuteCalls_StopsBeforeNextToolAfterCancel`、`TestEmitTerminal_SurvivesCancelledContext`、`TestToolResultTurn_FollowsToolPreviewDirection`、`TestRemoteRESTAgentSessionEndpoints`（继承、400、404、状态对账）、`TestRemovingModelsAndGroupsRemovesTheirBindings`、`TestProtocolRevisionUsesDropIdleCounters`、`TestSetupGCTighteningStaysOutsideServingHandlers`（扩展为沿调用链检查）。`TestWebsocketSessionOperationStartsFromCleanDeadline` 覆盖截止时间的清理规则。`TestUsageStorageAnswersOnColdAssetCache` 直接调用 `adminUsageStorage`，要求冷缓存与热缓存两次调用都及时应答：没有其它测试触达 `GET /api/admin/usage/storage`（Playwright 套件模拟了管理接口），资产体积缓存里的自锁只有这条测试能发现。用量缓存的 URL 解析检查没有可复现的失败：Hertz 在请求行解析阶段就拒绝了无法解析的请求目标，只加了错误检查。
 
 ## Alternatives considered
 
