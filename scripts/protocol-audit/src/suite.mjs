@@ -17,8 +17,11 @@ import { atomicFile } from './report-file.mjs'
 import { cancellationProbe, assertCancellationRecord } from './cancellation.mjs'
 import { checkPersistence } from './persistence.mjs'
 import { readAuditProtocols, buildAuditSource, configureAuditSource, configureAuditRoute, buildAuditGatewayEndpoint } from './bindings.mjs'
+import { runConversion, planConversion, conversionGrid } from './conversion.mjs'
 
 export const groups = ['daily', 'protocol', 'sdk', 'errors', 'persistence', 'code']
+// The paid conversion matrix runs on its own and is not part of the default run.
+export const standaloneGroups = ['conversion']
 const toolDir = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const blocked = message => Object.assign(new Error(message), { code: 'blocked' })
 
@@ -35,17 +38,18 @@ export function checkReply(result, protocol, { stream = false, expectedText, req
 
 export function planSuite(input, group = 'all', configDir = process.cwd()) {
   assert.ok(input && typeof input === 'object' && !Array.isArray(input), 'Config must be an object')
-  const allowed = ['projectRoot', 'targets', 'codeChecks', 'concurrency', 'timeoutMs', 'maxResponseBytes', 'maxRequests', 'maxOutputTokens', 'requireUsage', 'scenarios', 'streams']
+  const allowed = ['projectRoot', 'targets', 'codeChecks', 'concurrency', 'timeoutMs', 'maxResponseBytes', 'maxRequests', 'maxOutputTokens', 'requireUsage', 'scenarios', 'streams', 'expandOnFailure', 'retryTransport']
   for (const key of Object.keys(input)) assert.ok(allowed.includes(key), `Unknown configuration field: ${key}`)
   assert.ok(Array.isArray(input.targets ?? []), 'targets must be an array')
-  assert.ok(group === 'all' || groups.includes(group), `Unknown group: ${group}; choose ${groups.join(', ')}`)
+  assert.ok(group === 'all' || groups.includes(group) || standaloneGroups.includes(group), `Unknown group: ${group}; choose ${[...groups, ...standaloneGroups].join(', ')}`)
   assert.ok(input.projectRoot === undefined || typeof input.projectRoot === 'string', 'projectRoot must be a path')
+  for (const name of ['expandOnFailure', 'retryTransport']) assert.ok(input[name] === undefined || typeof input[name] === 'boolean', `${name} must be a boolean`)
   let root = input.projectRoot ? resolve(configDir, input.projectRoot) : resolve(configDir)
   if (!input.projectRoot) {
     for (;;) { if (existsSync(join(root, 'backend', 'go.mod')) || dirname(root) === root) break; root = dirname(root) }
     if (!existsSync(join(root, 'backend', 'go.mod'))) root = resolve(toolDir, '../..')
   }
-  const { projectRoot: _, ...rest } = input
+  const { projectRoot: _, expandOnFailure, retryTransport, ...rest } = input
   const targets = (input.targets ?? []).map((t, i) => {
     assert.ok(t && typeof t === 'object' && !Array.isArray(t), `targets[${i}] must be an object`)
     return { id: `${t.protocol}-${i + 1}`, ...t }
@@ -61,13 +65,14 @@ export function planSuite(input, group = 'all', configDir = process.cwd()) {
       for (const field of ['model', 'apiKey']) assert.ok(!/^YOUR_/i.test(target[field] || ''), `${target.id}.${field} 仍为占位符，请填写真实值`)
     }
   }
-  return { root, groups: group === 'all' ? [...groups] : [group], api: { ...validated.config, targets: api.targets }, configDir }
+  return { root, groups: group === 'all' ? [...groups] : [group], api: { ...validated.config, targets: api.targets }, configDir, expandOnFailure: expandOnFailure !== false, retryTransport: retryTransport !== false }
 }
 
 function reportMarkdown(report) {
   const cell = value => String(value ?? '').replaceAll('|', '\\|').replace(/[\r\n]+/g, ' ').replaceAll('<', '&lt;')
   const lines = ['# 自动回归测试报告', '', `- 状态：${report.status}`, `- 开始：${report.startedAt}`, `- 项目提交：${report.project.commit || 'unknown'}${report.project.dirty ? '（含本地修改）' : ''}`, `- 分组：${report.groups.join(', ')}`, `- 结果（不含汇总项）：${JSON.stringify(report.counts)}`, '- [完整执行日志](run.log)', '', '| 用例 | 证据来源 | 状态 | 预期 | 实际 / 问题 | 详细日志 |', '|---|---|---|---|---|---|']
   for (const item of report.cases) lines.push(`| ${cell(item.id)}${item.summary ? '（汇总）' : ''} | ${cell(item.source)} | ${item.status} | ${cell(item.expected)} | ${cell(item.error?.message || item.actual || '')} | ${(item.evidence || []).map((p, i) => `[${i + 1}](${p})`).join(' ')} |`)
+  lines.push(...conversionGrid(report.cases))
   lines.push('', '## 失败及未完成项目', '')
   for (const item of report.cases.filter(c => !['passed', 'not_applicable'].includes(c.status))) {
     lines.push(`### ${cell(item.id)}`, '', `状态：${item.status}；${cell(item.error?.message || item.actual || '尚未完成')}`, '')
@@ -85,7 +90,7 @@ function reportMarkdown(report) {
   return lines.join('\n')
 }
 
-export async function runSuite(input, { group = 'all', configDir = process.cwd(), outputDir, signal, env = process.env, onProgress = () => {} } = {}) {
+export async function runSuite(input, { group = 'all', configDir = process.cwd(), outputDir, signal, env = process.env, onProgress = () => {}, only } = {}) {
   const plan = planSuite(input, group, configDir)
   const replyOptions = { requireUsage: plan.api.requireUsage }
   if (group !== 'code') for (const target of plan.api.targets) {
@@ -124,7 +129,13 @@ export async function runSuite(input, { group = 'all', configDir = process.cwd()
     if (signal?.aborted) { item.status = 'skipped'; item.actual = 'interrupted'; log(`END ${item.id} skipped: interrupted`); await save(); return false }
     await save(); const start = performance.now()
     try { item.actual = await currentCase.run(item, () => fn(item)) || '符合预期'; item.status = 'passed' }
-    catch (error) { item.status = error.code === 'blocked' ? 'blocked' : signal?.aborted ? 'skipped' : 'failed'; item.error = { code: error.code || error.name, message: error.message, stack: error.stack }; if (error.sdk) item.sdk = error.sdk; if (error.backendLog) await evidence('backend.log', error.backendLog, item); if (error.startupFailure) await evidence('startup-failure.json', error.startupFailure, item) }
+    catch (error) {
+      item.status = error.code === 'blocked' ? 'blocked' : error.code === 'not_applicable' ? 'not_applicable' : signal?.aborted ? 'skipped' : 'failed'
+      // A case that does not apply states why in its result; it is not a failure to list.
+      if (item.status === 'not_applicable') item.actual = error.message
+      else item.error = { code: error.code || error.name, message: error.message, stack: error.stack }
+      if (error.sdk) item.sdk = error.sdk; if (error.backendLog) await evidence('backend.log', error.backendLog, item); if (error.startupFailure) await evidence('startup-failure.json', error.startupFailure, item)
+    }
     if (item.error?.code === 'timeout' && source === 'source-code') item.status = 'incomplete'
     finishCompatibilityCoverage(item)
     if (['failed', 'incomplete'].includes(item.status)) {
@@ -149,14 +160,15 @@ export async function runSuite(input, { group = 'all', configDir = process.cwd()
     active.command = argv; active.cwd = cwd; active.exitCode = result.exitCode
     if (result.error) throw result.error
   }
-  async function http(path, body, { token = instance.panel, method, rawBody, expected, timeoutMs = plan.api.timeoutMs, requestSignal = signal, onChunk } = {}) {
+  async function http(path, body, { token = instance.panel, method, rawBody, expected, timeoutMs = plan.api.timeoutMs, requestSignal = signal, onChunk, record = true } = {}) {
     const active = currentCase.getStore()
     log(`HTTP START ${active.id} ${method || (body === undefined && rawBody === undefined ? 'GET' : 'POST')} ${path}`)
     const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, url = `${instance.baseUrl}${path}`
     const result = await exchange(url, body, headers, { ...plan.api, timeoutMs }, requestSignal, { method, rawBody, onChunk })
     const file = await evidence('http.json', { caseId: active.id, request: { url, method: method || (body === undefined && rawBody === undefined ? 'GET' : 'POST'), headers, body, rawBody }, response: { ...result, error: result.error?.message } })
     log(`HTTP END ${active.id} status=${result.status} elapsedMs=${result.elapsedMs} evidence=${file}${result.error ? ` error=${result.error.message}` : ''}`)
-    if (!path.startsWith('/api/admin/')) {
+    // A request the gateway refuses before recording a call has no record to wait for.
+    if (!path.startsWith('/api/admin/') && record) {
       const trace = await captureCall(result, { request: { body }, owner: active })
       ;(active.calls ||= []).push(trace)
       ;(active.httpStatuses ||= []).push(result.status)
@@ -387,6 +399,10 @@ export async function runSuite(input, { group = 'all', configDir = process.cwd()
           })
         }
       }
+      if (current === 'conversion') await runConversion({
+        api: plan.api, routes, instance, admin, http, check, captureCall, log, signal, env, report, outputDir, onProgress,
+        budget: { sent: 0, counts: 0 }, retry: plan.retryTransport,
+      }, planConversion({ targets: plan.api.targets, only, expand: plan.expandOnFailure }))
       if (current === 'protocol') await check(current, 'matrix', '所有渠道直连及四种客户端协议的转换场景分别通过', async item => {
         const path = join(outputDir, 'protocol')
         const config = { ...plan.api, codeChecks: [], ...(routes.length ? { gateway: { baseUrl: instance.baseUrl, apiKey: instance.token, routes } } : {}) }
@@ -437,13 +453,20 @@ export async function mainSuite(input, options) {
   const configDir = options.config ? dirname(resolve(options.config)) : process.cwd()
   const plan = planSuite(input, options.group || 'all', configDir)
   console.log(`Groups: ${plan.groups.join(', ')}\nProject: ${plan.root}\nConcurrency: ${plan.api.concurrency}`)
-  if (options.dryRun) { console.log(`Real channels: ${plan.api.targets.length}; automatic isolated Elysia backend. No requests or commands executed.`); return }
+  if (options.dryRun) {
+    console.log(`Real channels: ${plan.api.targets.length}; automatic isolated Elysia backend. No requests or commands executed.`)
+    if (plan.groups.includes('conversion')) {
+      const matrix = planConversion({ targets: plan.api.targets, only: options.only, expand: plan.expandOnFailure })
+      console.log(`Conversion plan: ${matrix.directions.length} directions, ${matrix.conversations.length} conversations (${matrix.paidRequests} paid requests), ${matrix.counts.length} count_tokens calls, ${matrix.rejects.length} refusals, ${matrix.strict.length} strict refusals.`)
+    }
+    return
+  }
   const outputDir = resolve(options.out || join(toolDir, 'results', `${new Date().toISOString().replaceAll(':', '-')}-${randomUUID().slice(0, 8)}`))
   console.log(`Report: ${join(outputDir, 'report.md')}\nLog: ${join(outputDir, 'run.log')}`)
   const controller = new AbortController(), abort = () => controller.abort()
   process.once('SIGINT', abort); process.once('SIGTERM', abort)
   try {
-    const report = await runSuite(input, { group: options.group || 'all', configDir, outputDir, signal: controller.signal, onProgress: console.log })
+    const report = await runSuite(input, { group: options.group || 'all', configDir, outputDir, signal: controller.signal, onProgress: console.log, only: options.only })
     console.log(`Report: ${join(outputDir, 'report.md')}\nResult: ${report.status}`)
     process.exitCode = report.status === 'passed' ? 0 : report.status === 'failed' ? 1 : report.status === 'interrupted' ? 130 : 2
   } finally { process.off('SIGINT', abort); process.off('SIGTERM', abort) }

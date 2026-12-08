@@ -9,11 +9,12 @@ async function main() {
   for (let i = 2; i < process.argv.length; i++) {
     const arg = process.argv[i]
     if (arg === '--help') {
-      console.log('Usage: node run.mjs [--config config.local.json] [--group all|daily|protocol|sdk|errors|persistence|code] [--out NEW_DIRECTORY] [--dry-run]\nDefault: all groups; real configured channels through an isolated Elysia backend. Node.js >=22.\nExit: 0 passed, 1 failed, 2 incomplete/configuration, 130 interrupted.')
+      console.log('Usage: node run.mjs [--config config.local.json] [--group all|daily|protocol|sdk|errors|persistence|code|conversion] [--only ingress:upstream,...] [--no-expand] [--out NEW_DIRECTORY] [--dry-run]\nDefault: all six groups; real configured channels through an isolated Elysia backend. "conversion" is the paid quick matrix on its own; --only narrows it to directions such as chat:anthropic. Node.js >=22.\nExit: 0 passed, 1 failed, 2 incomplete/configuration, 130 interrupted.')
       return
     }
     if (arg === '--dry-run') options.dryRun = true
-    else if (['--config', '--out', '--group'].includes(arg) && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) options[arg.slice(2)] = process.argv[++i]
+    else if (arg === '--no-expand') options.noExpand = true
+    else if (['--config', '--out', '--group', '--only'].includes(arg) && process.argv[i + 1] && !process.argv[i + 1].startsWith('--')) options[arg.slice(2)] = process.argv[++i]
     else throw new Error(`Unknown or incomplete option: ${arg}`)
   }
   if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('Node.js >=22 is required')
@@ -28,6 +29,7 @@ async function main() {
   let config
   try { config = options.config ? JSON.parse(await readFile(resolve(options.config), 'utf8')) : {} }
   catch (error) { throw new Error(error.code ? `Cannot read config (${error.code})` : 'Config is not valid JSON') }
+  if (options.noExpand) config.expandOnFailure = false
   const { mainSuite } = await import('./src/suite.mjs')
   await mainSuite(config, options)
 }
