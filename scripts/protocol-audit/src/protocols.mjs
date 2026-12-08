@@ -129,12 +129,15 @@ function checks(result) {
   }
 }
 
-function inspectObject(protocol, obj, result, { requireUsage, initial = false } = {}) {
+function inspectObject(protocol, obj, result, { requireUsage, initial = false, expectedModel } = {}) {
   const c = checks(result)
   if (!c.require(obj && typeof obj === 'object' && !Array.isArray(obj), '/', 'Expected a response object')) return
   if (obj.error) { c.require(false, '/error', typeof obj.error.message === 'string' ? obj.error.message : JSON.stringify(obj.error), 'api_error'); return }
   if (protocol === 'chat' || protocol === 'responses' || protocol === 'anthropic') {
     c.string(obj.id, '/id'); c.string(obj.model, '/model')
+    result.model = obj.model
+    // A relay answers with the model the client asked for, not the upstream name.
+    if (!initial && expectedModel !== undefined && typeof obj.model === 'string') c.require(obj.model === expectedModel, '/model', `Expected model ${expectedModel}; received ${obj.model}`, 'model_alias')
   }
   if (protocol === 'chat') {
     c.require(obj.object === 'chat.completion', '/object', 'Expected chat.completion')
@@ -204,6 +207,8 @@ function inspectObject(protocol, obj, result, { requireUsage, initial = false } 
     if (!c.array(obj.candidates, '/candidates') || !c.require(obj.candidates.length > 0, '/candidates', 'No candidates; inspect promptFeedback', 'empty_response')) return
     const candidate = obj.candidates.find(x => x?.index === 0) || obj.candidates[0]
     if (!c.object(candidate, '/candidates/0')) return
+    // Gemini names the model that answered inside each candidate.
+    if (typeof obj.modelVersion === 'string') result.model = obj.modelVersion
     c.string(candidate.finishReason, '/candidates/0/finishReason')
     if (candidate.finishReason !== 'STOP') c.require(false, '/candidates/0/finishReason', `Generation ended with ${candidate.finishReason}`, 'generation_stopped')
     if (!c.array(candidate.content?.parts, '/candidates/0/content/parts')) return
@@ -247,12 +252,12 @@ function addCall(result, id, name, args, path, { encoded = false, requireId = tr
   result.calls.push({ id, name, args })
 }
 
-export function inspectReply(protocol, raw, stream, requireUsage = true, { gatewayCompatibility = false } = {}) {
+export function inspectReply(protocol, raw, stream, requireUsage = true, { gatewayCompatibility = false, expectedModel } = {}) {
   const result = { issues: [], warnings: [], text: '', history: [], calls: [], usage: null }
   if (!stream) {
     let object
     try { object = JSON.parse(raw) } catch { throw new AuditError('invalid_json', 'Response is not valid JSON') }
-    inspectObject(protocol, object, result, { requireUsage })
+    inspectObject(protocol, object, result, { requireUsage, expectedModel })
     return result
   }
   const frames = parseSSE(raw)
@@ -306,7 +311,7 @@ export function inspectReply(protocol, raw, stream, requireUsage = true, { gatew
     }
     c.require(done && !!finish, '/', 'Stream ended without finish_reason and [DONE]', 'truncated_stream')
     if (tools.size) message.tool_calls = [...tools.values()]
-    inspectObject(protocol, { id, model, created, object: 'chat.completion', choices: [{ index: 0, message, finish_reason: finish }], usage }, result, { requireUsage })
+    inspectObject(protocol, { id, model, created, object: 'chat.completion', choices: [{ index: 0, message, finish_reason: finish }], usage }, result, { requireUsage, expectedModel })
   }
   if (protocol === 'responses') {
     let start, final, sequence = -1, text = ''
@@ -349,7 +354,7 @@ export function inspectReply(protocol, raw, stream, requireUsage = true, { gatew
         else if (after === undefined) c.require(false, path, 'Field is missing from final response', 'stream_missing_final_field')
         else c.require(before === after, path, 'Previously established field changed', 'stream_identity_changed')
       }
-      inspectObject(protocol, final, result, { requireUsage })
+      inspectObject(protocol, final, result, { requireUsage, expectedModel })
       if (text) c.require(text === result.text, '/output', 'Text deltas disagree with final output', 'stream_content_mismatch')
     }
   }
@@ -402,7 +407,7 @@ export function inspectReply(protocol, raw, stream, requireUsage = true, { gatew
         catch { c.require(false, `/content/${index}/input`, 'Malformed tool argument JSON') }
       }
       message.content = [...blocks.entries()].sort((a, b) => a[0] - b[0]).map(([, block]) => block)
-      inspectObject(protocol, message, result, { requireUsage })
+      inspectObject(protocol, message, result, { requireUsage, expectedModel })
     }
   }
   if (protocol === 'gemini') {
@@ -425,6 +430,8 @@ export function inspectReply(protocol, raw, stream, requireUsage = true, { gatew
   }
   return result
 }
+
+export { schema as auditToolSchema, tool as auditTool }
 
 export function inspectModels(protocol, raw, model) {
   let obj
