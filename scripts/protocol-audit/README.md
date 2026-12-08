@@ -53,8 +53,51 @@ node scripts/protocol-audit/run.mjs --group protocol
 | `errors` | 错误令牌、无效模型、非法 JSON、取消请求及恢复 |
 | `persistence` | 重启、修改配置、渠道启停、撤销令牌 |
 | `code` | 后端测试和 go vet；前端类型检查、ESLint 和构建 |
+| `conversion` | 快速转换矩阵：16 个方向的工具对话（JSON 与流式）、必须拒绝、strict 与 count_tokens；单独运行，见下一节 |
 
 不加 `--group` 就是全部。除单独的 `code` 组外，每个分组也都要求四种渠道配齐。仅 `code` 组不需要渠道配置；不运行 `sdk` 组就无需安装脚本的 SDK 依赖。代码检查仍需要项目自身的依赖。
+
+## 快速转换矩阵
+
+`conversion` 组用最少的付费请求检查网关的转换：4 个入口 × 4 个上游共 16 个方向，每个方向跑一段工具对话，JSON 与流式各一段。它单独运行，不属于不加 `--group` 的默认全量；原来的 `protocol` 组保持不变，仍是穷举矩阵。
+
+```sh
+# 16 个方向：计划 64 次付费请求（每段两轮），模型把调用拆到多轮时每多一轮多一次；另有不产生生成的拒绝、strict 与计数调用
+node scripts/protocol-audit/run.mjs --group conversion
+# 只跑列出的方向（入口:上游），用于复现单个失败
+node scripts/protocol-audit/run.mjs --group conversion --only chat:anthropic,responses:gemini
+# 只看计划和请求预算，不发请求
+node scripts/protocol-audit/run.mjs --group conversion --dry-run
+```
+
+**每段对话带着什么。** 第一轮请求里，系统指令带一个代号；历史开头有另一个代号，后面是六轮填充；历史中间是一段已经完成的并行交换：同一条 assistant 消息调用两次 `audit_echo`（value 3 和 4），各回填一个带代号的结果。最后一条用户消息是中文指令和一张纯色图片，请模型照做一次（value 7 和 8），然后只输出一行。并行交换放进客户端的历史，是因为模型未必在同一轮发出两次调用，而客户端回放两次同名调用及其结果，正是请求转换每次都要做对的事。
+
+**对话怎么进行。** 客户端像真实工具客户端一样循环：每轮把网关返回的 assistant 消息原样带回，为每个调用回填带代号的结果，直到模型给出文字回答，最多四轮。最终回答必须包含 `测试成功`、每个工具结果的代号、系统代号和历史代号。JSON 对话强制指定工具、不指定思考；流式对话显式开启低档思考、由模型自行选择工具，后续轮次带回思考历史。
+
+每次请求检查三层：
+
+- 上游接受：上游返回 2xx。
+- 发往上游的请求：取自网关的持久调用记录。系统代号、历史代号的位置、指令逐字不变、工具定义和图片字节，每一轮都必须到达上游；工具选择只在第一轮判定；客户端回放的每个调用和每个结果逐个核对，结果必须仍然对应同一个调用；客户端带回的签名思考必须重新到达上游（chat 上游不接受签名，由供应商自己裁决）；思考控制到达上游或有省略诊断。同协议方向还要求对话数组与客户端原样一致。
+- 客户端响应：结构、流的生命周期、用量和最终回答里的代号。JSON 响应的 `model` 必须等于请求的模型组名。
+
+图片是否经转换保持不变，以发往上游的字节逐字相同为准。模型对图片颜色的回答只记入观察：同一张纯红图片，有的模型直连时也会答成别的颜色。
+
+**警告。** 以下情况记警告、不判失败，一览表按类别计数，明细在 `report.json` 的 `warnings` 里：
+
+| 代号 | 含义 |
+|---|---|
+| `parallel_not_exercised` | 模型每轮只调用一次工具，响应方向的并行调用没有实际发生 |
+| `model_alias` | 流式分片或 Gemini 响应里的模型名是上游名，不是请求的模型组名 |
+| `carrier_not_returned` | 上游返回了签名思考，网关没有交还给客户端任何载体，下一轮无法带回 |
+| `error_conversion_failed` | 上游报错时，错误体没能转换成客户端协议，客户端只拿到笼统的错误 |
+
+**受阻与不适用。** 中继对某个模型没有可用通道时（503 且说明没有通道），该方向记为受阻而不是失败：这说的是渠道，不是转换；这样的请求不重试，也不会触发失败展开。计数是上游自己的操作：chat 与 responses 上游没有计数操作，网关必须明确拒绝；渠道不提供 count 端点时记为不适用。受阻和不适用都不算通过。
+
+**不产生生成的部分。** Responses 入口的 `store`、`include`、`previous_response_id` 和 Gemini 入口的阻断阈值，在适用的方向上必须被拒绝：返回 400、点到具体成员、没有上游请求。矩阵跑完后激活一条全局 strict 策略，有损请求必须被拒绝并记录诊断；它放在最后执行，临时实例随后销毁。Anthropic 与 Gemini 入口在生成之后各调用一次 count_tokens。
+
+**失败与抖动。** 某个方向失败时，只为它追加旧的独立场景（文本、系统、历史、中文、图片、自动工具，仅 JSON）和该渠道的直连对照，用来区分渠道问题与转换问题，`--no-expand` 关闭。超时、网络错误和 5xx、408、429 自动重试一次，两次尝试都写入证据并标记 `retried`。网关自己的拒绝（例如 `conversion_rejected`）和渠道没有通道不重试：重试只会为同一次生成再付一次费。配置里可用 `"expandOnFailure": false` 和 `"retryTransport": false` 关闭这两项。
+
+渠道没有声明 `"vision": true` 时，发往该渠道的对话不带图片，报告标为不适用。报告在用例表之后附一张 4×4 一览，每格是 JSON 对话与流式对话的状态，并列出免费用例的通过数和各类警告的次数。
 
 ## 暂停真实渠道时的本地 SDK 回放
 
@@ -149,6 +192,9 @@ node scripts/protocol-audit/run.mjs --dry-run
 
 # 指定配置或新的输出目录
 node scripts/protocol-audit/run.mjs --config /path/to/config.json --out /path/to/new-result
+
+# 快速转换矩阵只跑列出的方向；方向失败后不做展开
+node scripts/protocol-audit/run.mjs --group conversion --only chat:anthropic,responses:gemini --no-expand
 ```
 
 输出目录必须不存在。退出码：`0` 通过，`1` 有失败，`2` 配置错误或未完成，`130` 中断。
@@ -165,10 +211,12 @@ node scripts/protocol-audit/run.mjs --config /path/to/config.json --out /path/to
 | `projectRoot` | 自动查找源码目录 |
 | 渠道的 `id` | 自动生成；填写可让报告名称更容易辨认 |
 | `timeoutMs` | `180000`（3 分钟），单次 HTTP 请求总超时；SDK 和临时后端同步使用 |
-| `maxRequests` | `512`，所有渠道的 **protocol 组**共享请求上限；其他组另有调用 |
+| `maxRequests` | `512`，所有渠道的 **protocol 组**共享请求上限，也是 `conversion` 组的付费请求预算；其他组另有调用 |
 | `maxResponseBytes` | `16777216`（16 MiB），单次 HTTP 响应或代码日志上限；超限会失败并保存已收集的部分 |
 | `maxOutputTokens` | `32768`，单次生成预算；普通 HTTP、SDK 和工具后续轮次统一使用 |
 | `requireUsage` | `true`，协议与日常调用要求返回用量计数；Gemini 允许省略可选分项，已返回的计数仍须有效 |
+| `expandOnFailure` | `true`，快速转换矩阵里某个方向失败后，只为它追加独立场景和直连对照；`--no-expand` 等价于 `false` |
+| `retryTransport` | `true`，快速转换矩阵对超时、网络错误和 5xx、408、429 自动重试一次；网关自己的拒绝、渠道没有通道和其余 4xx 不重试 |
 | `scenarios` | `models`, `text`, `multiturn`, `tools`, `tools_auto`, `system`, `chinese`, `history`；影响 protocol 组 |
 | `streams` | `[false, true]`，protocol 和 sdk 组分别跑 JSON 与 SSE |
 | `codeChecks` | 省略使用内置代码检查；非空数组可替换 |

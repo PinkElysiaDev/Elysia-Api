@@ -59,6 +59,8 @@ See the [protocol audit tool](../scripts/protocol-audit/README.md) for commands,
 
 Establish direct-call baselines before comparing gateway JSON/SSE and tool rounds. Check semantic content, completion, hidden error events and usage even after HTTP success. Separate provider restrictions, client failures and conversion defects.
 
+For routine regression, start with the audit tool's `conversion` group: one JSON and one streaming tool conversation for each of the 16 directions, 64 paid requests by plan, checking the upstream request and the client reply on every round, plus must-reject, strict and count_tokens cases that generate nothing. A direction whose channel has no route is reported as blocked, not as a conversion failure. When a case fails or warns, narrow it down with the exhaustive `protocol` matrix and a direct-call baseline; the scope and the warning meanings are in the tool README under “快速转换矩阵”.
+
 For caching, fix the account, model and a sufficiently long stable prefix. Independently check nonzero reads/creation, streaming usage, and agreement between client output and SQLite. TTL, read refresh and explicit resource expiration need real elapsed time; not observing expiration does not prove unlimited retention. See [cache contracts](cache-usage-contracts.en.md).
 
 Unknown native extensions, cross-protocol resource references, signature recovery after client compression and provider-specific fields each need their own fixtures and endpoint checks. Success on one channel does not broaden a protocol's support claim.
