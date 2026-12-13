@@ -287,3 +287,30 @@ func TestSemanticEffectReasonExpression(t *testing.T) {
 		}
 	})
 }
+
+func TestContinuationNodeDigestNormalizesEmptyReasoningPayload(t *testing.T) {
+	t.Parallel()
+	absent := Node{Kind: ReasoningNode}
+	empty := Node{Kind: ReasoningNode, Payload: StringValue("")}
+	nonEmpty := Node{Kind: ReasoningNode, Payload: StringValue("thinking")}
+	nullPayload := Node{Kind: ReasoningNode, Payload: Value{raw: "null"}}
+
+	if ContinuationNodeDigest(absent) != ContinuationNodeDigest(empty) {
+		t.Fatal("absent and explicit empty-string reasoning payloads must share one continuation digest")
+	}
+	if !sameContinuationNode(&absent, &empty) {
+		t.Fatal("sameContinuationNode must treat absent and explicit empty-string reasoning payloads as unchanged")
+	}
+	if ContinuationNodeDigest(absent) == ContinuationNodeDigest(nonEmpty) || sameContinuationNode(&absent, &nonEmpty) {
+		t.Fatal("non-empty reasoning payload must remain distinct from empty reasoning")
+	}
+	if ContinuationNodeDigest(absent) == ContinuationNodeDigest(nullPayload) {
+		t.Fatal("null reasoning payload must remain distinct from empty/absent reasoning")
+	}
+
+	textAbsent := Node{Kind: TextNode}
+	textEmpty := Node{Kind: TextNode, Payload: StringValue("")}
+	if ContinuationNodeDigest(textAbsent) == ContinuationNodeDigest(textEmpty) {
+		t.Fatal("text nodes must not conflate absent and empty-string payloads")
+	}
+}

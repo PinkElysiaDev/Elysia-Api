@@ -115,10 +115,24 @@ func NewContinuationID() (string, error) {
 	return hex.EncodeToString(raw[:]), nil
 }
 
+// hasSignificantReasoningPayload reports whether a reasoning node carries
+// non-empty visible payload text. Absent and explicit empty-string payloads
+// are semantically equivalent across target wire normalizations.
+func hasSignificantReasoningPayload(node Node) bool {
+	return !node.Payload.IsZero() && !node.Payload.IsString("")
+}
+
+func normalizeContinuationReasoningPayload(node *Node) {
+	if node.Kind == ReasoningNode && !hasSignificantReasoningPayload(*node) {
+		node.Payload = Value{}
+	}
+}
+
 // ContinuationNodeDigest excludes adapter provenance and presentation IDs.
 // Actual text, media, arguments and call identity must match exactly.
 func ContinuationNodeDigest(node Node) string {
 	node = CanonicalReasoning(node)
+	normalizeContinuationReasoningPayload(&node)
 	node.ID, node.Status, node.Role = Value{}, Value{}, Value{}
 	node.Source, node.Native = nil, nil
 	node.Resources = nil
@@ -130,6 +144,7 @@ func ContinuationNodeDigest(node Node) string {
 		clean = func(nodes []Node) {
 			for i := range nodes {
 				n := &nodes[i]
+				normalizeContinuationReasoningPayload(n)
 				n.ID, n.Status, n.Role = Value{}, Value{}, Value{}
 				n.Source, n.Native, n.Resources, n.Cache, n.Attributes = nil, nil, nil, nil, nil
 				clean(n.Children)
@@ -1087,6 +1102,8 @@ func sameContinuationNode(left, right *Node) bool {
 		return left == nil && right == nil
 	}
 	a, b := CanonicalReasoning(*left), CanonicalReasoning(*right)
+	normalizeContinuationReasoningPayload(&a)
+	normalizeContinuationReasoningPayload(&b)
 	if a.Kind != b.Kind || a.ReasoningForm != b.ReasoningForm ||
 		!equalValues(a.Payload, b.Payload) || !equalValues(a.CallID, b.CallID) || !equalValues(a.Name, b.Name) {
 		return false

@@ -878,3 +878,170 @@ func TestGeminiIngressResponsesEncryptedReasoningJSONAndSSE(t *testing.T) {
 		})
 	}
 }
+
+func TestAnthropicIngressResponsesEmptyEncryptedReasoningToolRoundtrip(t *testing.T) {
+	t.Parallel()
+	const (
+		jsonEncrypted = "enc_empty_reasoning_json_v1"
+		sseEncrypted  = "enc_empty_reasoning_sse_v1"
+	)
+	for _, isStream := range []bool{false, true} {
+		mode := "json"
+		if isStream {
+			mode = "sse"
+		}
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			s, _ := newProtocolAdminTestServer(t)
+			activateDiscoveryPresets(t, s)
+			service, err := s.protocolService()
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream, ok := service.Pin(protocol.PresetResponsesID)
+			if !ok {
+				t.Fatal("missing openai-responses preset")
+			}
+			ingress, ok := service.Pin(protocol.PresetAnthropicID)
+			if !ok {
+				t.Fatal("missing anthropic preset")
+			}
+			encryptedToken := jsonEncrypted
+			if isStream {
+				encryptedToken = sseEncrypted
+			}
+			var calls atomic.Int32
+			var capturedTurn2Req string
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := calls.Add(1)
+				raw, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(raw), protocol.ContinuationPrefix) {
+					t.Errorf("gateway continuation carrier leaked upstream on call %d: %s", call, string(raw))
+				}
+				if call == 2 {
+					capturedTurn2Req = string(raw)
+				}
+				if isStream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if call == 1 {
+						frames := []string{
+							`{"type":"response.created","sequence_number":0,"response":{"id":"resp_e1","object":"response","status":"in_progress","model":"upstream-model","output":[]}}`,
+							`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"rs_e1","summary":[],"content":[]}}`,
+							fmt.Sprintf(`{"type":"response.output_item.done","sequence_number":2,"output_index":0,"item":{"type":"reasoning","id":"rs_e1","summary":[],"content":[],"encrypted_content":%q}}`, encryptedToken),
+							`{"type":"response.output_item.added","sequence_number":3,"output_index":1,"item":{"type":"function_call","id":"fc_e1","call_id":"call_e1","name":"get_weather","arguments":"","status":"in_progress"}}`,
+							`{"type":"response.function_call_arguments.delta","sequence_number":4,"item_id":"fc_e1","output_index":1,"delta":"{\"city\":\"Kyoto\"}"}`,
+							`{"type":"response.function_call_arguments.done","sequence_number":5,"item_id":"fc_e1","output_index":1,"arguments":"{\"city\":\"Kyoto\"}"}`,
+							`{"type":"response.output_item.done","sequence_number":6,"output_index":1,"item":{"type":"function_call","id":"fc_e1","call_id":"call_e1","name":"get_weather","arguments":"{\"city\":\"Kyoto\"}","status":"completed"}}`,
+							fmt.Sprintf(`{"type":"response.completed","sequence_number":7,"response":{"id":"resp_e1","object":"response","status":"completed","model":"upstream-model","output":[{"type":"reasoning","id":"rs_e1","summary":[],"content":[],"encrypted_content":%q},{"type":"function_call","id":"fc_e1","call_id":"call_e1","name":"get_weather","arguments":"{\"city\":\"Kyoto\"}","status":"completed"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`, encryptedToken),
+						}
+						for _, frame := range frames {
+							_, _ = io.WriteString(w, "data: "+frame+"\n\n")
+						}
+						return
+					}
+					frames := []string{
+						`{"type":"response.created","sequence_number":0,"response":{"id":"resp_e2","object":"response","status":"in_progress","model":"upstream-model","output":[]}}`,
+						`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_e2","role":"assistant","status":"in_progress","content":[]}}`,
+						`{"type":"response.content_part.added","sequence_number":2,"item_id":"msg_e2","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}`,
+						`{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_e2","output_index":0,"content_index":0,"delta":"Cloudy 18C"}`,
+						`{"type":"response.output_text.done","sequence_number":4,"item_id":"msg_e2","output_index":0,"content_index":0,"text":"Cloudy 18C"}`,
+						`{"type":"response.content_part.done","sequence_number":5,"item_id":"msg_e2","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Cloudy 18C"}}`,
+						`{"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"message","id":"msg_e2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Cloudy 18C"}]}}`,
+						`{"type":"response.completed","sequence_number":7,"response":{"id":"resp_e2","object":"response","status":"completed","model":"upstream-model","output":[{"type":"message","id":"msg_e2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Cloudy 18C"}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}}`,
+					}
+					for _, frame := range frames {
+						_, _ = io.WriteString(w, "data: "+frame+"\n\n")
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if call == 1 {
+					_, _ = io.WriteString(w, fmt.Sprintf(`{"id":"resp_e1","object":"response","status":"completed","model":"upstream-model","output":[{"type":"reasoning","id":"rs_e1","summary":[],"content":[],"encrypted_content":%q},{"type":"function_call","id":"fc_e1","call_id":"call_e1","name":"get_weather","arguments":"{\"city\":\"Kyoto\"}","status":"completed"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`, encryptedToken))
+					return
+				}
+				_, _ = io.WriteString(w, `{"id":"resp_e2","object":"response","status":"completed","model":"upstream-model","output":[{"type":"message","id":"msg_e2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Cloudy 18C"}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}`)
+			}))
+			defer provider.Close()
+			setupGatewayModel(t, s, upstream, provider.URL)
+			enableGatewayTestModelTools(t, s)
+
+			callAnthropic := func(body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, "/gateway/anthropic-messages/v1/messages", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer gateway-test-token")
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				serveTestHTTP(s.engine, rec, req)
+				return rec
+			}
+
+			turn1Body := fmt.Sprintf(`{"model":"group","max_tokens":128,"stream":%t,"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}],"messages":[{"role":"user","content":"Weather in Kyoto?"}]}`, isStream)
+			first := callAnthropic(turn1Body)
+			if first.Code != http.StatusOK || first.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+				t.Fatalf("turn 1 failed: HTTP %d trailer=%q body=%s", first.Code, first.Result().Trailer.Get(gatewayStreamErrorTrailer), first.Body.String())
+			}
+
+			var assistantContent json.RawMessage
+			if isStream {
+				scope := protocol.Scope{Provider: "fixture", Account: "fixture", Model: "group"}
+				response := collectPackageGatewayReply(t, ingress, first, true, scope)
+				wire, err := ingress.EncodeResponse(t.Context(), response, protocol.EvaluationContext{Scope: scope})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var decoded struct {
+					Content json.RawMessage `json:"content"`
+				}
+				if err := sonic.ConfigStd.Unmarshal(wire, &decoded); err != nil {
+					t.Fatal(err)
+				}
+				assistantContent = decoded.Content
+			} else {
+				var decoded struct {
+					Content []struct {
+						Type      string `json:"type"`
+						Signature string `json:"signature"`
+					} `json:"content"`
+					RawContent json.RawMessage
+				}
+				var rawResp struct {
+					Content json.RawMessage `json:"content"`
+				}
+				if err := sonic.ConfigStd.Unmarshal(first.Body.Bytes(), &rawResp); err != nil {
+					t.Fatal(err)
+				}
+				if err := sonic.ConfigStd.Unmarshal(rawResp.Content, &decoded.Content); err != nil {
+					t.Fatal(err)
+				}
+				carrierIdx, toolUseIdx := -1, -1
+				for i, block := range decoded.Content {
+					if block.Type == "thinking" && strings.HasPrefix(block.Signature, protocol.ContinuationPrefix) && carrierIdx == -1 {
+						carrierIdx = i
+					}
+					if block.Type == "tool_use" && toolUseIdx == -1 {
+						toolUseIdx = i
+					}
+				}
+				if carrierIdx == -1 || toolUseIdx == -1 || carrierIdx > toolUseIdx {
+					t.Fatalf("expected thinking carrier before tool_use in JSON response, got carrierIdx=%d toolUseIdx=%d content=%s", carrierIdx, toolUseIdx, string(rawResp.Content))
+				}
+				assistantContent = rawResp.Content
+			}
+
+			if !strings.Contains(string(assistantContent), protocol.ContinuationPrefix) {
+				t.Fatalf("expected continuation carrier in assistant content: %s", string(assistantContent))
+			}
+
+			turn2Body := fmt.Sprintf(`{"model":"group","max_tokens":128,"stream":%t,"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}],"messages":[{"role":"user","content":"Weather in Kyoto?"},{"role":"assistant","content":%s},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_e1","content":"18C cloudy"}]}]}`, isStream, string(assistantContent))
+			second := callAnthropic(turn2Body)
+			if second.Code != http.StatusOK || second.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+				t.Fatalf("turn 2 failed: HTTP %d trailer=%q body=%s", second.Code, second.Result().Trailer.Get(gatewayStreamErrorTrailer), second.Body.String())
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("expected 2 upstream calls, got %d", calls.Load())
+			}
+			if !strings.Contains(capturedTurn2Req, fmt.Sprintf(`"encrypted_content":%q`, encryptedToken)) {
+				t.Fatalf("expected restored encrypted_content %q in upstream turn 2 request, got: %s", encryptedToken, capturedTurn2Req)
+			}
+		})
+	}
+}

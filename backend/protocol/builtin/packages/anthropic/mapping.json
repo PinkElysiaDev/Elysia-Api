@@ -49965,11 +49965,6 @@
                 "op": "concat",
                 "items": [
                   {
-                    "op": "read",
-                    "from": "input",
-                    "path": "/content"
-                  },
-                  {
                     "op": "map",
                     "source": {
                       "op": "read",
@@ -49994,6 +49989,11 @@
                         }
                       }
                     }
+                  },
+                  {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/content"
                   }
                 ]
               }
