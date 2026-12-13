@@ -114,8 +114,8 @@ async function runConversation(ctx, item, task, keep) {
       item.providerErrors = failure.failures
       throw new AuditError('http_error', failure.message)
     }
-    // A JSON reply names the requested group. What a stream or Gemini names is recorded as a warning.
-    const reply = inspectReply(ingress, result.raw, task.stream, ctx.api.requireUsage, { gatewayCompatibility: true, expectedModel: task.stream ? undefined : route.model })
+    // Both JSON and SSE replies must name the requested client model group alias.
+    const reply = inspectReply(ingress, result.raw, task.stream, ctx.api.requireUsage, { gatewayCompatibility: true, expectedModel: route.model })
     item.observation.rounds = round
     item.issues.push(...reply.issues); item.warnings.push(...reply.warnings)
     if (reply.model && reply.model !== route.model && !item.warnings.some(warning => warning.code === 'model_alias') && !item.issues.some(issue => issue.code === 'model_alias')) item.warnings.push({ code: 'model_alias', path: '', message: `The reply names model ${reply.model}; the client asked for ${route.model}` })
@@ -228,7 +228,7 @@ async function expandFailures(ctx, plan) {
     const outputDir = join(ctx.outputDir, 'expand', target.id)
     const result = await (ctx.runAudit ?? runAudit)({ ...ctx.api, scenarios: expansionScenarios, streams: [false], codeChecks: [], maxRequests: Math.max(0, ctx.api.maxRequests - ctx.budget.sent), targets: [target], gateway: { baseUrl: ctx.instance.baseUrl, apiKey: ctx.instance.token, protocols: ingresses, routes: [route] } }, {
       outputDir, env: ctx.env, signal: ctx.signal,
-      onExchange: (task, round, request, response) => task.kind === 'gateway' ? ctx.captureCall(response, { request, round, protocol: task.protocol, taskId: task.id }) : undefined,
+      onExchange: ({ task, round, request, response }) => task.kind === 'gateway' ? ctx.captureCall(response, { request, round, protocol: task.protocol, taskId: task.id }) : undefined,
       onProgress: progress => ctx.onProgress(`${progress.status}: expand ${progress.id}${progress.issues.length ? ` — ${progress.issues[0].message}` : ''}`),
     })
     ctx.budget.sent += result.requestsSent

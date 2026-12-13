@@ -10,11 +10,11 @@ test('reported Gemini safety controls are diagnosed while blocking requirements 
       const accepted = cases.find(c => c.name === `original-gemini-safety-${suffix}`)
       assert.deepEqual(accepted.body.safetySettings, geminiDisabledSafetySettings)
       assert.equal(accepted.body.systemInstruction, undefined)
-      assert.equal(accepted.diagnostic, 'gemini-safety-settings')
+      assert.equal(accepted.diagnostic, 'safety-settings')
       assert.deepEqual(accepted.absentUpstream, ['safetySettings', 'gemini_safety_settings'])
       const rejected = cases.find(c => c.name === `unsupported-gemini-threshold-${suffix}`)
       assert.equal(rejected.noUpstream, true)
-      assert.equal(rejected.rejectPath, '/safetySettings/0/threshold')
+      assert.deepEqual(rejected.rejectPath, ['/safetySettings/0/threshold', '/parameters/safety/0/threshold'])
       assert.equal(rejected.body.safetySettings[0].threshold, 'BLOCK_LOW_AND_ABOVE')
     }
   }
@@ -30,7 +30,7 @@ test('mixed tool history checks a synthetic second round without forced tool sel
     assert.equal(items[4].type, 'function_call')
     assert.deepEqual(items.slice(5).map(i => i.call_id), [items[2].call_id, items[4].call_id])
     assert.equal(c.body.tool_choice, undefined)
-    assert.equal(c.diagnostic, 'chat-assistant-history')
+    assert.equal(c.diagnostic, 'history-order')
     assert.equal(c.expectedText, items[6].output)
   }
 })
@@ -43,7 +43,7 @@ test('visible thinking fragment regressions preserve the full synthetic history'
     assert.deepEqual(c.body.contents.map(m => m.role), ['user', 'model', 'user'])
     assert.equal(c.body.contents[1].parts.length, 3)
     assert.equal(c.expectedText, 'FRAGMENTS_OK')
-    assert.equal(c.diagnostic, 'chat-assistant-history')
+    assert.equal(c.diagnostic, 'history-text')
   }
 })
 
@@ -79,7 +79,7 @@ test('cached system scope and original include/store faults have distinct expect
     assert.equal(includes[1].body.include, null)
     assert.deepEqual(includes[2].body.include, [])
     assert.deepEqual(includes[3].body.include, ['reasoning.encrypted_content'])
-    assert.ok(includes.every(c => c.body.store === false && c.stateless))
+    assert.ok(includes.every(c => c.body.store === false && c.stateless && c.diagnostic === undefined))
     assert.equal(cases.filter(c => c.name.startsWith('original-store-')).length, 3)
     assert.equal(cases.filter(c => c.rejectPath && c.noUpstream).length, 3)
     assert.ok(cases.every(c => (c.body.max_tokens ?? c.body.max_output_tokens ?? c.body.max_completion_tokens) === 32768))

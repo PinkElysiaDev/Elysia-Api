@@ -114,15 +114,13 @@ test('signed state the provider sent but the gateway kept is a warning, signed s
   assert.equal(dropped.budget.sent, 64)
 })
 
-test('a stream that names the upstream model passes with a warning; a JSON reply that does is a failure', async () => {
-  const run = await fakeRun({ streamModel: true })
+test('a stream or JSON reply that names the upstream model fails with model_alias', async () => {
+  const run = await fakeRun({ streamModel: true, expand: false })
   const conversations = byKind(run, 'conversation')
-  assert.ok(conversations.every(item => item.status === 'passed'))
-  // A Gemini stream names no model at all.
-  const named = item => item.warnings.some(warning => warning.code === 'model_alias' && /upstream-model/.test(warning.message))
-  assert.ok(conversations.filter(item => item.direction.kind === 'sse' && item.direction.ingress !== 'gemini').every(named))
-  assert.ok(conversations.filter(item => item.direction.kind === 'json').every(item => !named(item)))
-  assert.ok(conversionGrid(run.report.cases).some(line => line.includes('model_alias 12')))
+  // A Gemini stream names no model at all; the other three protocols must assert the client model alias.
+  const failedAlias = item => item.status === 'failed' && item.issues.some(issue => issue.code === 'model_alias' && /upstream-model/.test(issue.message))
+  assert.ok(conversations.filter(item => item.direction.kind === 'sse' && item.direction.ingress !== 'gemini').every(failedAlias))
+  assert.ok(conversations.filter(item => item.direction.kind === 'json' || item.direction.ingress === 'gemini').every(item => item.status === 'passed'))
 })
 
 test('a lost system code fails its four directions only, and the expansion narrows them down', async () => {
@@ -135,6 +133,10 @@ test('a lost system code fails its four directions only, and the expansion narro
   // The first round already says so; the second is not paid for.
   assert.equal(failed.observation.rounds, 1)
   assert.equal(run.expansions.length, 1)
+  assert.equal(run.capturedCalls.length, 1)
+  assert.equal(run.capturedCalls[0].meta.taskId, 'gateway/x/1/text/json')
+  assert.equal(run.capturedCalls[0].meta.round, 1)
+  assert.equal(run.capturedCalls[0].response.headers['x-elysia-request-id'], 'exp-req-1')
   const expansion = run.expansions[0].config
   assert.deepEqual(expansion.gateway.protocols, [...protocols])
   assert.deepEqual(expansion.scenarios, ['text', 'system', 'history', 'chinese', 'image', 'tools_auto'])

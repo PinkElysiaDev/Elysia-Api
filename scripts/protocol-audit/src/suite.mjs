@@ -305,7 +305,8 @@ export async function runSuite(input, { group = 'all', configDir = process.cwd()
             assert.ok(record, 'Missing persisted call evidence')
             if (spec.rejectPath) {
               assert.equal(result.status, 400, result.raw.slice(0, 1500))
-              assert.ok(result.raw.includes(spec.rejectPath), result.raw.slice(0, 1500))
+              const rejectPaths = Array.isArray(spec.rejectPath) ? spec.rejectPath : [spec.rejectPath]
+              assert.ok(rejectPaths.some(path => result.raw.includes(path)), result.raw.slice(0, 1500))
               assert.ok(!record.outgoingBody?.content && !record.providerResponse?.content, 'Rejected request reached upstream')
               item.outcome = 'expected_rejection'
               return
@@ -319,7 +320,7 @@ export async function runSuite(input, { group = 'all', configDir = process.cwd()
             if (spec.thinkingFragments) {
               assert.equal(outgoing.messages[1].reasoning_content, 'visible thinking')
               assert.ok(JSON.stringify(outgoing.messages[1].content).includes('Hello.'))
-              assert.ok(record.conversionIssues.some(i => i.ruleId === 'chat-assistant-history' && i.reason?.includes('block boundaries')), 'Thinking block loss not diagnosed')
+              assert.ok(record.conversionIssues.some(i => i.ruleId === 'history-text' && i.reason?.includes('block boundaries')), 'Thinking block loss not diagnosed')
             }
             if (spec.mixedHistory) {
               const index = outgoing.messages.findIndex(m => m.tool_calls?.length)
@@ -328,7 +329,7 @@ export async function runSuite(input, { group = 'all', configDir = process.cwd()
               assert.deepEqual(assistant.tool_calls.map(c => c.id), ['audit_mixed_1', 'audit_mixed_2'])
               assert.ok(JSON.stringify(assistant.content).includes('between parallel calls'), 'Interleaved text lost')
               assert.deepEqual(outgoing.messages.slice(index + 1, index + 3).map(m => [m.role, m.tool_call_id]), [['tool', 'audit_mixed_1'], ['tool', 'audit_mixed_2']])
-              assert.ok(record.conversionIssues.some(i => i.ruleId === 'chat-assistant-history' && i.reason?.includes('interleaving')), 'Interleaving loss not diagnosed')
+              assert.ok(record.conversionIssues.some(i => i.ruleId === 'history-order' && i.reason?.includes('interleaving')), 'Interleaving loss not diagnosed')
             }
             if (spec.stateless) {
               const final = spec.stream ? JSON.parse(result.raw.split('\n').findLast(line => line.startsWith('data: ') && line.includes('"response.completed"')).slice(6)).response : result.json
@@ -419,7 +420,7 @@ export async function runSuite(input, { group = 'all', configDir = process.cwd()
       if (current === 'sdk') await mapConcurrent(sdkTasks, plan.api.concurrency, task => task())
       if (current === 'code') {
         const defaults = [
-          { id: 'backend-tests', command: ['go', 'test', '-json', './...', '-count=1', '-timeout=45m'], cwd: 'backend', timeoutMs: 3600000 },
+          { id: 'backend-tests', command: [process.execPath, 'scripts/verify-protocol.mjs', 'check', '--suite=all'], cwd: '.', timeoutMs: 3600000 },
           { id: 'backend-vet', command: ['go', 'vet', './...'], cwd: 'backend' },
           { id: 'frontend-types', command: [process.execPath, join(plan.root, 'node_modules/typescript/bin/tsc'), '--noEmit'], cwd: 'packages/webui' },
           { id: 'frontend-lint', command: [process.execPath, join(plan.root, 'node_modules/eslint/bin/eslint.js'), '.', '--ext', 'ts,tsx', '--max-warnings', '0'], cwd: 'packages/webui' },

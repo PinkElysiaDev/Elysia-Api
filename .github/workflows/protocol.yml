@@ -42,6 +42,7 @@ jobs:
         run: |
           node --test scripts/verification/backend.test.mjs scripts/verification/runner.test.mjs
           node --test scripts/source-snapshot.test.mjs scripts/verification/conversion-provider.test.mjs scripts/sdk-audit/observe.test.mjs
+          node --test scripts/protocol-audit/tests/*.test.mjs
       # Verifies login-trace assets, typechecks and writes packages/webui/dist;
       # no CI job built the WebUI before this step was added.
       - run: npm run build:webui

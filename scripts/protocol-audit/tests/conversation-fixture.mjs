@@ -136,7 +136,7 @@ export async function fakeRun({ mutate, failOnce, strict = true, expand = true, 
   const { runConversion, planConversion } = await import('../src/conversion.mjs')
   const list = targets()
   const plan = planConversion({ targets: list, only, expand })
-  const report = { cases: [] }, requests = [], admin = [], expansions = []
+  const report = { cases: [] }, requests = [], admin = [], expansions = [], capturedCalls = []
   // Like the suite, the owning case travels with the async context: a second round
   // resumes after other cases have started.
   const storage = new AsyncLocalStorage()
@@ -229,9 +229,27 @@ export async function fakeRun({ mutate, failOnce, strict = true, expand = true, 
       if (path.endsWith('/activate')) strictActive = true
       return { hash: `hash-${admin.length}`, activeHash: 'hash-3', bindings: 4 }
     },
-    captureCall() {},
+    captureCall(response, meta) {
+      capturedCalls.push({ response, meta })
+      return { available: true }
+    },
     runAudit: async (config, options) => {
       expansions.push({ config, outputDir: options.outputDir })
+      if (options.onExchange) {
+        const protocol = config.gateway?.protocols?.[0] ?? 'chat'
+        await options.onExchange({
+          task: { kind: 'gateway', protocol, id: `gateway/x/${expansions.length}/text/json` },
+          round: 1,
+          request: { method: 'POST', url: '/v1/chat/completions' },
+          response: { status: 200, headers: { 'x-elysia-request-id': `exp-req-${expansions.length}` } },
+        })
+        await options.onExchange({
+          task: { kind: 'direct', protocol, id: `direct/x/${expansions.length}/tools/json` },
+          round: 1,
+          request: { method: 'POST', url: '/direct' },
+          response: { status: 200, headers: {} },
+        })
+      }
       return { status: 'failed', requestsSent: 7, cases: [
         { id: `gateway/x/${expansions.length}/text/json`, status: 'passed', issues: [], evidence: ['evidence/1.json'] },
         { id: `direct/x/${expansions.length}/tools/json`, status: 'failed', issues: [{ code: 'unexpected_text', path: '', message: 'no code in the answer' }], evidence: [] },
@@ -239,5 +257,5 @@ export async function fakeRun({ mutate, failOnce, strict = true, expand = true, 
     },
   }
   await runConversion(ctx, plan)
-  return { report, requests, admin, expansions, budget: ctx.budget, plan }
+  return { report, requests, admin, expansions, capturedCalls, budget: ctx.budget, plan }
 }

@@ -29,11 +29,11 @@ export function regressionCases(target, model, maxOutputTokens) {
       const body = requestBody('gemini', model, stream, 'text', '', maxOutputTokens)
       body.safetySettings = structuredClone(geminiDisabledSafetySettings)
       add(`original-gemini-safety-${suffix}`, 'gemini', stream, body, {
-        diagnostic: 'gemini-safety-settings', absentUpstream: ['safetySettings', 'gemini_safety_settings'],
+        diagnostic: 'safety-settings', absentUpstream: ['safetySettings', 'gemini_safety_settings'],
       })
       const blocked = structuredClone(body)
       blocked.safetySettings[0].threshold = 'BLOCK_LOW_AND_ABOVE'
-      add(`unsupported-gemini-threshold-${suffix}`, 'gemini', stream, blocked, { rejectPath: '/safetySettings/0/threshold', noUpstream: true })
+      add(`unsupported-gemini-threshold-${suffix}`, 'gemini', stream, blocked, { rejectPath: ['/safetySettings/0/threshold', '/parameters/safety/0/threshold'], noUpstream: true })
     }
     if (target.protocol === 'chat') {
       const body = requestBody('responses', model, stream, 'text', '', maxOutputTokens)
@@ -47,14 +47,14 @@ export function regressionCases(target, model, maxOutputTokens) {
         { type: 'function_call_output', call_id: 'audit_mixed_2', output: 'MIXED_HISTORY_OK' },
       ]
       body.tools = [{ type: 'function', name: 'audit_echo', parameters: { type: 'object', properties: { value: { type: 'integer' } }, required: ['value'] } }]
-      add(`mixed-tool-history-${suffix}`, 'responses', stream, body, { diagnostic: 'chat-assistant-history', mixedHistory: true, expectedText: 'MIXED_HISTORY_OK' })
+      add(`mixed-tool-history-${suffix}`, 'responses', stream, body, { diagnostic: 'history-order', mixedHistory: true, expectedText: 'MIXED_HISTORY_OK' })
       const fragments = requestBody('gemini', model, stream, 'text', '', maxOutputTokens)
       fragments.contents = [
         { role: 'user', parts: [{ text: 'Say hello.' }] },
         { role: 'model', parts: [{ thought: true, text: 'visible ' }, { thought: true, text: 'thinking' }, { text: 'Hello.' }] },
         { role: 'user', parts: [{ text: 'Reply exactly FRAGMENTS_OK.' }] },
       ]
-      add(`thinking-fragments-${suffix}`, 'gemini', stream, fragments, { diagnostic: 'chat-assistant-history', thinkingFragments: true, expectedText: 'FRAGMENTS_OK' })
+      add(`thinking-fragments-${suffix}`, 'gemini', stream, fragments, { diagnostic: 'history-text', thinkingFragments: true, expectedText: 'FRAGMENTS_OK' })
     }
     if (['anthropic', 'gemini'].includes(target.protocol)) {
       for (const protocol of ['chat', 'responses']) for (const role of ['system', 'developer']) {
@@ -83,7 +83,7 @@ export function regressionCases(target, model, maxOutputTokens) {
         const body = requestBody('responses', model, stream, 'text', '', maxOutputTokens)
         if (include === undefined) delete body.include
         else body.include = include
-        add(`original-include-${label}-${suffix}`, 'responses', stream, body, { absentUpstream: ['include', 'responses_include', 'store'], diagnostic: include === undefined ? undefined : 'responses-include', stateless: true })
+        add(`original-include-${label}-${suffix}`, 'responses', stream, body, { absentUpstream: ['include', 'responses_include', 'store'], stateless: true })
       }
       for (const [label, store] of [['missing', undefined], ['null', null], ['true', true]]) {
         const body = requestBody('responses', model, stream, 'text', '', maxOutputTokens)
