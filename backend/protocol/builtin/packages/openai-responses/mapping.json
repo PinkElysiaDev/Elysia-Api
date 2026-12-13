@@ -1763,7 +1763,7 @@
               "resources": {
                 "op": "if",
                 "when": {
-                  "op": "exists",
+                  "op": "present",
                   "source": "$item/encrypted_content"
                 },
                 "then": {
@@ -8174,7 +8174,7 @@
           "reasoningContent": {
             "op": "if",
             "when": {
-              "op": "exists",
+              "op": "present",
               "source": "$item/content"
             },
             "then": {
@@ -8185,7 +8185,7 @@
           "resources": {
             "op": "if",
             "when": {
-              "op": "exists",
+              "op": "present",
               "source": "$item/encrypted_content"
             },
             "then": {
@@ -17354,7 +17354,7 @@
     "decode-file-resource": {
       "op": "if",
       "when": {
-        "op": "exists",
+        "op": "present",
         "source": "$item/file_id"
       },
       "then": {

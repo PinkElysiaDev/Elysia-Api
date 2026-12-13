@@ -438,6 +438,11 @@ func TestResponsesToAnthropicParallelToolCallsAndUnmappedKeyDiagnostics(t *testi
 			wantNotContain: []string{`disable_parallel_tool_use`},
 		},
 		{
+			name:           "parallel_tool_calls_null_is_normalized",
+			body:           `{"model":"group","input":"hi","tools":` + toolDef + `,"parallel_tool_calls":null,"store":false}`,
+			wantNotContain: []string{`disable_parallel_tool_use`, `parallel_tool_calls`},
+		},
+		{
 			name:           "unknown_foreign_parameter_reports_offending_key",
 			body:           `{"model":"group","input":"hi","store":false,"custom_unsupported_knob":1}`,
 			wantErrContain: "(wire:openai_responses)",
@@ -495,6 +500,94 @@ func TestResponsesToAnthropicParallelToolCallsAndUnmappedKeyDiagnostics(t *testi
 		_, err := conv.Request(ctx, req, route, &p.DiagnosticSink{})
 		if err == nil || !strings.Contains(err.Error(), "conflicts with explicit toolChoice.disableParallel") {
 			t.Fatalf("err = %v, want conflict rejection", err)
+		}
+	})
+
+	t.Run("anthropic_count_tokens_supports_parallel_tool_calls", func(t *testing.T) {
+		antCount, ok := ant.TokenCountRequestProtocol("count_tokens")
+		if !ok {
+			t.Fatal("missing anthropic count_tokens request protocol")
+		}
+		countConv, err := p.ResolveConversionForPair(resp, antCount, p.DefaultConversionPolicy(resp, antCount))
+		if err != nil {
+			t.Fatal(err)
+		}
+		countRoute := p.ConversionContext{
+			Source:    resp.Identity(),
+			Target:    antCount.Identity(),
+			Model:     "claude-sonnet-4-5",
+			Transport: p.HTTPJSON,
+			Operation: "count_tokens",
+		}
+		for _, body := range []string{
+			`{"model":"group","input":"weather?","tools":` + toolDef + `,"parallel_tool_calls":false,"store":false}`,
+			`{"model":"group","input":"weather?","tools":` + toolDef + `,"parallel_tool_calls":null,"store":false}`,
+		} {
+			req, err := resp.DecodeRequestValue(ctx, mustVal(t, body), p.EvaluationContext{})
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			proj, err := countConv.Request(ctx, req, countRoute, &p.DiagnosticSink{})
+			if err != nil {
+				t.Fatalf("convert: %v", err)
+			}
+			proj.Model = p.StringValue("claude-sonnet-4-5")
+			if _, err := antCount.EncodeRequestValue(ctx, proj, p.EvaluationContext{}); err != nil {
+				t.Fatalf("encode count_tokens: %v", err)
+			}
+		}
+	})
+
+	t.Run("gemini_handles_parallel_tool_calls_values", func(t *testing.T) {
+		gem := compileBuiltinForTest(t, "google-generate-content")
+		gemConv, err := p.ResolveConversionForPair(resp, gem, p.DefaultConversionPolicy(resp, gem))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gemRoute := p.ConversionContext{
+			Source:    resp.Identity(),
+			Target:    gem.Identity(),
+			Model:     "gemini-2.5-pro",
+			Transport: p.HTTPJSON,
+			Operation: "generate",
+		}
+		for _, body := range []string{
+			`{"model":"group","input":"weather?","tools":` + toolDef + `,"parallel_tool_calls":null,"store":false}`,
+			`{"model":"group","input":"weather?","tools":` + toolDef + `,"parallel_tool_calls":true,"store":false}`,
+			`{"model":"group","input":"weather?","tools":` + toolDef + `,"parallel_tool_calls":false,"store":false}`,
+			`{"model":"group","input":"hi","tools":[],"parallel_tool_calls":false,"store":false}`,
+		} {
+			req, err := resp.DecodeRequestValue(ctx, mustVal(t, body), p.EvaluationContext{})
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			proj, err := gemConv.Request(ctx, req, gemRoute, &p.DiagnosticSink{})
+			if err != nil {
+				t.Fatalf("convert: %v", err)
+			}
+			proj.Model = p.StringValue("gemini-2.5-pro")
+			if _, err := gem.EncodeRequestValue(ctx, proj, p.EvaluationContext{}); err != nil {
+				t.Fatalf("encode gemini: %v", err)
+			}
+		}
+	})
+
+	t.Run("responses_nullable_file_id_and_encrypted_content", func(t *testing.T) {
+		body := `{"model":"group","store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_file","file_id":null,"filename":"note.txt","file_data":"data:text/plain;base64,SGk="}]},{"type":"reasoning","id":"rs_null","summary":[],"content":null,"encrypted_content":null}]}`
+		req, err := resp.DecodeRequestValue(ctx, mustVal(t, body), p.EvaluationContext{})
+		if err != nil {
+			t.Fatalf("decode nullable Responses fields: %v", err)
+		}
+		if len(req.Content) != 2 {
+			t.Fatalf("content len = %d, want 2", len(req.Content))
+		}
+		fileNode := req.Content[0].Children[0]
+		if len(fileNode.Resources) != 0 {
+			t.Fatalf("file_id:null must not produce a resource: %+v", fileNode.Resources)
+		}
+		reasoningNode := req.Content[1]
+		if len(reasoningNode.Resources) != 0 {
+			t.Fatalf("encrypted_content:null must not produce a resource: %+v", reasoningNode.Resources)
 		}
 	})
 }

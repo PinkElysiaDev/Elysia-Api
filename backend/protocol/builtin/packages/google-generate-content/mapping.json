@@ -2199,6 +2199,209 @@
                 }
               }
             ]
+          },
+          {
+            "id": "parallel-tool-calls",
+            "order": 144,
+            "enabled": true,
+            "phase": "request",
+            "steps": [
+              {
+                "when": {
+                  "op": "not",
+                  "source": {
+                    "op": "exists",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/parameters/parallel_tool_calls"
+                    }
+                  }
+                },
+                "stop": true
+              },
+              {
+                "when": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/parameters/parallel_tool_calls"
+                    },
+                    {
+                      "op": "literal",
+                      "value": null
+                    }
+                  ]
+                },
+                "diagnostic": {
+                  "kind": "normalize",
+                  "path": "/parameters/parallel_tool_calls",
+                  "reason": {
+                    "op": "literal",
+                    "value": "null parallel_tool_calls uses default behavior"
+                  }
+                },
+                "set": {
+                  "/parameters/parallel_tool_calls": {
+                    "op": "omit"
+                  }
+                },
+                "stop": true
+              },
+              {
+                "when": {
+                  "op": "not",
+                  "source": {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "type",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/parameters/parallel_tool_calls"
+                        }
+                      },
+                      {
+                        "op": "literal",
+                        "value": "boolean"
+                      }
+                    ]
+                  }
+                },
+                "diagnostic": {
+                  "kind": "reject",
+                  "path": "/parameters/parallel_tool_calls",
+                  "reason": {
+                    "op": "literal",
+                    "value": "parallel_tool_calls must be a boolean or null"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/parameters/parallel_tool_calls"
+                    },
+                    {
+                      "op": "literal",
+                      "value": true
+                    }
+                  ]
+                },
+                "diagnostic": {
+                  "kind": "normalize",
+                  "path": "/parameters/parallel_tool_calls",
+                  "reason": {
+                    "op": "literal",
+                    "value": "parallel tool calls are enabled by default"
+                  }
+                },
+                "set": {
+                  "/parameters/parallel_tool_calls": {
+                    "op": "omit"
+                  }
+                },
+                "stop": true
+              },
+              {
+                "when": {
+                  "op": "any",
+                  "items": [
+                    {
+                      "op": "not",
+                      "source": {
+                        "op": "exists",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/tools"
+                        }
+                      }
+                    },
+                    {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/tools"
+                        },
+                        {
+                          "op": "literal",
+                          "value": []
+                        }
+                      ]
+                    },
+                    {
+                      "op": "if",
+                      "when": {
+                        "op": "present",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/toolChoice"
+                        }
+                      },
+                      "then": {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "read",
+                            "from": "input",
+                            "path": "/toolChoice/mode"
+                          },
+                          {
+                            "op": "literal",
+                            "value": "none"
+                          }
+                        ]
+                      },
+                      "otherwise": {
+                        "op": "literal",
+                        "value": false
+                      }
+                    }
+                  ]
+                },
+                "diagnostic": {
+                  "kind": "normalize",
+                  "path": "/parameters/parallel_tool_calls",
+                  "reason": {
+                    "op": "literal",
+                    "value": "omitted parallel_tool_calls=false because tools are not callable"
+                  }
+                },
+                "set": {
+                  "/parameters/parallel_tool_calls": {
+                    "op": "omit"
+                  }
+                },
+                "stop": true
+              },
+              {
+                "diagnostic": {
+                  "kind": "degrade",
+                  "path": "/parameters/parallel_tool_calls",
+                  "reason": {
+                    "op": "literal",
+                    "value": "target has no parallel_tool_calls=false control; omitted in compatible mode"
+                  }
+                },
+                "set": {
+                  "/parameters/parallel_tool_calls": {
+                    "op": "omit"
+                  }
+                },
+                "stop": true
+              }
+            ]
           }
         ]
       }
@@ -48852,6 +49055,209 @@
               "value": "target cannot carry this model-facing output format hint; schema constraints and enforcement remain unchanged"
             }
           }
+        }
+      ]
+    },
+    {
+      "id": "parallel-tool-calls",
+      "order": 144,
+      "enabled": true,
+      "phase": "request",
+      "steps": [
+        {
+          "when": {
+            "op": "not",
+            "source": {
+              "op": "exists",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/parameters/parallel_tool_calls"
+              }
+            }
+          },
+          "stop": true
+        },
+        {
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "read",
+                "from": "input",
+                "path": "/parameters/parallel_tool_calls"
+              },
+              {
+                "op": "literal",
+                "value": null
+              }
+            ]
+          },
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "null parallel_tool_calls uses default behavior"
+            }
+          },
+          "set": {
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
+        },
+        {
+          "when": {
+            "op": "not",
+            "source": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/parameters/parallel_tool_calls"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "boolean"
+                }
+              ]
+            }
+          },
+          "diagnostic": {
+            "kind": "reject",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "parallel_tool_calls must be a boolean or null"
+            }
+          }
+        },
+        {
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "read",
+                "from": "input",
+                "path": "/parameters/parallel_tool_calls"
+              },
+              {
+                "op": "literal",
+                "value": true
+              }
+            ]
+          },
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "parallel tool calls are enabled by default"
+            }
+          },
+          "set": {
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
+        },
+        {
+          "when": {
+            "op": "any",
+            "items": [
+              {
+                "op": "not",
+                "source": {
+                  "op": "exists",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/tools"
+                  }
+                }
+              },
+              {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/tools"
+                  },
+                  {
+                    "op": "literal",
+                    "value": []
+                  }
+                ]
+              },
+              {
+                "op": "if",
+                "when": {
+                  "op": "present",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/toolChoice"
+                  }
+                },
+                "then": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/toolChoice/mode"
+                    },
+                    {
+                      "op": "literal",
+                      "value": "none"
+                    }
+                  ]
+                },
+                "otherwise": {
+                  "op": "literal",
+                  "value": false
+                }
+              }
+            ]
+          },
+          "diagnostic": {
+            "kind": "normalize",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "omitted parallel_tool_calls=false because tools are not callable"
+            }
+          },
+          "set": {
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
+        },
+        {
+          "diagnostic": {
+            "kind": "degrade",
+            "path": "/parameters/parallel_tool_calls",
+            "reason": {
+              "op": "literal",
+              "value": "target has no parallel_tool_calls=false control; omitted in compatible mode"
+            }
+          },
+          "set": {
+            "/parameters/parallel_tool_calls": {
+              "op": "omit"
+            }
+          },
+          "stop": true
         }
       ]
     }
