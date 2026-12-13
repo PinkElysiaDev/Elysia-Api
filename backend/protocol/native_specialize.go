@@ -961,13 +961,16 @@ func NativeEncodeGenericRequest(ctx context.Context, compiled *Compiled, request
 	limits := compiled.wireLimits(ctx, EncodeRequest)
 	// Fast Path 1: O(1) same-protocol model splice for ANY custom protocol!
 	if ir.CanSpliceModel {
-		if span, newModel, ok := nativeCanSpliceRequest(request, compiled, limits, false); ok {
+		if span, newModel, ok := nativeCanSpliceRequest(request, compiled, limits, options, false); ok {
 			spliced := NativeSpliceStringField(request.Native.Value.raw, span, newModel.raw)
 			if spliced.Len() <= limits.BufferBytes {
 				stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", spliced, limits, options)
 				return spliced, true, nil
 			}
 		}
+	}
+	if request != nil && request.Native != nil && CanPreserveNative(request.Native.Source, compiled.target(EncodeRequest, options)) {
+		return Value{}, false, nil
 	}
 	// Fast Path 2: Cross-protocol linear []byte direct encoder for flat custom
 	// prompt requests (no VM tape, no intermediate AST).
@@ -1146,13 +1149,16 @@ func NativeEncodeGenericResponse(ctx context.Context, compiled *Compiled, respon
 	}
 	limits := compiled.wireLimits(ctx, EncodeResponse)
 	if ir.CanSpliceModel {
-		if span, newModel, ok := nativeCanSpliceResponse(response, compiled, limits); ok {
+		if span, newModel, ok := nativeCanSpliceResponse(response, compiled, limits, options); ok {
 			spliced := NativeSpliceStringField(response.Native.Value.raw, span, newModel.raw)
 			if spliced.Len() <= limits.BufferBytes {
 				stampNativeWireProof(ctx, compiled, EncodeResponse, "", spliced, limits, options)
 				return spliced, true, nil
 			}
 		}
+	}
+	if response.Native != nil && CanPreserveNative(response.Native.Source, compiled.target(EncodeResponse, options)) {
+		return Value{}, false, nil
 	}
 	// Linear []byte direct encoder for single-text-node flat custom response!
 	if len(response.Content) == 1 && response.Content[0].Kind == TextNode &&

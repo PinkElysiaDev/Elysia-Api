@@ -674,124 +674,100 @@ func planArrayMutation(current Value, path []string, mutation Mutation, reader *
 
 // --- native_codec_requests.go ---
 
-func nativeCanSpliceRequest(req *Request, compiled *Compiled, limits Limits, requireMaxTokens bool) ([2]int, Value, bool) {
-	if req == nil || req.nativeProof == nil || req.Native == nil {
-		return [2]int{}, Value{}, false
+func canReplayNativeDocument(native *Native, compiled *Compiled, direction Direction, options EvaluationContext) bool {
+	if !compiled.native.Preserve || native == nil || native.Source.Path != "" {
+		return false
 	}
-	p := req.nativeProof
-	if p.sourceHash != compiled.hash || !p.noUnknown || p.modelSpan[1] <= p.modelSpan[0] {
-		return [2]int{}, Value{}, false
+	target := compiled.target(direction, options)
+	return CanPreserveNative(native.Source, target) && CheckScope(native.Source.Scope, target.Scope)
+}
+
+func nativeParamsMatch(current, expected Object) bool {
+	for k, v := range expected {
+		if cur, ok := current[k]; !ok || cur != v {
+			return false
+		}
 	}
-	if requireMaxTokens && !p.hasMaxTokens {
-		return [2]int{}, Value{}, false
+	return true
+}
+
+func canSpliceRequestBase(req *Request, compiled *Compiled, limits Limits, options EvaluationContext) (*nativeRequestProof, bool) {
+	if req == nil || req.nativeProof == nil || !canReplayNativeDocument(req.Native, compiled, EncodeRequest, options) {
+		return nil, false
 	}
-	if spanIdentity(req.Native.Value.raw) != p.origRaw {
-		return [2]int{}, Value{}, false
+	proof := req.nativeProof
+	if proof.sourceHash != compiled.hash || !proof.noUnknown || proof.modelSpan[1] <= proof.modelSpan[0] {
+		return nil, false
 	}
-	if limits.BufferBytes < p.limits.BufferBytes || limits.Nodes < p.limits.Nodes || limits.Depth < p.limits.Depth {
-		return [2]int{}, Value{}, false
+	if spanIdentity(req.Native.Value.raw) != proof.origRaw {
+		return nil, false
+	}
+	if limits.BufferBytes < proof.limits.BufferBytes || limits.Nodes < proof.limits.Nodes || limits.Depth < proof.limits.Depth {
+		return nil, false
 	}
 	if req.Model.IsZero() || !req.Model.IsStringValue() {
-		return [2]int{}, Value{}, false
+		return nil, false
 	}
 	if _, ok := NativeUnwrapPlainString(req.Model.raw); !ok {
+		return nil, false
+	}
+	if req.SchemaVersion != ProtocolCoreVersion || req.OutputLimitDefault ||
+		len(req.Cache) != proof.origCacheLen || len(req.Resources) != proof.origResLen ||
+		req.Reasoning != proof.origReason || req.ToolChoice != proof.origToolCh ||
+		!nativeSameRequestClientOutput(req.ClientOutput, proof.origClient) {
+		return nil, false
+	}
+	if len(req.Content) != len(proof.origContent) || (len(req.Content) > 0 && &req.Content[0] != &proof.origContent[0]) {
+		return nil, false
+	}
+	if len(req.Tools) != len(proof.origTools) || (len(req.Tools) > 0 && &req.Tools[0] != &proof.origTools[0]) {
+		return nil, false
+	}
+	return proof, true
+}
+
+func nativeCanSpliceRequest(req *Request, compiled *Compiled, limits Limits, options EvaluationContext, requireMaxTokens bool) ([2]int, Value, bool) {
+	proof, ok := canSpliceRequestBase(req, compiled, limits, options)
+	if !ok || (requireMaxTokens && !proof.hasMaxTokens) {
 		return [2]int{}, Value{}, false
 	}
-	// Check that no structural field other than Model (and non-wire-changing CollectUsage) changed since native decode.
-	if p.hasStream && p.origStream.raw == "true" && req.ClientOutput != nil && req.ClientOutput.CollectUsage {
+	// Streaming usage collection requires injecting stream_options unless include_usage was already true.
+	if proof.hasStream && proof.origStream.raw == "true" && req.ClientOutput != nil && req.ClientOutput.CollectUsage {
 		if req.ClientOutput.IncludeUsage == nil || !*req.ClientOutput.IncludeUsage {
 			return [2]int{}, Value{}, false
 		}
 	}
-	if req.SchemaVersion != ProtocolCoreVersion || req.OutputLimitDefault ||
-		len(req.Cache) != p.origCacheLen || len(req.Resources) != p.origResLen ||
-		req.Reasoning != p.origReason || req.ToolChoice != p.origToolCh ||
-		!nativeSameRequestClientOutput(req.ClientOutput, p.origClient) {
-		return [2]int{}, Value{}, false
-	}
-	if len(req.Content) != len(p.origContent) || (len(req.Content) > 0 && &req.Content[0] != &p.origContent[0]) {
-		return [2]int{}, Value{}, false
-	}
-	if len(req.Tools) != len(p.origTools) || (len(req.Tools) > 0 && &req.Tools[0] != &p.origTools[0]) {
-		return [2]int{}, Value{}, false
-	}
-	// Verify stream parameter did not change (or only injected default stream=false).
-	injectStreamFalse := false
-	if p.hasStream {
-		if curStream, ok := req.Parameters["stream"]; !ok || curStream != p.origStream {
+	if proof.hasStream {
+		curStream, hasStream := req.Parameters["stream"]
+		if !hasStream || curStream != proof.origStream || len(req.Parameters) != proof.origParams {
 			return [2]int{}, Value{}, false
 		}
-		if len(req.Parameters) != p.origParams {
+	} else {
+		if _, hasNow := req.Parameters["stream"]; hasNow || len(req.Parameters) != proof.origParams {
 			return [2]int{}, Value{}, false
 		}
-	} else if curStream, hasNow := req.Parameters["stream"]; hasNow {
-		if curStream.raw != "false" || len(req.Parameters) != p.origParams+1 {
-			return [2]int{}, Value{}, false
-		}
-		injectStreamFalse = true
-	} else if len(req.Parameters) != p.origParams {
+	}
+	if proof.origParams > 0 && !nativeParamsMatch(req.Parameters, proof.origParamMap) {
 		return [2]int{}, Value{}, false
 	}
-	if injectStreamFalse {
-		return [2]int{}, Value{}, false
-	}
-	// Verify parameter map pointer or exact equality when tiny.
-	if p.origParams > 0 {
-		for k, v := range p.origParamMap {
-			if cur, ok := req.Parameters[k]; !ok || cur != v {
-				return [2]int{}, Value{}, false
-			}
-		}
-	}
-	return p.modelSpan, req.Model, true
+	return proof.modelSpan, req.Model, true
 }
 
 // nativeCanSpliceRequestWithStreamFalse checks whether only Model changed and
 // gateway injected default stream=false into a request that originally omitted stream.
-func nativeCanSpliceRequestWithStreamFalse(req *Request, compiled *Compiled, limits Limits) ([2]int, Value, bool) {
-	if req == nil || req.nativeProof == nil || req.Native == nil {
-		return [2]int{}, Value{}, false
-	}
-	p := req.nativeProof
-	if p.sourceHash != compiled.hash || !p.noUnknown || p.hasStream || p.modelSpan[1] <= p.modelSpan[0] {
-		return [2]int{}, Value{}, false
-	}
-	if spanIdentity(req.Native.Value.raw) != p.origRaw {
-		return [2]int{}, Value{}, false
-	}
-	if limits.BufferBytes < p.limits.BufferBytes || limits.Nodes < p.limits.Nodes || limits.Depth < p.limits.Depth {
-		return [2]int{}, Value{}, false
-	}
-	if req.Model.IsZero() || !req.Model.IsStringValue() {
-		return [2]int{}, Value{}, false
-	}
-	if _, ok := NativeUnwrapPlainString(req.Model.raw); !ok {
-		return [2]int{}, Value{}, false
-	}
-	if req.SchemaVersion != ProtocolCoreVersion || req.OutputLimitDefault ||
-		len(req.Cache) != p.origCacheLen || len(req.Resources) != p.origResLen ||
-		req.Reasoning != p.origReason || req.ToolChoice != p.origToolCh ||
-		!nativeSameRequestClientOutput(req.ClientOutput, p.origClient) {
-		return [2]int{}, Value{}, false
-	}
-	if len(req.Content) != len(p.origContent) || (len(req.Content) > 0 && &req.Content[0] != &p.origContent[0]) {
-		return [2]int{}, Value{}, false
-	}
-	if len(req.Tools) != len(p.origTools) || (len(req.Tools) > 0 && &req.Tools[0] != &p.origTools[0]) {
+func nativeCanSpliceRequestWithStreamFalse(req *Request, compiled *Compiled, limits Limits, options EvaluationContext) ([2]int, Value, bool) {
+	proof, ok := canSpliceRequestBase(req, compiled, limits, options)
+	if !ok || proof.hasStream {
 		return [2]int{}, Value{}, false
 	}
 	curStream, hasStream := req.Parameters["stream"]
-	if !hasStream || curStream.raw != "false" || len(req.Parameters) != p.origParams+1 {
+	if !hasStream || curStream.raw != "false" || len(req.Parameters) != proof.origParams+1 {
 		return [2]int{}, Value{}, false
 	}
-	if p.origParams > 0 {
-		for k, v := range p.origParamMap {
-			if cur, ok := req.Parameters[k]; !ok || cur != v {
-				return [2]int{}, Value{}, false
-			}
-		}
+	if proof.origParams > 0 && !nativeParamsMatch(req.Parameters, proof.origParamMap) {
+		return [2]int{}, Value{}, false
 	}
-	return p.modelSpan, req.Model, true
+	return proof.modelSpan, req.Model, true
 }
 
 func nativeSpliceModelAndAppendStreamFalse(origRaw string, span [2]int, newQuoted string) (Value, bool) {
@@ -877,18 +853,18 @@ func nativeSameUsage(a, b *Usage) bool {
 	return true
 }
 
-func nativeCanSpliceResponse(resp *Response, compiled *Compiled, limits Limits) ([2]int, Value, bool) {
-	if resp == nil || resp.nativeProof == nil || resp.Native == nil {
+func nativeCanSpliceResponse(resp *Response, compiled *Compiled, limits Limits, options EvaluationContext) ([2]int, Value, bool) {
+	if resp == nil || resp.nativeProof == nil || !canReplayNativeDocument(resp.Native, compiled, EncodeResponse, options) {
 		return [2]int{}, Value{}, false
 	}
-	p := resp.nativeProof
-	if p.sourceHash != compiled.hash || !p.noUnknown || p.modelSpan[1] <= p.modelSpan[0] {
+	proof := resp.nativeProof
+	if proof.sourceHash != compiled.hash || !proof.noUnknown || proof.modelSpan[1] <= proof.modelSpan[0] {
 		return [2]int{}, Value{}, false
 	}
-	if spanIdentity(resp.Native.Value.raw) != p.origRaw {
+	if spanIdentity(resp.Native.Value.raw) != proof.origRaw {
 		return [2]int{}, Value{}, false
 	}
-	if limits.BufferBytes < p.limits.BufferBytes || limits.Nodes < p.limits.Nodes || limits.Depth < p.limits.Depth {
+	if limits.BufferBytes < proof.limits.BufferBytes || limits.Nodes < proof.limits.Nodes || limits.Depth < proof.limits.Depth {
 		return [2]int{}, Value{}, false
 	}
 	if resp.Model.IsZero() || !resp.Model.IsStringValue() {
@@ -897,22 +873,17 @@ func nativeCanSpliceResponse(resp *Response, compiled *Compiled, limits Limits) 
 	if _, ok := NativeUnwrapPlainString(resp.Model.raw); !ok {
 		return [2]int{}, Value{}, false
 	}
-	if resp.SchemaVersion != ProtocolCoreVersion || resp.ID != p.origID || resp.Status != p.origStatus ||
-		resp.Error != p.origError || !nativeSameUsage(resp.Usage, p.origUsage) || len(resp.Metadata) != p.origMetaLen {
+	if resp.SchemaVersion != ProtocolCoreVersion || resp.ID != proof.origID || resp.Status != proof.origStatus ||
+		resp.Error != proof.origError || !nativeSameUsage(resp.Usage, proof.origUsage) || len(resp.Metadata) != proof.origMetaLen {
 		return [2]int{}, Value{}, false
 	}
-	if len(resp.Content) != len(p.origContent) || (len(resp.Content) > 0 && &resp.Content[0] != &p.origContent[0]) {
+	if len(resp.Content) != len(proof.origContent) || (len(resp.Content) > 0 && &resp.Content[0] != &proof.origContent[0]) {
 		return [2]int{}, Value{}, false
 	}
-	if len(resp.Attributes) != len(p.origAttrs) {
+	if len(resp.Attributes) != len(proof.origAttrs) || !nativeParamsMatch(resp.Attributes, proof.origAttrs) {
 		return [2]int{}, Value{}, false
 	}
-	for k, v := range p.origAttrs {
-		if cur, ok := resp.Attributes[k]; !ok || cur != v {
-			return [2]int{}, Value{}, false
-		}
-	}
-	return p.modelSpan, resp.Model, true
+	return proof.modelSpan, resp.Model, true
 }
 
 // ============================================================================
@@ -1572,7 +1543,7 @@ func NativeEncodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, requ
 	}
 	limits := compiled.wireLimits(ctx, EncodeRequest)
 	// Fast Path 1: Same-protocol O(1) model splice
-	if span, newModel, ok := nativeCanSpliceRequest(request, compiled, limits, false); ok {
+	if span, newModel, ok := nativeCanSpliceRequest(request, compiled, limits, options, false); ok {
 		spliced := NativeSpliceStringField(request.Native.Value.raw, span, newModel.raw)
 		if spliced.Len() <= limits.BufferBytes {
 			stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", spliced, limits, options)
@@ -1580,7 +1551,7 @@ func NativeEncodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, requ
 		}
 	}
 	// Fast Path 2: Same-protocol O(1) model splice + injected default stream=false
-	if span, newModel, ok := nativeCanSpliceRequestWithStreamFalse(request, compiled, limits); ok {
+	if span, newModel, ok := nativeCanSpliceRequestWithStreamFalse(request, compiled, limits, options); ok {
 		if spliced, ok := nativeSpliceModelAndAppendStreamFalse(request.Native.Value.raw, span, newModel.raw); ok && spliced.Len() <= limits.BufferBytes {
 			stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", spliced, limits, options)
 			return spliced, true, nil
@@ -1864,7 +1835,7 @@ func NativeEncodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, res
 	}
 	limits := compiled.wireLimits(ctx, EncodeResponse)
 	// Fast Path 1: Same-protocol O(1) model splice (e.g. applyClientModelAlias on chat-short / history256k / tools32)
-	if span, newModel, ok := nativeCanSpliceResponse(response, compiled, limits); ok {
+	if span, newModel, ok := nativeCanSpliceResponse(response, compiled, limits, options); ok {
 		spliced := NativeSpliceStringField(response.Native.Value.raw, span, newModel.raw)
 		if spliced.Len() <= limits.BufferBytes {
 			stampNativeWireProof(ctx, compiled, EncodeResponse, "", spliced, limits, options)
@@ -2622,7 +2593,7 @@ func NativeEncodeAnthropicRequest(ctx context.Context, compiled *Compiled, reque
 	}
 	limits := compiled.wireLimits(ctx, EncodeRequest)
 	// Fast Path 1: Same-protocol O(1) model splice (e.g. image2)
-	if span, newModel, ok := nativeCanSpliceRequest(request, compiled, limits, cfg.RequiresMaxTokens); ok {
+	if span, newModel, ok := nativeCanSpliceRequest(request, compiled, limits, options, cfg.RequiresMaxTokens); ok {
 		spliced := NativeSpliceStringField(request.Native.Value.raw, span, newModel.raw)
 		if spliced.Len() <= limits.BufferBytes {
 			stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", spliced, limits, options)
@@ -3033,7 +3004,7 @@ func NativeEncodeAnthropicResponse(ctx context.Context, compiled *Compiled, resp
 		return Value{}, true, err
 	}
 	limits := compiled.wireLimits(ctx, EncodeResponse)
-	if span, newModel, ok := nativeCanSpliceResponse(response, compiled, limits); ok {
+	if span, newModel, ok := nativeCanSpliceResponse(response, compiled, limits, options); ok {
 		spliced := NativeSpliceStringField(response.Native.Value.raw, span, newModel.raw)
 		if spliced.Len() <= limits.BufferBytes {
 			stampNativeWireProof(ctx, compiled, EncodeResponse, "", spliced, limits, options)

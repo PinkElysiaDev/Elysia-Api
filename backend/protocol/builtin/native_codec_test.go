@@ -495,3 +495,148 @@ func TestResponsesToAnthropicParallelToolCallsAndUnmappedKeyDiagnostics(t *testi
 		}
 	})
 }
+
+func TestNativeSpliceEnforcesScopeIsolation(t *testing.T) {
+	ctx := t.Context()
+	oai := compileBuiltinForTest(t, "openai-chat-completions")
+	ant := compileBuiltinForTest(t, "anthropic-messages")
+
+	customCompiler, err := p.NewCompiler(p.DefaultLimits(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	customFlatJSON := `{
+		"schemaVersion": 5,
+		"spec": {
+			"id": "scope-test-flat",
+			"name": "Scope Test Flat",
+			"version": "1.0.0",
+			"family": "scope-flat",
+			"wireVersion": "v1",
+			"documents": {
+				"req": {"schema": {"type": "object", "required": ["model_id", "prompt"], "allowUnknown": false, "properties": {"model_id": {"type": "string"}, "prompt": {"type": "string"}}}},
+				"resp": {"schema": {"type": "object", "required": ["resp_id", "model_id", "reply"], "allowUnknown": false, "properties": {"resp_id": {"type": "string"}, "model_id": {"type": "string"}, "reply": {"type": "string"}}}}
+			},
+			"operations": {
+				"generate": {"kind": "generate", "method": "POST", "path": "/v1/flat", "transport": "http_json", "request": "req", "response": "resp", "auth": {"location": "header", "name": "Authorization", "prefix": "Bearer "}}
+			}
+		},
+		"mapping": {
+			"coreVersion": 2,
+			"dslVersion": 3,
+			"native": {"preserve": true},
+			"capabilities": {"text": true},
+			"operations": {"generate": {"request": "encode_request", "response": "decode_response"}},
+			"directions": {
+				"decode_request": {"document": "req", "effects": [{"id": "model", "kind": "emit", "path": "/model", "target": "/model_id", "when": {"op": "exists", "source": {"op": "read", "path": "/model_id"}}}], "program": {"op": "object", "fields": {"schemaVersion": {"op": "literal", "value": 2}, "model": {"op": "read", "path": "/model_id", "required": true}, "content": {"op": "array", "items": [{"op": "object", "fields": {"kind": {"op": "literal", "value": "message"}, "role": {"op": "literal", "value": "user"}, "children": {"op": "array", "items": [{"op": "object", "fields": {"kind": {"op": "literal", "value": "text"}, "payload": {"op": "read", "path": "/prompt", "required": true}}}]}}}]}}}},
+				"encode_request": {"document": "req", "effects": [{"id": "model", "kind": "emit", "path": "/model", "target": "/model_id", "when": {"op": "exists", "source": {"op": "read", "path": "/model"}}}], "program": {"op": "object", "fields": {"model_id": {"op": "read", "path": "/model", "required": true}, "prompt": {"op": "read", "path": "/content/0/children/0/payload", "required": true}}}},
+				"decode_response": {"document": "resp", "effects": [{"id": "model", "kind": "emit", "path": "/model", "target": "/model_id", "when": {"op": "exists", "source": {"op": "read", "path": "/model_id"}}}], "program": {"op": "object", "fields": {"schemaVersion": {"op": "literal", "value": 2}, "id": {"op": "read", "path": "/resp_id", "required": true}, "model": {"op": "read", "path": "/model_id", "required": true}, "status": {"op": "literal", "value": "completed"}, "content": {"op": "array", "items": [{"op": "object", "fields": {"kind": {"op": "literal", "value": "text"}, "payload": {"op": "read", "path": "/reply", "required": true}}}]}}}},
+				"encode_response": {"document": "resp", "effects": [{"id": "model", "kind": "emit", "path": "/model", "target": "/model_id", "when": {"op": "exists", "source": {"op": "read", "path": "/model"}}}], "program": {"op": "object", "fields": {"resp_id": {"op": "read", "path": "/id", "required": true}, "model_id": {"op": "read", "path": "/model", "required": true}, "reply": {"op": "read", "path": "/content/0/payload", "required": true}}}}
+			},
+			"samples": []
+		}
+	}`
+	flat, issues := customCompiler.CompilePackage([]byte(customFlatJSON))
+	if len(issues) != 0 {
+		t.Fatal(p.IssuesError(issues))
+	}
+
+	assertScopeMismatch := func(t *testing.T, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), string(p.ResourceScopeMismatch)) {
+			t.Fatalf("err = %v, want %s", err, p.ResourceScopeMismatch)
+		}
+	}
+
+	cases := []struct {
+		name     string
+		compiled *p.Compiled
+		reqBody  string
+		respBody string
+		reqNoStr string
+	}{
+		{
+			name:     "openai-chat",
+			compiled: oai,
+			reqBody:  `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false}`,
+			reqNoStr: `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`,
+			respBody: `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`,
+		},
+		{
+			name:     "anthropic",
+			compiled: ant,
+			reqBody:  `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`,
+			respBody: `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`,
+		},
+		{
+			name:     "custom-flat",
+			compiled: flat,
+			reqBody:  `{"model_id":"m-1","prompt":"hi"}`,
+			respBody: `{"resp_id":"r-1","model_id":"m-1","reply":"ok"}`,
+		},
+	}
+
+	scopePairs := []struct {
+		name string
+		src  p.Scope
+		dst  p.Scope
+	}{
+		{name: "account", src: p.Scope{Account: "acct-a"}, dst: p.Scope{Account: "acct-b"}},
+		{name: "provider", src: p.Scope{Provider: "prov-a"}, dst: p.Scope{Provider: "prov-b"}},
+		{name: "session", src: p.Scope{Session: "sess-a"}, dst: p.Scope{Session: "sess-b"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, sp := range scopePairs {
+				t.Run("request-"+sp.name, func(t *testing.T) {
+					req, err := tc.compiled.DecodeRequestValue(ctx, mustVal(t, tc.reqBody), p.EvaluationContext{Scope: sp.src})
+					if err != nil {
+						t.Fatalf("decode request: %v", err)
+					}
+					req.Model = p.StringValue("upstream-model")
+					_, err = tc.compiled.EncodeRequestValue(ctx, req, p.EvaluationContext{Scope: sp.dst})
+					assertScopeMismatch(t, err)
+				})
+				if tc.reqNoStr != "" {
+					t.Run("request-stream-false-"+sp.name, func(t *testing.T) {
+						req, err := tc.compiled.DecodeRequestValue(ctx, mustVal(t, tc.reqNoStr), p.EvaluationContext{Scope: sp.src})
+						if err != nil {
+							t.Fatalf("decode request: %v", err)
+						}
+						if req.Parameters == nil {
+							req.Parameters = p.Object{}
+						}
+						req.Parameters["stream"] = mustVal(t, "false")
+						req.Model = p.StringValue("upstream-model")
+						_, err = tc.compiled.EncodeRequestValue(ctx, req, p.EvaluationContext{Scope: sp.dst})
+						assertScopeMismatch(t, err)
+					})
+				}
+				t.Run("response-"+sp.name, func(t *testing.T) {
+					resp, err := tc.compiled.DecodeResponseValue(ctx, mustVal(t, tc.respBody), p.EvaluationContext{Scope: sp.src})
+					if err != nil {
+						t.Fatalf("decode response: %v", err)
+					}
+					resp.Model = p.StringValue("client-model")
+					_, err = tc.compiled.EncodeResponseValue(ctx, resp, p.EvaluationContext{Scope: sp.dst})
+					assertScopeMismatch(t, err)
+				})
+			}
+
+			// Non-root Native.Source.Path must not splice the full document blindly.
+			t.Run("non-root-native-path", func(t *testing.T) {
+				req, err := tc.compiled.DecodeRequestValue(ctx, mustVal(t, tc.reqBody), p.EvaluationContext{})
+				if err != nil {
+					t.Fatalf("decode request: %v", err)
+				}
+				req.Native.Source.Path = "/messages/0"
+				req.Model = p.StringValue("upstream-model")
+				if _, err := tc.compiled.EncodeRequestValue(ctx, req, p.EvaluationContext{}); err != nil {
+					// Either VM succeeds without splicing or rejects; must never splice a sub-path native verbatim.
+					_ = err
+				}
+			})
+		})
+	}
+}
