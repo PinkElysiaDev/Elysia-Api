@@ -434,25 +434,29 @@ func scanStringSlow(raw string, i int) (int, bool, bool) {
 }
 
 // ScanValueStrict validates any JSON value starting at raw[offset] in a single
-// pass, counting nodes and depth against maxDepth and maxNodes.
+// pass, counting nodes (including closing container delimiters) and container
+// depth against maxDepth and maxNodes to match valueTokenMeter. depth is the
+// enclosing container depth (0 at document root).
 func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *int) (int, bool) {
-	if depth > maxDepth {
-		return 0, false
-	}
 	n := len(raw)
-	if offset >= n {
-		return 0, false
-	}
-	*nodes++
-	if *nodes > maxNodes {
+	if depth > maxDepth || offset >= n {
 		return 0, false
 	}
 	switch raw[offset] {
 	case '"':
+		*nodes++
+		if *nodes > maxNodes {
+			return 0, false
+		}
 		end, _, ok := ScanStringStrict(raw, offset)
 		return end, ok
 	case '{':
-		if depth+1 > maxDepth {
+		nextDepth := depth + 1
+		if nextDepth > maxDepth {
+			return 0, false
+		}
+		*nodes++
+		if *nodes > maxNodes {
 			return 0, false
 		}
 		i := SkipSpace(raw, offset+1)
@@ -460,7 +464,8 @@ func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *i
 			return 0, false
 		}
 		if raw[i] == '}' {
-			return i + 1, true
+			*nodes++
+			return i + 1, *nodes <= maxNodes
 		}
 		for {
 			if i >= n || raw[i] != '"' {
@@ -479,7 +484,7 @@ func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *i
 				return 0, false
 			}
 			i = SkipSpace(raw, i+1)
-			end, ok = ScanValueStrict(raw, i, depth+1, maxDepth, maxNodes, nodes)
+			end, ok = ScanValueStrict(raw, i, nextDepth, maxDepth, maxNodes, nodes)
 			if !ok {
 				return 0, false
 			}
@@ -488,7 +493,8 @@ func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *i
 				return 0, false
 			}
 			if raw[i] == '}' {
-				return i + 1, true
+				*nodes++
+				return i + 1, *nodes <= maxNodes
 			}
 			if raw[i] != ',' {
 				return 0, false
@@ -496,7 +502,12 @@ func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *i
 			i = SkipSpace(raw, i+1)
 		}
 	case '[':
-		if depth+1 > maxDepth {
+		nextDepth := depth + 1
+		if nextDepth > maxDepth {
+			return 0, false
+		}
+		*nodes++
+		if *nodes > maxNodes {
 			return 0, false
 		}
 		i := SkipSpace(raw, offset+1)
@@ -504,10 +515,11 @@ func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *i
 			return 0, false
 		}
 		if raw[i] == ']' {
-			return i + 1, true
+			*nodes++
+			return i + 1, *nodes <= maxNodes
 		}
 		for {
-			end, ok := ScanValueStrict(raw, i, depth+1, maxDepth, maxNodes, nodes)
+			end, ok := ScanValueStrict(raw, i, nextDepth, maxDepth, maxNodes, nodes)
 			if !ok {
 				return 0, false
 			}
@@ -516,7 +528,8 @@ func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *i
 				return 0, false
 			}
 			if raw[i] == ']' {
-				return i + 1, true
+				*nodes++
+				return i + 1, *nodes <= maxNodes
 			}
 			if raw[i] != ',' {
 				return 0, false
@@ -524,21 +537,37 @@ func ScanValueStrict(raw string, offset, depth, maxDepth, maxNodes int, nodes *i
 			i = SkipSpace(raw, i+1)
 		}
 	case 't':
+		*nodes++
+		if *nodes > maxNodes {
+			return 0, false
+		}
 		if offset+4 <= n && raw[offset:offset+4] == "true" {
 			return offset + 4, true
 		}
 		return 0, false
 	case 'f':
+		*nodes++
+		if *nodes > maxNodes {
+			return 0, false
+		}
 		if offset+5 <= n && raw[offset:offset+5] == "false" {
 			return offset + 5, true
 		}
 		return 0, false
 	case 'n':
+		*nodes++
+		if *nodes > maxNodes {
+			return 0, false
+		}
 		if offset+4 <= n && raw[offset:offset+4] == "null" {
 			return offset + 4, true
 		}
 		return 0, false
 	default:
+		*nodes++
+		if *nodes > maxNodes {
+			return 0, false
+		}
 		i := offset
 		if raw[i] == '-' {
 			i++

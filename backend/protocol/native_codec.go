@@ -100,6 +100,7 @@ type NativeEventDeliveryReceipt struct {
 type nativeRequestProof struct {
 	sourceHash         string
 	limits             Limits
+	origNodes          int
 	origRaw            immutableSpan
 	origModel          Value
 	origStream         Value
@@ -718,6 +719,20 @@ func planArrayMutation(current Value, path []string, mutation Mutation, reader *
 
 // --- native_codec_requests.go ---
 
+// injectedStreamNodes counts the "stream" key and false literal appended by
+// nativeSpliceModelAndAppendStreamFalse.
+const injectedStreamNodes = 2
+
+func checkNodeAndDepth(nodes *int, depth int, limits Limits) bool {
+	*nodes++
+	return *nodes <= limits.Nodes && depth <= limits.Depth
+}
+
+func consumeNativeNode(nodes *int, limits Limits) bool {
+	*nodes++
+	return *nodes <= limits.Nodes
+}
+
 func isNonEmptyPlainString(raw string) bool {
 	s, ok := NativeUnwrapPlainString(raw)
 	return ok && s != ""
@@ -817,7 +832,7 @@ func nativeCanSpliceRequest(req *Request, compiled *Compiled, limits Limits, opt
 // gateway injected default stream=false into a request that originally omitted stream.
 func nativeCanSpliceRequestWithStreamFalse(req *Request, compiled *Compiled, limits Limits, options EvaluationContext) ([2]int, Value, bool) {
 	proof, ok := canSpliceRequestBase(req, compiled, limits, options)
-	if !ok || proof.hasStream {
+	if !ok || proof.hasStream || proof.origNodes+injectedStreamNodes > limits.Nodes {
 		return [2]int{}, Value{}, false
 	}
 	curStream, hasStream := req.Parameters["stream"]
@@ -1005,7 +1020,10 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 		return nil, false, nil
 	}
 	// Root object scan
-	nodes := 1
+	nodes := 0
+	if !checkNodeAndDepth(&nodes, 1, limits) {
+		return nil, false, nil
+	}
 	var (
 		modelVal, streamVal, tempVal, topPVal, maxTokVal, maxCompTokVal, stopVal, seedVal, nVal, userVal, parallelVal, freqVal, presVal Value
 		modelSpan, streamSpan                                                                                                           [2]int
@@ -1036,18 +1054,16 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 		bitStreamOpts
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
-		nodes++ // key
-		if nodes > limits.Nodes {
+		if !consumeNativeNode(&nodes, limits) { // key
 			return false
 		}
 		vraw := raw[vs:ve]
 		switch key {
 		case "model":
-			if seenMask&bitModel != 0 || !isNonEmptyPlainString(vraw) {
+			if seenMask&bitModel != 0 || !isNonEmptyPlainString(vraw) || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
 			seenMask |= bitModel
-			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
 			hasModel = true
@@ -1059,11 +1075,10 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 			messagesStart, messagesEnd = vs, ve
 			hasMessages = true
 		case "stream":
-			if seenMask&bitStream != 0 || (vraw != "true" && vraw != "false") {
+			if seenMask&bitStream != 0 || (vraw != "true" && vraw != "false") || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
 			seenMask |= bitStream
-			nodes++
 			streamVal = Value{raw: vraw}
 			streamSpan = [2]int{vs, ve}
 			hasStream = true
@@ -1072,7 +1087,7 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 				return false
 			}
 			seenMask |= bitTemp
-			if end, ok := nativeScanValueStrict(raw, vs, 2, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
+			if end, ok := nativeScanValueStrict(raw, vs, 1, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
 				return false
 			}
 			tempVal = Value{raw: vraw}
@@ -1081,7 +1096,7 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 				return false
 			}
 			seenMask |= bitTopP
-			if end, ok := nativeScanValueStrict(raw, vs, 2, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
+			if end, ok := nativeScanValueStrict(raw, vs, 1, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
 				return false
 			}
 			topPVal = Value{raw: vraw}
@@ -1090,10 +1105,9 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 				return false
 			}
 			seenMask |= bitMaxTokens
-			if _, ok := NativeParseInt64(vraw); !ok {
+			if _, ok := NativeParseInt64(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			maxTokVal = Value{raw: vraw}
 			hasMaxTokens = true
 		case "max_completion_tokens":
@@ -1101,10 +1115,9 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 				return false
 			}
 			seenMask |= bitMaxCompTokens
-			if _, ok := NativeParseInt64(vraw); !ok {
+			if _, ok := NativeParseInt64(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			maxCompTokVal = Value{raw: vraw}
 			hasMaxCompTokens = true
 		case "stop":
@@ -1112,54 +1125,49 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 				return false
 			}
 			seenMask |= bitStop
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
+			if _, ok := NativeUnwrapPlainString(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			stopVal = Value{raw: vraw}
 		case "seed":
 			if seenMask&bitSeed != 0 {
 				return false
 			}
 			seenMask |= bitSeed
-			if _, ok := NativeParseInt64(vraw); !ok {
+			if _, ok := NativeParseInt64(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			seedVal = Value{raw: vraw}
 		case "n":
 			if seenMask&bitN != 0 {
 				return false
 			}
 			seenMask |= bitN
-			if nInt, ok := NativeParseInt64(vraw); !ok || nInt != 1 {
+			if nInt, ok := NativeParseInt64(vraw); !ok || nInt != 1 || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			nVal = Value{raw: vraw}
 		case "user":
 			if seenMask&bitUser != 0 {
 				return false
 			}
 			seenMask |= bitUser
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
+			if _, ok := NativeUnwrapPlainString(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			userVal = Value{raw: vraw}
 		case "parallel_tool_calls":
-			if seenMask&bitParallel != 0 || (vraw != "true" && vraw != "false") {
+			if seenMask&bitParallel != 0 || (vraw != "true" && vraw != "false") || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
 			seenMask |= bitParallel
-			nodes++
 			parallelVal = Value{raw: vraw}
 		case "frequency_penalty":
 			if seenMask&bitFreq != 0 {
 				return false
 			}
 			seenMask |= bitFreq
-			if end, ok := nativeScanValueStrict(raw, vs, 2, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
+			if end, ok := nativeScanValueStrict(raw, vs, 1, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
 				return false
 			}
 			freqVal = Value{raw: vraw}
@@ -1168,7 +1176,7 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 				return false
 			}
 			seenMask |= bitPres
-			if end, ok := nativeScanValueStrict(raw, vs, 2, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
+			if end, ok := nativeScanValueStrict(raw, vs, 1, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
 				return false
 			}
 			presVal = Value{raw: vraw}
@@ -1180,31 +1188,25 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 			toolsStart, toolsEnd = vs, ve
 			hasTools = true
 		case "stream_options":
-			if seenMask&bitStreamOpts != 0 || raw[vs] != '{' {
+			if seenMask&bitStreamOpts != 0 || raw[vs] != '{' || !checkNodeAndDepth(&nodes, 2, limits) {
 				return false
 			}
 			seenMask |= bitStreamOpts
-			nodes++ // object
-			if nodes > limits.Nodes {
-				return false
-			}
 			var gotInc bool
 			var incVal bool
 			endSO, okSO := nativeScanObjectFields(raw, vs, func(sk string, svs, sve int) bool {
-				nodes++ // key
-				if sk != "include_usage" || gotInc {
+				if !consumeNativeNode(&nodes, limits) || sk != "include_usage" || gotInc {
 					return false
 				}
 				sv := raw[svs:sve]
-				if sv != "true" && sv != "false" {
+				if (sv != "true" && sv != "false") || !consumeNativeNode(&nodes, limits) {
 					return false
 				}
-				nodes++
 				gotInc = true
 				incVal = sv == "true"
 				return true
 			})
-			if !okSO || endSO != ve {
+			if !okSO || endSO != ve || !consumeNativeNode(&nodes, limits) { // '}'
 				return false
 			}
 			rawStreamOpts = Value{raw: vraw}
@@ -1217,7 +1219,7 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 		}
 		return true
 	})
-	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasModel || !hasMessages {
+	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !consumeNativeNode(&nodes, limits) || !hasModel || !hasMessages {
 		return nil, false, nil
 	}
 	if hasMaxTokens && hasMaxCompTokens {
@@ -1375,6 +1377,7 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 		req.nativeProof = &nativeRequestProof{
 			sourceHash:         compiled.hash,
 			limits:             limits,
+			origNodes:          nodes,
 			origRaw:            spanIdentity(raw),
 			origModel:          modelVal,
 			origStream:         streamVal,
@@ -1397,8 +1400,7 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 }
 
 func nativeDecodeOpenAIChatMessages(raw string, start, end int, limits Limits, nodes *int, identity Identity) ([]Node, bool) {
-	*nodes++ // messages array
-	if *nodes > limits.Nodes || 3 > limits.Depth {
+	if !checkNodeAndDepth(nodes, 2, limits) { // messages array
 		return nil, false
 	}
 	i := skipJSONSpace(raw, start+1)
@@ -1406,7 +1408,7 @@ func nativeDecodeOpenAIChatMessages(raw string, start, end int, limits Limits, n
 		return nil, false
 	}
 	if raw[i] == ']' {
-		return []Node{}, true
+		return []Node{}, i+1 == end && consumeNativeNode(nodes, limits)
 	}
 	// Estimate capacity to avoid slice reallocs on history256k
 	est := 4
@@ -1416,19 +1418,14 @@ func nativeDecodeOpenAIChatMessages(raw string, start, end int, limits Limits, n
 	result := make([]Node, 0, est)
 	idx := 0
 	for {
-		if i >= end || raw[i] != '{' {
+		if i >= end || raw[i] != '{' || !checkNodeAndDepth(nodes, 3, limits) {
 			return nil, false
 		}
 		msgStart := i
-		*nodes++ // message object
-		if *nodes > limits.Nodes {
-			return nil, false
-		}
 		var roleVal, contentVal Value
 		var hasRole, hasContent bool
 		msgEnd, ok := nativeScanObjectFields(raw, msgStart, func(mk string, mvs, mve int) bool {
-			*nodes++ // key
-			if *nodes > limits.Nodes {
+			if !consumeNativeNode(nodes, limits) { // key
 				return false
 			}
 			mv := raw[mvs:mve]
@@ -1438,24 +1435,19 @@ func nativeDecodeOpenAIChatMessages(raw string, start, end int, limits Limits, n
 					return false
 				}
 				roleStr, ok := NativeUnwrapPlainString(mv)
-				if !ok || (roleStr != "system" && roleStr != "user" && roleStr != "assistant" && roleStr != "developer") {
+				if !ok || (roleStr != "system" && roleStr != "user" && roleStr != "assistant" && roleStr != "developer") || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				roleVal = Value{raw: mv}
 				hasRole = true
 			case "content":
-				if hasContent {
-					return false
-				}
-				if raw[mvs] != '"' {
+				if hasContent || raw[mvs] != '"' {
 					return false
 				}
 				strEnd, plain, ok := NativeScanStringStrict(raw, mvs)
-				if !ok || !plain || strEnd != mve {
+				if !ok || !plain || strEnd != mve || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				contentVal = Value{raw: mv}
 				hasContent = true
 			default:
@@ -1463,7 +1455,7 @@ func nativeDecodeOpenAIChatMessages(raw string, start, end int, limits Limits, n
 			}
 			return true
 		})
-		if !ok || !hasRole || !hasContent {
+		if !ok || !hasRole || !hasContent || !consumeNativeNode(nodes, limits) { // '}'
 			return nil, false
 		}
 		prov := Provenance{Protocol: identity, Direction: DecodeRequest, Path: "/messages/" + strconv.Itoa(idx)}
@@ -1480,7 +1472,7 @@ func nativeDecodeOpenAIChatMessages(raw string, start, end int, limits Limits, n
 			return nil, false
 		}
 		if raw[i] == ']' {
-			return result, i+1 == end
+			return result, i+1 == end && consumeNativeNode(nodes, limits)
 		}
 		if raw[i] != ',' {
 			return nil, false
@@ -1490,8 +1482,7 @@ func nativeDecodeOpenAIChatMessages(raw string, start, end int, limits Limits, n
 }
 
 func nativeDecodeOpenAIChatTools(raw string, start, end int, limits Limits, nodes *int, identity Identity) ([]Tool, bool) {
-	*nodes++ // tools array
-	if *nodes > limits.Nodes || 4 > limits.Depth {
+	if !checkNodeAndDepth(nodes, 2, limits) { // tools array
 		return nil, false
 	}
 	i := skipJSONSpace(raw, start+1)
@@ -1499,68 +1490,52 @@ func nativeDecodeOpenAIChatTools(raw string, start, end int, limits Limits, node
 		return nil, false
 	}
 	if raw[i] == ']' {
-		return nil, i+1 == end
+		return nil, i+1 == end && consumeNativeNode(nodes, limits)
 	}
 	tools := make([]Tool, 0, 8)
 	idx := 0
 	for {
-		if i >= end || raw[i] != '{' {
+		if i >= end || raw[i] != '{' || !checkNodeAndDepth(nodes, 3, limits) {
 			return nil, false
 		}
 		toolStart := i
-		*nodes++ // tool object
-		if *nodes > limits.Nodes {
-			return nil, false
-		}
 		var hasType, hasFunc bool
 		var nameVal, descVal, paramsVal, strictVal Value
 		var hasName, hasStrict bool
 		toolEnd, ok := nativeScanObjectFields(raw, toolStart, func(tk string, tvs, tve int) bool {
-			*nodes++ // key
-			if *nodes > limits.Nodes {
+			if !consumeNativeNode(nodes, limits) { // key
 				return false
 			}
 			tv := raw[tvs:tve]
 			switch tk {
 			case "type":
-				if hasType || tv != `"function"` {
+				if hasType || tv != `"function"` || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				hasType = true
 			case "function":
-				if hasFunc || raw[tvs] != '{' {
-					return false
-				}
-				*nodes++ // function object
-				if *nodes > limits.Nodes {
+				if hasFunc || raw[tvs] != '{' || !checkNodeAndDepth(nodes, 4, limits) {
 					return false
 				}
 				fEnd, fOk := nativeScanObjectFields(raw, tvs, func(fk string, fvs, fve int) bool {
-					*nodes++ // key
-					if *nodes > limits.Nodes {
+					if !consumeNativeNode(nodes, limits) { // key
 						return false
 					}
 					fv := raw[fvs:fve]
 					switch fk {
 					case "name":
-						if hasName {
+						if hasName || !isNonEmptyPlainString(fv) || !consumeNativeNode(nodes, limits) {
 							return false
 						}
-						if s, ok := NativeUnwrapPlainString(fv); !ok || s == "" {
-							return false
-						}
-						*nodes++
 						nameVal = Value{raw: fv}
 						hasName = true
 					case "description":
 						if !descVal.IsZero() {
 							return false
 						}
-						if strEnd, plain, ok := NativeScanStringStrict(raw, fvs); !ok || !plain || strEnd != fve {
+						if strEnd, plain, ok := NativeScanStringStrict(raw, fvs); !ok || !plain || strEnd != fve || !consumeNativeNode(nodes, limits) {
 							return false
 						}
-						*nodes++
 						descVal = Value{raw: fv}
 					case "parameters":
 						if !paramsVal.IsZero() || raw[fvs] != '{' {
@@ -1572,10 +1547,9 @@ func nativeDecodeOpenAIChatTools(raw string, start, end int, limits Limits, node
 						}
 						paramsVal = Value{raw: fv}
 					case "strict":
-						if hasStrict || (fv != "true" && fv != "false") {
+						if hasStrict || (fv != "true" && fv != "false") || !consumeNativeNode(nodes, limits) {
 							return false
 						}
-						*nodes++
 						strictVal = Value{raw: fv}
 						hasStrict = true
 					default:
@@ -1583,7 +1557,7 @@ func nativeDecodeOpenAIChatTools(raw string, start, end int, limits Limits, node
 					}
 					return true
 				})
-				if !fOk || fEnd != tve {
+				if !fOk || fEnd != tve || !consumeNativeNode(nodes, limits) { // function '}'
 					return false
 				}
 				hasFunc = true
@@ -1592,7 +1566,7 @@ func nativeDecodeOpenAIChatTools(raw string, start, end int, limits Limits, node
 			}
 			return true
 		})
-		if !ok || !hasType || !hasFunc || !hasName {
+		if !ok || !hasType || !hasFunc || !hasName || !consumeNativeNode(nodes, limits) { // tool '}'
 			return nil, false
 		}
 		var opts Object
@@ -1616,7 +1590,7 @@ func nativeDecodeOpenAIChatTools(raw string, start, end int, limits Limits, node
 			return nil, false
 		}
 		if raw[i] == ']' {
-			return tools, i+1 == end
+			return tools, i+1 == end && consumeNativeNode(nodes, limits)
 		}
 		if raw[i] != ',' {
 			return nil, false
@@ -1668,7 +1642,10 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 	if len(raw) == 0 || len(raw) > limits.BufferBytes {
 		return nil, false, nil
 	}
-	nodes := 1
+	nodes := 0
+	if !checkNodeAndDepth(&nodes, 1, limits) {
+		return nil, false, nil
+	}
 	var (
 		idVal, modelVal, createdVal, finishReasonVal, textVal        Value
 		modelSpan                                                    [2]int
@@ -1678,118 +1655,108 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 		msgRaw                                                       string
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
-		nodes++
-		if nodes > limits.Nodes {
+		if !consumeNativeNode(&nodes, limits) {
 			return false
 		}
 		vraw := raw[vs:ve]
 		switch key {
 		case "id":
-			if hasID || !isNonEmptyPlainString(vraw) {
+			if hasID || !isNonEmptyPlainString(vraw) || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			idVal = Value{raw: vraw}
 			hasID = true
 		case "model":
-			if hasModel || !isNonEmptyPlainString(vraw) {
+			if hasModel || !isNonEmptyPlainString(vraw) || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
 			hasModel = true
 		case "object":
-			if hasObject || vraw != `"chat.completion"` {
+			if hasObject || vraw != `"chat.completion"` || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			hasObject = true
 		case "created":
 			if hasCreated {
 				return false
 			}
-			if v, ok := NativeParseInt64(vraw); !ok || v < 0 {
+			if v, ok := NativeParseInt64(vraw); !ok || v < 0 || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			createdVal = Value{raw: vraw}
 			hasCreated = true
 		case "choices":
-			if hasChoices || raw[vs] != '[' {
+			if hasChoices || raw[vs] != '[' || !checkNodeAndDepth(&nodes, 2, limits) {
 				return false
 			}
-			nodes++ // array
 			ci := skipJSONSpace(raw, vs+1)
-			if ci >= ve || raw[ci] != '{' {
+			if ci >= ve || raw[ci] != '{' || !checkNodeAndDepth(&nodes, 3, limits) {
 				return false
 			}
-			nodes++ // choice[0]
 			var hasIndex, hasMsg, hasFR, hasLogprobs bool
 			cEnd, cOk := nativeScanObjectFields(raw, ci, func(ck string, cvs, cve int) bool {
-				nodes++
+				if !consumeNativeNode(&nodes, limits) {
+					return false
+				}
 				cv := raw[cvs:cve]
 				switch ck {
 				case "index":
-					if hasIndex || cv != "0" {
+					if hasIndex || cv != "0" || !consumeNativeNode(&nodes, limits) {
 						return false
 					}
-					nodes++
 					hasIndex = true
 				case "finish_reason":
 					if hasFR {
 						return false
 					}
-					if _, ok := NativeUnwrapPlainString(cv); !ok {
+					if _, ok := NativeUnwrapPlainString(cv); !ok || !consumeNativeNode(&nodes, limits) {
 						return false
 					}
-					nodes++
 					finishReasonVal = Value{raw: cv}
 					hasFR = true
 				case "logprobs":
-					if hasLogprobs || cv != "null" {
+					if hasLogprobs || cv != "null" || !consumeNativeNode(&nodes, limits) {
 						return false
 					}
-					nodes++
 					hasLogprobs = true
 				case "message":
-					if hasMsg || raw[cvs] != '{' {
+					if hasMsg || raw[cvs] != '{' || !checkNodeAndDepth(&nodes, 4, limits) {
 						return false
 					}
-					nodes++
 					var hasMRole, hasMContent, hasRefusal bool
 					mEnd, mOk := nativeScanObjectFields(raw, cvs, func(mk string, mvs, mve int) bool {
-						nodes++
+						if !consumeNativeNode(&nodes, limits) {
+							return false
+						}
 						mv := raw[mvs:mve]
 						switch mk {
 						case "role":
-							if hasMRole || mv != `"assistant"` {
+							if hasMRole || mv != `"assistant"` || !consumeNativeNode(&nodes, limits) {
 								return false
 							}
-							nodes++
 							hasMRole = true
 						case "content":
 							if hasMContent || raw[mvs] != '"' {
 								return false
 							}
-							if se, plain, ok := NativeScanStringStrict(raw, mvs); !ok || !plain || se != mve {
+							if se, plain, ok := NativeScanStringStrict(raw, mvs); !ok || !plain || se != mve || !consumeNativeNode(&nodes, limits) {
 								return false
 							}
-							nodes++
 							textVal = Value{raw: mv}
 							hasMContent = true
 						case "refusal":
-							if hasRefusal || mv != "null" {
+							if hasRefusal || mv != "null" || !consumeNativeNode(&nodes, limits) {
 								return false
 							}
-							nodes++
 							hasRefusal = true
 						default:
 							return false
 						}
 						return true
 					})
-					if !mOk || mEnd != cve || !hasMRole || !hasMContent {
+					if !mOk || mEnd != cve || !hasMRole || !hasMContent || !consumeNativeNode(&nodes, limits) { // message '}'
 						return false
 					}
 					msgRaw = raw[cvs:mEnd]
@@ -1799,27 +1766,27 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 				}
 				return true
 			})
-			if !cOk || !hasIndex || !hasMsg || !hasFR {
+			if !cOk || !hasIndex || !hasMsg || !hasFR || !consumeNativeNode(&nodes, limits) { // choice '}'
 				return false
 			}
 			ci = skipJSONSpace(raw, cEnd)
-			if ci >= ve || raw[ci] != ']' || ci+1 != ve {
+			if ci >= ve || raw[ci] != ']' || ci+1 != ve || !consumeNativeNode(&nodes, limits) { // choices ']'
 				return false
 			}
 			hasChoices = true
 		case "usage":
-			if hasUsage || raw[vs] != '{' {
+			if hasUsage || raw[vs] != '{' || !checkNodeAndDepth(&nodes, 2, limits) {
 				return false
 			}
-			nodes++
 			uEnd, uOk := nativeScanObjectFields(raw, vs, func(uk string, uvs, uve int) bool {
-				nodes++
-				uv := raw[uvs:uve]
-				v, ok := NativeParseInt64(uv)
-				if !ok || v < 0 {
+				if !consumeNativeNode(&nodes, limits) {
 					return false
 				}
-				nodes++
+				uv := raw[uvs:uve]
+				v, ok := NativeParseInt64(uv)
+				if !ok || v < 0 || !consumeNativeNode(&nodes, limits) {
+					return false
+				}
 				switch uk {
 				case "prompt_tokens":
 					if hasInTok {
@@ -1841,7 +1808,7 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 				}
 				return true
 			})
-			if !uOk || uEnd != ve {
+			if !uOk || uEnd != ve || !consumeNativeNode(&nodes, limits) { // usage '}'
 				return false
 			}
 			hasUsage = true
@@ -1850,7 +1817,7 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 		}
 		return true
 	})
-	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasID || !hasModel || !hasObject || !hasCreated || !hasChoices {
+	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !consumeNativeNode(&nodes, limits) || !hasID || !hasModel || !hasObject || !hasCreated || !hasChoices {
 		return nil, false, nil
 	}
 
@@ -2018,6 +1985,23 @@ func NativeEncodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, res
 			}
 		}
 	}
+	// Check emitted depth (root -> choices -> choice -> message = 4) and node count before stamping wire proof.
+	outNodes := 26
+	if u := response.Usage; u != nil && (u.Input != nil || u.Output != nil || u.Total != nil) {
+		outNodes += 3 // "usage", "{", "}"
+		if u.Input != nil {
+			outNodes += 2
+		}
+		if u.Output != nil {
+			outNodes += 2
+		}
+		if u.Total != nil {
+			outNodes += 2
+		}
+	}
+	if limits.Depth < 4 || outNodes > limits.Nodes {
+		return Value{}, false, nil
+	}
 	// Serialize in exact sorted key order matching encode-generated-response:
 	// {"choices":[{"finish_reason":...,"index":0,"message":{"content":...,"role":"assistant"}}],"created":...,"id":...,"model":...,"object":"chat.completion","usage":{...}}
 	buf := make([]byte, 0, 256+len(child.Payload.raw))
@@ -2085,7 +2069,10 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 	if len(raw) == 0 || len(raw) > limits.BufferBytes {
 		return nil, false, nil
 	}
-	nodes := 1
+	nodes := 0
+	if !checkNodeAndDepth(&nodes, 1, limits) {
+		return nil, false, nil
+	}
 	var (
 		modelVal, maxTokVal, streamVal, tempVal, topPVal, topKVal, systemVal Value
 		modelSpan, streamSpan                                                [2]int
@@ -2104,18 +2091,16 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 		aBitSystem
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
-		nodes++
-		if nodes > limits.Nodes {
+		if !consumeNativeNode(&nodes, limits) {
 			return false
 		}
 		vraw := raw[vs:ve]
 		switch key {
 		case "model":
-			if seenMask&aBitModel != 0 || !isNonEmptyPlainString(vraw) {
+			if seenMask&aBitModel != 0 || !isNonEmptyPlainString(vraw) || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
 			seenMask |= aBitModel
-			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
 			hasModel = true
@@ -2131,18 +2116,16 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 				return false
 			}
 			seenMask |= aBitMaxTokens
-			if _, ok := NativeParseInt64(vraw); !ok {
+			if _, ok := NativeParseInt64(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			maxTokVal = Value{raw: vraw}
 			hasMaxTokens = true
 		case "stream":
-			if seenMask&aBitStream != 0 || (vraw != "true" && vraw != "false") {
+			if seenMask&aBitStream != 0 || (vraw != "true" && vraw != "false") || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
 			seenMask |= aBitStream
-			nodes++
 			streamVal = Value{raw: vraw}
 			streamSpan = [2]int{vs, ve}
 			hasStream = true
@@ -2151,7 +2134,7 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 				return false
 			}
 			seenMask |= aBitTemp
-			if end, ok := nativeScanValueStrict(raw, vs, 2, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
+			if end, ok := nativeScanValueStrict(raw, vs, 1, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
 				return false
 			}
 			tempVal = Value{raw: vraw}
@@ -2160,7 +2143,7 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 				return false
 			}
 			seenMask |= aBitTopP
-			if end, ok := nativeScanValueStrict(raw, vs, 2, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
+			if end, ok := nativeScanValueStrict(raw, vs, 1, limits, &nodes); !ok || end != ve || raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
 				return false
 			}
 			topPVal = Value{raw: vraw}
@@ -2169,20 +2152,18 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 				return false
 			}
 			seenMask |= aBitTopK
-			if _, ok := NativeParseInt64(vraw); !ok {
+			if _, ok := NativeParseInt64(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			topKVal = Value{raw: vraw}
 		case "system":
 			if seenMask&aBitSystem != 0 || raw[vs] != '"' {
 				return false
 			}
 			seenMask |= aBitSystem
-			if se, plain, ok := NativeScanStringStrict(raw, vs); !ok || !plain || se != ve {
+			if se, plain, ok := NativeScanStringStrict(raw, vs); !ok || !plain || se != ve || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			systemVal = Value{raw: vraw}
 			hasSystem = true
 		default:
@@ -2190,7 +2171,7 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 		}
 		return true
 	})
-	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasModel || !hasMessages {
+	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !consumeNativeNode(&nodes, limits) || !hasModel || !hasMessages {
 		return nil, false, nil
 	}
 
@@ -2301,6 +2282,7 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 		req.nativeProof = &nativeRequestProof{
 			sourceHash:         compiled.hash,
 			limits:             limits,
+			origNodes:          nodes,
 			origRaw:            spanIdentity(raw),
 			origModel:          modelVal,
 			origStream:         streamVal,
@@ -2375,8 +2357,7 @@ func (state *anthropicToolLinkState) resolveToolResult(roleRaw string, isNested 
 }
 
 func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, systemVal Value, limits Limits, nodes *int, identity Identity) ([]Node, bool) {
-	*nodes++ // messages array
-	if *nodes > limits.Nodes || 4 > limits.Depth {
+	if !checkNodeAndDepth(nodes, 2, limits) { // messages array
 		return nil, false
 	}
 	result := make([]Node, 0, 8)
@@ -2392,25 +2373,20 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 		return nil, false
 	}
 	if raw[i] == ']' {
-		return result, i+1 == end
+		return result, i+1 == end && consumeNativeNode(nodes, limits)
 	}
 	var links anthropicToolLinkState
 	msgIdx := 0
 	for {
-		if i >= end || raw[i] != '{' {
+		if i >= end || raw[i] != '{' || !checkNodeAndDepth(nodes, 3, limits) {
 			return nil, false
 		}
 		msgStart := i
-		*nodes++ // message object
-		if *nodes > limits.Nodes {
-			return nil, false
-		}
 		var roleVal Value
 		var hasRole, hasContent bool
 		var cStart, cEnd int
 		msgEnd, ok := nativeScanObjectFields(raw, msgStart, func(mk string, mvs, mve int) bool {
-			*nodes++
-			if *nodes > limits.Nodes {
+			if !consumeNativeNode(nodes, limits) {
 				return false
 			}
 			mv := raw[mvs:mve]
@@ -2420,10 +2396,9 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 					return false
 				}
 				rStr, ok := NativeUnwrapPlainString(mv)
-				if !ok || (rStr != "user" && rStr != "assistant") {
+				if !ok || (rStr != "user" && rStr != "assistant") || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				roleVal = Value{raw: mv}
 				hasRole = true
 			case "content":
@@ -2437,16 +2412,15 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 			}
 			return true
 		})
-		if !ok || !hasRole || !hasContent {
+		if !ok || !hasRole || !hasContent || !consumeNativeNode(nodes, limits) { // message '}'
 			return nil, false
 		}
 		var children []Node
 		if raw[cStart] == '"' {
 			se, plain, ok := NativeScanStringStrict(raw, cStart)
-			if !ok || !plain || se != cEnd {
+			if !ok || !plain || se != cEnd || !consumeNativeNode(nodes, limits) {
 				return nil, false
 			}
-			*nodes++
 			children = []Node{{Kind: TextNode, Payload: Value{raw: raw[cStart:cEnd]}}}
 		} else if raw[cStart] == '[' {
 			var okB bool
@@ -2470,7 +2444,7 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 			return nil, false
 		}
 		if raw[i] == ']' {
-			return result, i+1 == end
+			return result, i+1 == end && consumeNativeNode(nodes, limits)
 		}
 		if raw[i] != ',' {
 			return nil, false
@@ -2480,11 +2454,7 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 }
 
 func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw string, isNestedInToolResult bool, depth int, limits Limits, nodes *int, identity Identity, links *anthropicToolLinkState) ([]Node, bool) {
-	if depth+1 > limits.Depth {
-		return nil, false
-	}
-	*nodes++ // blocks array
-	if *nodes > limits.Nodes {
+	if !checkNodeAndDepth(nodes, depth, limits) { // blocks array
 		return nil, false
 	}
 	i := skipJSONSpace(raw, start+1)
@@ -2492,19 +2462,15 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 		return nil, false
 	}
 	if raw[i] == ']' {
-		return []Node{}, i+1 == end
+		return []Node{}, i+1 == end && consumeNativeNode(nodes, limits)
 	}
 	blocks := make([]Node, 0, 4)
 	blkIdx := 0
 	for {
-		if i >= end || raw[i] != '{' {
+		if i >= end || raw[i] != '{' || !checkNodeAndDepth(nodes, depth+1, limits) {
 			return nil, false
 		}
 		blkStart := i
-		*nodes++
-		if *nodes > limits.Nodes {
-			return nil, false
-		}
 		var blkType string
 		var textVal, idVal, nameVal, inputVal, toolUseIDVal Value
 		var srcMediaVal, srcDataVal Value
@@ -2513,8 +2479,7 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 		var hasTRContent bool
 		var fieldCount int
 		blkEnd, ok := nativeScanObjectFields(raw, blkStart, func(bk string, bvs, bve int) bool {
-			*nodes++
-			if *nodes > limits.Nodes {
+			if !consumeNativeNode(nodes, limits) {
 				return false
 			}
 			fieldCount++
@@ -2525,37 +2490,33 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 					return false
 				}
 				t, ok := NativeUnwrapPlainString(bv)
-				if !ok {
+				if !ok || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				blkType = t
 			case "text":
 				if !textVal.IsZero() || raw[bvs] != '"' {
 					return false
 				}
-				if se, plain, ok := NativeScanStringStrict(raw, bvs); !ok || !plain || se != bve {
+				if se, plain, ok := NativeScanStringStrict(raw, bvs); !ok || !plain || se != bve || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				textVal = Value{raw: bv}
 			case "id":
 				if !idVal.IsZero() {
 					return false
 				}
-				if _, ok := NativeUnwrapPlainString(bv); !ok {
+				if _, ok := NativeUnwrapPlainString(bv); !ok || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				idVal = Value{raw: bv}
 			case "name":
 				if !nameVal.IsZero() {
 					return false
 				}
-				if _, ok := NativeUnwrapPlainString(bv); !ok {
+				if _, ok := NativeUnwrapPlainString(bv); !ok || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				nameVal = Value{raw: bv}
 			case "input":
 				if !inputVal.IsZero() || raw[bvs] != '{' {
@@ -2570,10 +2531,9 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 				if !toolUseIDVal.IsZero() {
 					return false
 				}
-				if _, ok := NativeUnwrapPlainString(bv); !ok {
+				if _, ok := NativeUnwrapPlainString(bv); !ok || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				toolUseIDVal = Value{raw: bv}
 			case "content":
 				if hasTRContent {
@@ -2582,14 +2542,12 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 				trContentStart, trContentEnd = bvs, bve
 				hasTRContent = true
 			case "source":
-				if hasSrcBase64 || raw[bvs] != '{' {
+				if hasSrcBase64 || raw[bvs] != '{' || !checkNodeAndDepth(nodes, depth+2, limits) {
 					return false
 				}
-				*nodes++
 				var srcType string
 				sEnd, sOk := nativeScanObjectFields(raw, bvs, func(sk string, svs, sve int) bool {
-					*nodes++
-					if *nodes > limits.Nodes {
+					if !consumeNativeNode(nodes, limits) {
 						return false
 					}
 					sv := raw[svs:sve]
@@ -2599,19 +2557,17 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 							return false
 						}
 						t, ok := NativeUnwrapPlainString(sv)
-						if !ok || t != "base64" {
+						if !ok || t != "base64" || !consumeNativeNode(nodes, limits) {
 							return false
 						}
-						*nodes++
 						srcType = t
 					case "media_type":
 						if !srcMediaVal.IsZero() {
 							return false
 						}
-						if _, ok := NativeUnwrapPlainString(sv); !ok {
+						if _, ok := NativeUnwrapPlainString(sv); !ok || !consumeNativeNode(nodes, limits) {
 							return false
 						}
-						*nodes++
 						srcMediaVal = Value{raw: sv}
 					case "data":
 						if !srcDataVal.IsZero() || raw[svs] != '"' {
@@ -2619,17 +2575,16 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 						}
 						// Single SWAR pass over large base64 data!
 						se, plain, ok := NativeScanStringStrict(raw, svs)
-						if !ok || !plain || se != sve {
+						if !ok || !plain || se != sve || !consumeNativeNode(nodes, limits) {
 							return false
 						}
-						*nodes++
 						srcDataVal = Value{raw: sv}
 					default:
 						return false
 					}
 					return true
 				})
-				if !sOk || sEnd != bve || srcType != "base64" || srcMediaVal.IsZero() || srcDataVal.IsZero() {
+				if !sOk || sEnd != bve || srcType != "base64" || srcMediaVal.IsZero() || srcDataVal.IsZero() || !consumeNativeNode(nodes, limits) { // source '}'
 					return false
 				}
 				hasSrcBase64 = true
@@ -2638,7 +2593,7 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 			}
 			return true
 		})
-		if !ok || blkType == "" {
+		if !ok || blkType == "" || !consumeNativeNode(nodes, limits) { // block '}'
 			return nil, false
 		}
 		blkPath := pathPrefix + "/" + strconv.Itoa(blkIdx)
@@ -2676,10 +2631,9 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 			var trPayload Value
 			if raw[trContentStart] == '"' {
 				se, plain, ok := NativeScanStringStrict(raw, trContentStart)
-				if !ok || !plain || se != trContentEnd {
+				if !ok || !plain || se != trContentEnd || !consumeNativeNode(nodes, limits) {
 					return nil, false
 				}
-				*nodes++
 				trPayload = Value{raw: raw[trContentStart:trContentEnd]}
 			} else if raw[trContentStart] == '[' {
 				var okC bool
@@ -2724,7 +2678,7 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw
 			return nil, false
 		}
 		if raw[i] == ']' {
-			return blocks, i+1 == end
+			return blocks, i+1 == end && consumeNativeNode(nodes, limits)
 		}
 		if raw[i] != ',' {
 			return nil, false
@@ -2830,6 +2784,29 @@ func NativeEncodeAnthropicRequest(ctx context.Context, compiled *Compiled, reque
 	if len(systemParts) > 1 {
 		return Value{}, false, nil
 	}
+	// Check emitted depth (root -> messages -> msg -> content -> block = 5) and exact node count.
+	outNodes := 7 + (len(request.Content)-msgStart)*13 // { } "messages" [ ] "model" v + 13 per message
+	if !maxTok.IsZero() {
+		outNodes += 2
+	}
+	if !streamVal.IsZero() {
+		outNodes += 2
+	}
+	if len(systemParts) == 1 {
+		outNodes += 9 // "system" [ { "text" v "type" "text" } ]
+	}
+	if !tempVal.IsZero() {
+		outNodes += 2
+	}
+	if !topKVal.IsZero() {
+		outNodes += 2
+	}
+	if !topPVal.IsZero() {
+		outNodes += 2
+	}
+	if limits.Depth < 5 || outNodes > limits.Nodes {
+		return Value{}, false, nil
+	}
 	// Emit in exact sorted key order: max_tokens, messages, model, stream, system, temperature, top_k, top_p
 	buf := make([]byte, 0, estBytes)
 	buf = append(buf, '{')
@@ -2908,7 +2885,10 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 	if len(raw) == 0 || len(raw) > limits.BufferBytes {
 		return nil, false, nil
 	}
-	nodes := 1
+	nodes := 0
+	if !checkNodeAndDepth(&nodes, 1, limits) {
+		return nil, false, nil
+	}
 	var (
 		idVal, modelVal, stopReasonVal, textVal                             Value
 		modelSpan                                                           [2]int
@@ -2918,38 +2898,33 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 		textBlockRaw                                                        string
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
-		nodes++
-		if nodes > limits.Nodes {
+		if !consumeNativeNode(&nodes, limits) {
 			return false
 		}
 		vraw := raw[vs:ve]
 		switch key {
 		case "id":
-			if hasID || !isNonEmptyPlainString(vraw) {
+			if hasID || !isNonEmptyPlainString(vraw) || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			idVal = Value{raw: vraw}
 			hasID = true
 		case "model":
-			if hasModel || !isNonEmptyPlainString(vraw) {
+			if hasModel || !isNonEmptyPlainString(vraw) || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
 			hasModel = true
 		case "type":
-			if hasType || vraw != `"message"` {
+			if hasType || vraw != `"message"` || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			hasType = true
 		case "role":
-			if hasRole || vraw != `"assistant"` {
+			if hasRole || vraw != `"assistant"` || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			hasRole = true
 		case "stop_reason":
 			if !stopReasonVal.IsZero() {
@@ -2960,44 +2935,43 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 					return false
 				}
 			}
-			nodes++
+			if !consumeNativeNode(&nodes, limits) {
+				return false
+			}
 			stopReasonVal = Value{raw: vraw}
 		case "stop_sequence":
-			if hasStopSeq || vraw != "null" {
+			if hasStopSeq || vraw != "null" || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			hasStopSeq = true
 		case "content":
-			if hasContent || raw[vs] != '[' {
+			if hasContent || raw[vs] != '[' || !checkNodeAndDepth(&nodes, 2, limits) {
 				return false
 			}
-			nodes++
 			ci := skipJSONSpace(raw, vs+1)
-			if ci >= ve || raw[ci] != '{' {
+			if ci >= ve || raw[ci] != '{' || !checkNodeAndDepth(&nodes, 3, limits) {
 				return false
 			}
-			nodes++
 			blkStart := ci
 			var hasBT, hasBText bool
 			cEnd, cOk := nativeScanObjectFields(raw, ci, func(ck string, cvs, cve int) bool {
-				nodes++
+				if !consumeNativeNode(&nodes, limits) {
+					return false
+				}
 				cv := raw[cvs:cve]
 				switch ck {
 				case "type":
-					if hasBT || cv != `"text"` {
+					if hasBT || cv != `"text"` || !consumeNativeNode(&nodes, limits) {
 						return false
 					}
-					nodes++
 					hasBT = true
 				case "text":
 					if hasBText || raw[cvs] != '"' {
 						return false
 					}
-					if se, plain, ok := NativeScanStringStrict(raw, cvs); !ok || !plain || se != cve {
+					if se, plain, ok := NativeScanStringStrict(raw, cvs); !ok || !plain || se != cve || !consumeNativeNode(&nodes, limits) {
 						return false
 					}
-					nodes++
 					textVal = Value{raw: cv}
 					hasBText = true
 				default:
@@ -3005,28 +2979,28 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 				}
 				return true
 			})
-			if !cOk || !hasBT || !hasBText {
+			if !cOk || !hasBT || !hasBText || !consumeNativeNode(&nodes, limits) { // block '}'
 				return false
 			}
 			textBlockRaw = raw[blkStart:cEnd]
 			ci = skipJSONSpace(raw, cEnd)
-			if ci >= ve || raw[ci] != ']' || ci+1 != ve {
+			if ci >= ve || raw[ci] != ']' || ci+1 != ve || !consumeNativeNode(&nodes, limits) { // content ']'
 				return false
 			}
 			hasContent = true
 		case "usage":
-			if hasUsage || raw[vs] != '{' {
+			if hasUsage || raw[vs] != '{' || !checkNodeAndDepth(&nodes, 2, limits) {
 				return false
 			}
-			nodes++
 			uEnd, uOk := nativeScanObjectFields(raw, vs, func(uk string, uvs, uve int) bool {
-				nodes++
-				uv := raw[uvs:uve]
-				v, ok := NativeParseInt64(uv)
-				if !ok || v < 0 {
+				if !consumeNativeNode(&nodes, limits) {
 					return false
 				}
-				nodes++
+				uv := raw[uvs:uve]
+				v, ok := NativeParseInt64(uv)
+				if !ok || v < 0 || !consumeNativeNode(&nodes, limits) {
+					return false
+				}
 				switch uk {
 				case "input_tokens":
 					if hasInTok {
@@ -3043,7 +3017,7 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 				}
 				return true
 			})
-			if !uOk || uEnd != ve {
+			if !uOk || uEnd != ve || !consumeNativeNode(&nodes, limits) { // usage '}'
 				return false
 			}
 			hasUsage = true
@@ -3052,7 +3026,7 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 		}
 		return true
 	})
-	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasID || !hasModel || !hasType || !hasRole || !hasContent || !hasUsage || !hasInTok || !hasOutTok {
+	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !consumeNativeNode(&nodes, limits) || !hasID || !hasModel || !hasType || !hasRole || !hasContent || !hasUsage || !hasInTok || !hasOutTok {
 		return nil, false, nil
 	}
 

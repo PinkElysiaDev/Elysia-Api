@@ -1106,7 +1106,10 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 	if len(raw) == 0 || len(raw) > limits.BufferBytes {
 		return nil, false, nil
 	}
-	nodes := 1
+	nodes := 0
+	if !checkNodeAndDepth(&nodes, 1, limits) {
+		return nil, false, nil
+	}
 	var (
 		modelVal, promptVal, streamVal Value
 		modelSpan, streamSpan          [2]int
@@ -1117,8 +1120,7 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 		seen                           = make(map[string]bool, len(ir.Fields))
 	)
 	endPos, ok := wire.ScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
-		nodes++
-		if nodes > limits.Nodes || seen[key] {
+		if !consumeNativeNode(&nodes, limits) || seen[key] {
 			return false
 		}
 		spec, known := dispatch[key]
@@ -1129,10 +1131,9 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 		vraw := raw[vs:ve]
 		switch spec.TargetSlot {
 		case "model":
-			if _, ok := wire.UnwrapPlainString(vraw); !ok {
+			if _, ok := wire.UnwrapPlainString(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
 			hasModel = true
@@ -1141,10 +1142,9 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 				return false
 			}
 			se, plain, ok := wire.ScanStringStrict(raw, vs)
-			if !ok || !plain || se != ve {
+			if !ok || !plain || se != ve || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			promptVal = Value{raw: vraw}
 			hasPrompt = true
 		case "messages":
@@ -1171,7 +1171,7 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 		}
 		return true
 	})
-	if !ok || wire.SkipSpace(raw, endPos) != len(raw) || !hasModel {
+	if !ok || wire.SkipSpace(raw, endPos) != len(raw) || !consumeNativeNode(&nodes, limits) || !hasModel {
 		return nil, false, nil
 	}
 	for _, rk := range ir.RequiredKeys {
@@ -1234,6 +1234,7 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 		req.nativeProof = &nativeRequestProof{
 			sourceHash:   compiled.hash,
 			limits:       limits,
+			origNodes:    nodes,
 			origRaw:      spanIdentity(raw),
 			origModel:    modelVal,
 			origStream:   streamVal,
@@ -1279,17 +1280,16 @@ func nativeValidateTypedScalar(raw string, vs, ve int, ft native.FieldType, limi
 		if raw[vs] == '"' || raw[vs] == '{' || raw[vs] == '[' || vraw == "true" || vraw == "false" || vraw == "null" {
 			return false
 		}
-		end, ok := wire.ScanValueStrict(raw, vs, 2, limits.Depth, limits.Nodes, nodes)
+		end, ok := wire.ScanValueStrict(raw, vs, 1, limits.Depth, limits.Nodes, nodes)
 		return ok && end == ve
 	default:
-		end, ok := wire.ScanValueStrict(raw, vs, 2, limits.Depth, limits.Nodes, nodes)
+		end, ok := wire.ScanValueStrict(raw, vs, 1, limits.Depth, limits.Nodes, nodes)
 		return ok && end == ve
 	}
 }
 
 func nativeDecodeGenericMessages(raw string, start, end int, roleKey, textKey string, limits Limits, nodes *int, identity Identity) ([]Node, bool) {
-	*nodes++
-	if *nodes > limits.Nodes || 3 > limits.Depth {
+	if !checkNodeAndDepth(nodes, 2, limits) {
 		return nil, false
 	}
 	i := wire.SkipSpace(raw, start+1)
@@ -1297,22 +1297,17 @@ func nativeDecodeGenericMessages(raw string, start, end int, roleKey, textKey st
 		return nil, false
 	}
 	if raw[i] == ']' {
-		return []Node{}, i+1 == end
+		return []Node{}, i+1 == end && consumeNativeNode(nodes, limits)
 	}
 	result := make([]Node, 0, 4)
 	for {
-		if i >= end || raw[i] != '{' {
-			return nil, false
-		}
-		*nodes++
-		if *nodes > limits.Nodes {
+		if i >= end || raw[i] != '{' || !checkNodeAndDepth(nodes, 3, limits) {
 			return nil, false
 		}
 		var roleVal, textVal Value
 		var hasRole, hasText bool
 		msgEnd, ok := wire.ScanObjectFields(raw, i, func(mk string, mvs, mve int) bool {
-			*nodes++
-			if *nodes > limits.Nodes {
+			if !consumeNativeNode(nodes, limits) {
 				return false
 			}
 			mv := raw[mvs:mve]
@@ -1321,10 +1316,9 @@ func nativeDecodeGenericMessages(raw string, start, end int, roleKey, textKey st
 				if hasRole {
 					return false
 				}
-				if _, ok := wire.UnwrapPlainString(mv); !ok {
+				if _, ok := wire.UnwrapPlainString(mv); !ok || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				roleVal = Value{raw: mv}
 				hasRole = true
 			case textKey:
@@ -1332,10 +1326,9 @@ func nativeDecodeGenericMessages(raw string, start, end int, roleKey, textKey st
 					return false
 				}
 				se, plain, ok := wire.ScanStringStrict(raw, mvs)
-				if !ok || !plain || se != mve {
+				if !ok || !plain || se != mve || !consumeNativeNode(nodes, limits) {
 					return false
 				}
-				*nodes++
 				textVal = Value{raw: mv}
 				hasText = true
 			default:
@@ -1343,7 +1336,7 @@ func nativeDecodeGenericMessages(raw string, start, end int, roleKey, textKey st
 			}
 			return true
 		})
-		if !ok || !hasRole || !hasText {
+		if !ok || !hasRole || !hasText || !consumeNativeNode(nodes, limits) { // message '}'
 			return nil, false
 		}
 		result = append(result, Node{
@@ -1356,7 +1349,7 @@ func nativeDecodeGenericMessages(raw string, start, end int, roleKey, textKey st
 			return nil, false
 		}
 		if raw[i] == ']' {
-			return result, i+1 == end
+			return result, i+1 == end && consumeNativeNode(nodes, limits)
 		}
 		if raw[i] != ',' {
 			return nil, false
@@ -1439,7 +1432,11 @@ func NativeEncodeGenericRequest(ctx context.Context, compiled *Compiled, request
 	fields = append(fields, kv{ir.ModelKey, request.Model.raw})
 	fields = append(fields, kv{ir.PromptKey, textNode.Payload.raw})
 	matchedParams := 0
-	nodes := 1
+	nodes := 0
+	if !checkNodeAndDepth(&nodes, 1, limits) { // '{'
+		return Value{}, false, nil
+	}
+	nodes += 4 // model k+v, prompt k+v
 	for _, f := range ir.Fields {
 		if f.TargetSlot != "param" {
 			continue
@@ -1451,13 +1448,13 @@ func NativeEncodeGenericRequest(ctx context.Context, compiled *Compiled, request
 			}
 			continue
 		}
-		if !nativeValidateTypedScalar(val.raw, 0, len(val.raw), f.Type, limits, &nodes) {
+		if !consumeNativeNode(&nodes, limits) || !nativeValidateTypedScalar(val.raw, 0, len(val.raw), f.Type, limits, &nodes) {
 			return Value{}, false, nil
 		}
 		fields = append(fields, kv{f.WireKey, val.raw})
 		matchedParams++
 	}
-	if matchedParams != len(request.Parameters) {
+	if matchedParams != len(request.Parameters) || !consumeNativeNode(&nodes, limits) { // '}'
 		return Value{}, false, nil
 	}
 	for i := 1; i < len(fields); i++ {
@@ -1505,15 +1502,17 @@ func NativeDecodeGenericResponse(ctx context.Context, compiled *Compiled, input 
 	if len(raw) == 0 || len(raw) > limits.BufferBytes {
 		return nil, false, nil
 	}
-	nodes := 1
+	nodes := 0
+	if !checkNodeAndDepth(&nodes, 1, limits) {
+		return nil, false, nil
+	}
 	var (
 		idVal, modelVal, textVal Value
 		modelSpan                [2]int
 		hasID, hasModel, hasText bool
 	)
 	endPos, ok := wire.ScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
-		nodes++
-		if nodes > limits.Nodes {
+		if !consumeNativeNode(&nodes, limits) {
 			return false
 		}
 		vraw := raw[vs:ve]
@@ -1522,20 +1521,18 @@ func NativeDecodeGenericResponse(ctx context.Context, compiled *Compiled, input 
 			if hasID {
 				return false
 			}
-			if _, ok := wire.UnwrapPlainString(vraw); !ok {
+			if _, ok := wire.UnwrapPlainString(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			idVal = Value{raw: vraw}
 			hasID = true
 		case ir.ModelKey != "" && key == ir.ModelKey:
 			if hasModel {
 				return false
 			}
-			if _, ok := wire.UnwrapPlainString(vraw); !ok {
+			if _, ok := wire.UnwrapPlainString(vraw); !ok || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
 			hasModel = true
@@ -1544,10 +1541,9 @@ func NativeDecodeGenericResponse(ctx context.Context, compiled *Compiled, input 
 				return false
 			}
 			se, plain, ok := wire.ScanStringStrict(raw, vs)
-			if !ok || !plain || se != ve {
+			if !ok || !plain || se != ve || !consumeNativeNode(&nodes, limits) {
 				return false
 			}
-			nodes++
 			textVal = Value{raw: vraw}
 			hasText = true
 		default:
@@ -1555,7 +1551,7 @@ func NativeDecodeGenericResponse(ctx context.Context, compiled *Compiled, input 
 		}
 		return true
 	})
-	if !ok || wire.SkipSpace(raw, endPos) != len(raw) || !hasText {
+	if !ok || wire.SkipSpace(raw, endPos) != len(raw) || !consumeNativeNode(&nodes, limits) || !hasText {
 		return nil, false, nil
 	}
 	if ir.IDKey != "" && !hasID {
