@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -680,6 +681,22 @@ type assetSink struct {
 
 func newAssetSink(requestID string) assetSink {
 	return assetSink{requestID: requestID}
+}
+
+// cloneForRequest creates an independent assetSink copy bound to requestID so
+// multi-response WebSocket sessions never share mutable maps or parent IDs.
+func (a *assetSink) cloneForRequest(requestID string) assetSink {
+	cloned := assetSink{
+		requestID: requestID,
+		items:     cloneSlice(a.items),
+	}
+	if len(a.byHash) > 0 {
+		cloned.byHash = maps.Clone(a.byHash)
+	}
+	if len(a.memo) > 0 {
+		cloned.memo = maps.Clone(a.memo)
+	}
+	return cloned
 }
 
 // Persistence owns asset metadata and shares immutable payloads. Capture-only

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/a2aproject/a2a-go/v2/a2a"
 	"github.com/a2aproject/a2a-go/v2/a2asrv"
@@ -45,6 +46,8 @@ type a2aRun struct {
 	cursor  int
 }
 
+const a2aBeginTimeout = 30 * time.Second
+
 func (h *a2aService) begin(ctx context.Context, req *a2a.SendMessageRequest) (a2aRun, error) {
 	if req == nil || req.Message == nil || req.Message.ID == "" || req.Message.Role != a2a.MessageRoleUser || len(req.Message.Parts) == 0 {
 		return a2aRun{}, a2a.ErrInvalidParams
@@ -64,19 +67,23 @@ func (h *a2aService) begin(ctx context.Context, req *a2a.SendMessageRequest) (a2
 	if message.TaskID == "" && strings.TrimSpace(message.Text) == "" {
 		return a2aRun{}, a2a.NewError(a2a.ErrInvalidParams, "a new task requires text")
 	}
-	value, err, _ := h.flights.Do(message.MessageID, func() (any, error) {
+	// Run the shared deduplicated start/resume with an isolated bounded context so
+	// canceling one caller does not abort peer waiters sharing the same message ID.
+	ch := h.flights.DoChan(message.MessageID, func() (any, error) {
 		h.mu.Lock()
 		previous, found := h.messages[message.MessageID]
 		h.mu.Unlock()
 		if found {
 			return previous, nil
 		}
+		flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a2aBeginTimeout)
+		defer cancel()
 		var run a2aRun
 		var err error
 		if message.TaskID != "" {
-			run, err = h.resume(ctx, message)
+			run, err = h.resume(flightCtx, message)
 		} else {
-			run, err = h.start(ctx, message)
+			run, err = h.start(flightCtx, message)
 		}
 		if err == nil {
 			h.mu.Lock()
@@ -87,10 +94,15 @@ func (h *a2aService) begin(ctx context.Context, req *a2a.SendMessageRequest) (a2
 		}
 		return run, err
 	})
-	if err != nil {
-		return a2aRun{}, err
+	select {
+	case result := <-ch:
+		if result.Err != nil {
+			return a2aRun{}, result.Err
+		}
+		return result.Val.(a2aRun), nil
+	case <-ctx.Done():
+		return a2aRun{}, ctx.Err()
 	}
-	return value.(a2aRun), nil
 }
 
 func (h *a2aService) start(ctx context.Context, message a2aIncomingMessage) (a2aRun, error) {

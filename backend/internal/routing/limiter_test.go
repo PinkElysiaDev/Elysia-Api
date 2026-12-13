@@ -74,3 +74,30 @@ func TestDeletedGroupReleaseCannotAffectReplacement(t *testing.T) {
 		t.Fatalf("old reservation affected replacement group: %+v", got)
 	}
 }
+
+func TestLimiterHandlesBackwardClockStepAcrossMidnight(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 21, 0, 1, 0, 0, time.Local)
+	limiter := Limiter{now: func() time.Time { return now }}
+	group := &config.ModelGroupConfig{ID: "g1"}
+
+	releaseNextDay, err := limiter.Acquire(group, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseNextDay()
+	if got := limiter.Usage(group.ID).Date; got != "2026-10-21" {
+		t.Fatalf("initial date = %q, want 2026-10-21", got)
+	}
+
+	// Simulate an NTP backward clock step across midnight to the previous day.
+	now = time.Date(2026, 10, 20, 23, 59, 30, 0, time.Local)
+	releasePrevDay, err := limiter.Acquire(group, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releasePrevDay()
+	if got := limiter.Usage(group.ID).Date; got != "2026-10-20" {
+		t.Fatalf("date after backward clock step = %q, want 2026-10-20", got)
+	}
+}

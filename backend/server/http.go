@@ -717,6 +717,16 @@ var hertzLoggingOnce sync.Once
 // Framework diagnostics follow the process logger configured by main. Resolve
 // it at emission time so constructing test servers never replaces global output
 // with a request-specific logger or a store that may already have been closed.
+type requestIDContextKey struct{}
+
+func requestIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(requestIDContextKey{}).(string)
+	return id
+}
+
 type hertzLogger struct{ level atomic.Int32 }
 
 func (l *hertzLogger) SetLevel(level hlog.Level) { l.level.Store(int32(level)) }
@@ -744,6 +754,8 @@ func (l *hertzLogger) emit(ctx context.Context, level hlog.Level, format string,
 	event := logger.Event(severity)
 	if requestLogger := zerolog.Ctx(ctx); requestLogger.GetLevel() != zerolog.Disabled {
 		event = requestLogger.WithLevel(severity)
+	} else if reqID := requestIDFromContext(ctx); reqID != "" {
+		event = event.Str("request_id", reqID)
 	}
 	event.Str("component", "hertz").Msg(message)
 }

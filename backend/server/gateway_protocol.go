@@ -1092,7 +1092,7 @@ func (executor gatewayJobExecutor) control(ctx context.Context, job protocol.Gen
 	if err != nil {
 		return nil, protocol.Value{}, model, err
 	}
-	body, err := executor.send(ctx, model, operation, control.Body.Bytes(), map[string]string{"taskId": id, "model": model.Name})
+	body, err := executor.send(ctx, model, operation, control.Body.Bytes(), map[string]string{"taskId": id, "model": model.Identifier()})
 	return compiled, body, model, err
 }
 
@@ -1395,6 +1395,7 @@ func (s *Server) recordGatewaySession(record *usageRecord, adapter *protocol.Ses
 		entry := *record
 		digest := sha256.Sum256([]byte(record.RequestID + nulSeparator + response.ID))
 		entry.RequestID = record.RequestID + "_" + hex.EncodeToString(digest[:8])
+		entry.assets = record.assets.cloneForRequest(entry.RequestID)
 		entry.ProtocolResponseID = response.ID
 		entry.Usage, entry.UsageDetail = usageTokenUsage{}, usageDetail{}
 		entry.ProtocolUsage = nil

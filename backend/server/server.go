@@ -123,6 +123,10 @@ type Server struct {
 
 // --- affinity.go ---
 
+// affinityCacheMaxEntries sets a generous upper bound on per-(key, group) sticky
+// routing entries so high-cardinality traffic cannot grow the cache unboundedly.
+const affinityCacheMaxEntries = 131072
+
 type affinityCacheKey struct {
 	keyHash string
 	groupID string
@@ -134,6 +138,7 @@ type affinityCache struct {
 
 func newAffinityCache() *affinityCache {
 	return &affinityCache{entries: otter.Must(&otter.Options[affinityCacheKey, string]{
+		MaximumSize:      affinityCacheMaxEntries,
 		ExpiryCalculator: otter.ExpiryWriting[affinityCacheKey, string](AffinityTTL),
 	})}
 }
@@ -643,6 +648,7 @@ func (s *Server) requestLogging() app.HandlerFunc {
 		id := usageRequestID(started)
 		c.Set("requestID", id)
 		c.Header("X-Elysia-Request-Id", id)
+		ctx = context.WithValue(ctx, requestIDContextKey{}, id)
 		var logger zerolog.Logger
 		debugEnabled := s.Logger().Enabled(zerolog.DebugLevel)
 		if debugEnabled {
