@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -824,6 +825,193 @@ func TestGenericFlatSpecializationSoundness(t *testing.T) {
 		got := string(appendQuotedJSONKey(nil, `bad"key\name`))
 		if got != `"bad\"key\\name"` {
 			t.Fatalf("appendQuotedJSONKey = %s, want %q", got, `"bad\"key\\name"`)
+		}
+	})
+}
+
+func TestStreamNativeReplaySyncAndGuards(t *testing.T) {
+	ctx := t.Context()
+	oai := compileEmbeddedPreset(t, "openai-chat")
+	ant := compileEmbeddedPreset(t, "anthropic")
+
+	t.Run("openai_chat_same_protocol_replay_keeps_encoder_state_and_ranges_in_sync", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			opening string
+			deltas  []int
+		}{
+			{
+				name:    "nonempty_opening",
+				opening: `{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"Hi"},"finish_reason":null}]}`,
+				deltas:  []int{1, 2, 3},
+			},
+			{
+				name:    "empty_opening",
+				opening: `{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`,
+				// First non-empty delta initializes posTracker spans via VM; subsequent deltas hit native receipt.
+				deltas: []int{2, 3},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				frames := []string{
+					tc.opening,
+					`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":" there"},"finish_reason":null}]}`,
+					`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":" world"},"finish_reason":null}]}`,
+					`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"!"},"finish_reason":null}]}`,
+					`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				}
+				mappingFrames, mappingReceipts, mappingOut, mappingState := relayToAnthropic(t, oai, oai, frames, true)
+				nativeFrames, nativeReceipts, nativeOut, nativeState := relayToAnthropic(t, oai, oai, frames, false)
+				if !slices.Equal(mappingFrames, nativeFrames) {
+					t.Fatalf("frames diverged:\nmapping=%v\nnative=%v", mappingFrames, nativeFrames)
+				}
+				hooked := map[int]bool{}
+				for _, idx := range tc.deltas {
+					hooked[idx] = true
+				}
+				for idx := range frames {
+					want := NativeReceiptNone
+					if hooked[idx] {
+						want = NativeReceiptOpenAIChatTextDelta
+					}
+					if mappingReceipts[idx] != NativeReceiptNone || nativeReceipts[idx] != want {
+						t.Fatalf("frame %d: receipts mapping=%v native=%v, want none/%v", idx, mappingReceipts[idx], nativeReceipts[idx], want)
+					}
+				}
+				for _, pair := range []struct {
+					name    string
+					mapping any
+					native  any
+				}{
+					{"output validation", mappingOut, nativeOut},
+					{"encoder state", mappingState, nativeState},
+				} {
+					mVal, nVal := reflect.ValueOf(pair.mapping), reflect.ValueOf(pair.native)
+					if diffs := stateDifferences(pair.name, mVal.Elem(), nVal.Elem()); len(diffs) != 0 {
+						t.Fatalf("native stream replay diverged from mapping: %s", strings.Join(diffs, "; "))
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("clean_delta_mutation_and_pointer_aliasing_detected", func(t *testing.T) {
+		idx := 0
+		orig := Event{
+			SchemaVersion: ProtocolCoreVersion,
+			Type:          ItemDelta,
+			ResponseID:    StringValue("r1"),
+			ParentID:      StringValue("choice:0"),
+			ItemID:        StringValue("text"),
+			Index:         &idx,
+			Delta:         StringValue("hi"),
+		}
+		snap := cloneCleanDeltaEvent(orig)
+		if !isUnmodifiedCleanDelta(snap, orig) {
+			t.Fatal("cloned identical event must match")
+		}
+		// Mutating original Index pointer in-place must NOT mutate the snapshot.
+		*orig.Index = 7
+		if isUnmodifiedCleanDelta(snap, orig) {
+			t.Fatal("mutating *Index must invalidate clean-delta equality")
+		}
+		*orig.Index = 0
+		for _, tc := range []struct {
+			name   string
+			mutate func(*Event)
+		}{
+			{"error", func(e *Event) { e.Error = Value{raw: `{"message":"boom"}`} }},
+			{"call_id", func(e *Event) { e.CallID = StringValue("call_1") }},
+			{"control", func(e *Event) { e.Control = &ControlState{} }},
+			{"collection", func(e *Event) { e.Collection = "extra" }},
+		} {
+			cur := cloneCleanDeltaEvent(orig)
+			tc.mutate(&cur)
+			if isUnmodifiedCleanDelta(snap, cur) {
+				t.Fatalf("mutating %s must invalidate clean-delta equality", tc.name)
+			}
+		}
+	})
+
+	t.Run("openai_chat_nativeWhen_gates_replay_before_stream_start", func(t *testing.T) {
+		// Decode two OpenAI Chat chunks into an input stream, then attempt to replay
+		// chunk 1 directly onto a brand-new output stream (runtime /stream/started == false).
+		// nativeWhen must block replay so the encoder emits role:"assistant" instead of raw chunk 1.
+		opOpts, err := (EvaluationContext{Scope: Scope{Model: "m"}}).WithOperation("req-nw", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opOpts.State = NewEvaluationState()
+		defer opOpts.State.Release()
+		in, err := oai.NewWireInputStreamValidation(opOpts.Scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		openChunk, _ := ParseValueText(`{"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"A"},"finish_reason":null}]}`)
+		if _, err := in.DecodeFrame(ctx, openChunk, opOpts); err != nil {
+			t.Fatal(err)
+		}
+		deltaChunk, _ := ParseValueText(`{"id":"c1","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"content":"B"},"finish_reason":null}]}`)
+		frame, err := in.DecodeFrame(ctx, deltaChunk, opOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Fresh output stream that has never started!
+		out, err := oai.NewWireStreamValidation(opOpts.Scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		encOpts := opOpts.WithOutputStream(out)
+		encOpts.State = NewEvaluationState()
+		defer encOpts.State.Release()
+		allow, err := evaluateNativeWhen(ctx, oai, EncodeEvent, frame, encOpts)
+		if err != nil {
+			t.Fatalf("evaluateNativeWhen err: %v", err)
+		}
+		if allow {
+			t.Fatal("openai-chat nativeWhen must reject replaying a delta chunk when output stream has not started")
+		}
+	})
+
+	t.Run("anthropic_unbound_index_falls_back_to_vm", func(t *testing.T) {
+		meta := ant.InspectNativeMetadata()
+		cfg := NativeAnthropicStreamConfig{
+			EncodeSlotHasFailed:        meta.EncodeEventSlots["hasFailed"],
+			EncodeSlotTerminal:         meta.EncodeEventSlots["terminal"],
+			EncodeSlotMessageContainer: meta.EncodeEventSlots["messageContainer"],
+			EncodeSlotResponse:         meta.EncodeEventSlots["response"],
+			EncodeIdxItems:             meta.EncodeEventIndexes["items"],
+			EncodeNSContentBlk:         meta.EncodeStreamNS["content_block"],
+			EncodeEntTextBlock:         meta.EncodeStreamEntities["text_block"],
+			EncodeEntThinkingBlock:     meta.EncodeStreamEntities["thinking_block"],
+			EncodeEntToolUseBlock:      meta.EncodeStreamEntities["tool_use_block"],
+		}
+		opOpts, err := (EvaluationContext{Scope: Scope{Model: "m"}}).WithOperation("req-ub", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opOpts.State = NewEvaluationState()
+		defer opOpts.State.Release()
+		// Open message + text item via VM without binding index:5.
+		for _, ev := range []Event{
+			{SchemaVersion: ProtocolCoreVersion, Type: ResponseStarted, ResponseID: StringValue("msg_1")},
+			{SchemaVersion: ProtocolCoreVersion, Type: ItemStarted, ResponseID: StringValue("msg_1"), ItemID: StringValue("item:0"), Item: &Node{Kind: TextNode}},
+		} {
+			if _, err := ant.EncodeFrames(ctx, ev, opOpts); err != nil {
+				t.Fatalf("setup encode %s: %v", ev.Type, err)
+			}
+		}
+		unboundIdx := 5
+		delta := Event{
+			SchemaVersion: ProtocolCoreVersion,
+			Type:          ItemDelta,
+			ResponseID:    StringValue("msg_1"),
+			ItemID:        StringValue("item:0"),
+			Index:         &unboundIdx,
+			Delta:         StringValue("hi"),
+		}
+		if _, handled, err := NativeEncodeAnthropicStreamEvent(ctx, ant, &delta, opOpts, cfg); err != nil || handled {
+			t.Fatalf("unbound index: handled=%v err=%v, want false/nil", handled, err)
 		}
 	})
 }

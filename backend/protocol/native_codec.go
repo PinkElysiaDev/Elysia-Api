@@ -3288,14 +3288,24 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 	if !posOK || pos < 0 {
 		return nil, false, nil
 	}
+	var deltaPath string
+	switch deltaKind {
+	case NativeReceiptAnthropicTextDelta:
+		deltaPath = anthropicTextDeltaPath
+	case NativeReceiptAnthropicThinkingDelta:
+		deltaPath = anthropicThinkingDeltaPath
+	case NativeReceiptAnthropicToolInputDelta:
+		deltaPath = anthropicToolInputDeltaPath
+	}
 	// All preconditions verified! Now atomically advance packageStreamValidation:
+	pathBytes := len(deltaPath) - len(entity.payloadPath)
 	if deltaKind == NativeReceiptAnthropicToolInputDelta {
 		replacesPlaceholder := entity.isPlaceholder && textStr != ""
 		addedBytes := len(textStr)
 		if replacesPlaceholder {
 			addedBytes -= entity.json.Len()
 		}
-		if err := ps.checkRetainedState(ps.identityBytes, ps.snapshotBytes+addedBytes, anthropicToolInputDeltaPath); err != nil {
+		if err := ps.checkRetainedState(ps.identityBytes+pathBytes, ps.snapshotBytes+addedBytes, deltaPath); err != nil {
 			return nil, false, nil
 		}
 		if replacesPlaceholder {
@@ -3306,8 +3316,13 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 		entity.json.WriteString(textStr)
 		ps.bufferedBytes += len(textStr)
 	} else {
+		if err := ps.checkRetainedBytes(ps.identityBytes+pathBytes, deltaPath); err != nil {
+			return nil, false, nil
+		}
 		entity.text.Append(textStr)
 	}
+	entity.payloadPath = deltaPath
+	ps.identityBytes += pathBytes
 	ps.frameNumber++
 	ps.frameClass = wireFrameOrdinary
 	ps.hasPendingDelivery = false
@@ -3348,7 +3363,7 @@ func NativeDecodeAnthropicStreamFrame(ctx context.Context, v *WireStreamValidati
 			Value:  frame,
 		}
 		ef.nativeCleanDelta = true
-		ef.nativeOrigEvent = ev
+		ef.nativeOrigEvent = cloneCleanDeltaEvent(ev)
 	}
 	return ef, true, nil
 }
@@ -3440,6 +3455,18 @@ func nativeScanOpenAIChatTextDeltaWire(raw string) bool {
 	return ok && hasObj && hasChoices && skipJSONSpace(raw, endPos) == len(raw)
 }
 
+const openaiChatContentDeltaPath = "/choices/0/delta/content"
+
+func retainNativePayloadLocation(ps *packageStreamValidation, entity *wireEntityState, deltaPath string) error {
+	pathBytes := len(deltaPath) - len(entity.payloadPath)
+	if err := ps.checkRetainedBytes(ps.identityBytes+pathBytes, deltaPath); err != nil {
+		return err
+	}
+	entity.payloadPath = deltaPath
+	ps.identityBytes += pathBytes
+	return nil
+}
+
 // NativeEncodeOpenAIChatStreamEvent encodes steady-state ItemDelta text events
 // directly into OpenAI Chat Completions SSE JSON bytes, advancing package state,
 // text/position trackers, and semanticRanges in native Go, and recording a
@@ -3452,7 +3479,8 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 		event.Native != nil || event.Item != nil || event.Response != nil || event.Request != nil ||
 		event.Usage != nil || event.Media != nil || !event.Error.IsZero() || event.Unmapped != nil ||
 		len(event.Metadata) != 0 || event.Collection != "" || event.rangeOrigin != nil ||
-		event.omittedAuxiliary != nil || event.omittedControl != nil || event.auxiliary != nil || event.controlReceipt != nil {
+		event.omittedAuxiliary != nil || event.omittedControl != nil || event.auxiliary != nil || event.controlReceipt != nil ||
+		event.Control != nil || event.prelude != nil {
 		return nil, false, nil
 	}
 	if !event.Delta.IsStringValue() || event.ItemID.IsZero() {
@@ -3465,51 +3493,54 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 	if len(event.Delta.raw) > limits.BufferBytes {
 		return nil, false, nil
 	}
-	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
-		// Same-protocol clean replay: the conversion already proved this event
-		// is the frame's exact meaning, so the emission must be the frame
-		// itself and the encoder state — which pure replay never initializes —
-		// has nothing to add. The scan pins the receipt's fixed shape; every
-		// other frame is left to the mapping, whose verbatim replay emits the
-		// same bytes without a receipt.
-		if !nativeScanOpenAIChatTextDeltaWire(options.observedNativeFrame.raw) {
+	isReplay := !options.observedNativeFrame.IsZero()
+	if isReplay {
+		if options.observedNativeFrame.Len() > limits.BufferBytes || !nativeScanOpenAIChatTextDeltaWire(options.observedNativeFrame.raw) {
 			return nil, false, nil
 		}
-		// The trackers keep digests, not text, so plain deltas borrow the frame.
-		textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
-		if !textPlain {
-			var textErr error
-			textStr, textErr = readString(event.Delta)
-			if textErr != nil {
-				return nil, false, nil
-			}
-		}
-		if scope := options.wireValidation; scope != nil {
-			respIDStr, _ := NativeUnwrapPlainString(event.ResponseID.raw)
-			scope.mu.Lock()
-			scope.receipt = NativeEventDeliveryReceipt{
-				Span:            spanIdentity(options.observedNativeFrame.raw),
-				ProtocolHash:    compiled.hash,
-				Kind:            NativeReceiptOpenAIChatTextDelta,
-				ResponseID:      respIDStr,
-				EntityNamespace: cfg.EncodeNSChoiceContent,
-				EntityKey:       "text",
-				Text:            textStr,
-				DeliveryChannel: cfg.EncodeDeliveryChannel,
-				DeliveryKey:     "0",
-				DeliveryPath:    "/choices/0/delta/content",
-			}
-			scope.mu.Unlock()
-		}
-		return []Value{options.observedNativeFrame}, true, nil
 	}
-	// Check encoder packageState already started, not failed, no global metadata
+	textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
+	if !textPlain {
+		var err error
+		textStr, err = readString(event.Delta)
+		if err != nil {
+			return nil, false, nil
+		}
+	}
+	if textStr == "" {
+		return nil, false, nil
+	}
 	key := executionStateKey{compiled: compiled, direction: EncodeEvent}
 	prevState := options.State.packageStates[key]
+	return advanceInitializedOpenAIChatStreamState(compiled, prevState, event, options, cfg, limits, isReplay, textStr, textPlain)
+}
+
+func recordOpenAIChatStreamReceipt(scope *wireValidationScope, protocolHash, frameRaw, responseIDRaw, textStr string, cfg NativeOpenAIChatStreamConfig) {
+	if scope == nil {
+		return
+	}
+	respIDStr, _ := NativeUnwrapPlainString(responseIDRaw)
+	scope.mu.Lock()
+	scope.receipt = NativeEventDeliveryReceipt{
+		Span:            spanIdentity(frameRaw),
+		ProtocolHash:    protocolHash,
+		Kind:            NativeReceiptOpenAIChatTextDelta,
+		ResponseID:      respIDStr,
+		EntityNamespace: cfg.EncodeNSChoiceContent,
+		EntityKey:       "text",
+		Text:            textStr,
+		DeliveryChannel: cfg.EncodeDeliveryChannel,
+		DeliveryKey:     "0",
+		DeliveryPath:    openaiChatContentDeltaPath,
+	}
+	scope.mu.Unlock()
+}
+
+func advanceInitializedOpenAIChatStreamState(compiled *Compiled, prevState *packageStreamState, event *Event, options EvaluationContext, cfg NativeOpenAIChatStreamConfig, limits Limits, isReplay bool, textStr string, textPlain bool) ([]Value, bool, error) {
 	if prevState == nil || prevState.scope != options.Scope || len(prevState.slotRegions) != 0 || prevState.primitives == nil {
 		return nil, false, nil
 	}
-	if cfg.EncodeSlotHasStarted >= len(prevState.slots) || prevState.slots[cfg.EncodeSlotHasStarted].raw != "true" {
+	if !isReplay && (cfg.EncodeSlotHasStarted >= len(prevState.slots) || prevState.slots[cfg.EncodeSlotHasStarted].raw != "true") {
 		return nil, false, nil
 	}
 	if cfg.EncodeSlotHasFailed < len(prevState.slots) && prevState.slots[cfg.EncodeSlotHasFailed].raw == "true" {
@@ -3518,7 +3549,6 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 	if cfg.EncodeSlotHasGlobalM < len(prevState.slots) && prevState.slots[cfg.EncodeSlotHasGlobalM].raw == "true" {
 		return nil, false, nil
 	}
-	// Resolve existing item identity without allocating new aliases
 	itemIDStr, ok := NativeUnwrapPlainString(event.ItemID.raw)
 	if !ok || itemIDStr == "" {
 		return nil, false, nil
@@ -3528,13 +3558,8 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 	if itemKey == "" {
 		return nil, false, nil
 	}
-	// If event also carries Index or CallID or ParentID, verify they already map to the same itemKey / valid parent!
 	if event.Index != nil {
-		if *event.Index < 0 {
-			return nil, false, nil
-		}
-		ordAlias := "index:" + strconv.Itoa(*event.Index)
-		if existing := aliases[ordAlias]; existing != itemKey {
+		if *event.Index < 0 || aliases["index:"+strconv.Itoa(*event.Index)] != itemKey {
 			return nil, false, nil
 		}
 	}
@@ -3547,7 +3572,6 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 			return nil, false, nil
 		}
 	}
-	// Verify targetItems[itemKey] exists, is kind:"text", and not finished
 	if cfg.EncodeIdxTargetItems >= len(prevState.indexes) {
 		return nil, false, nil
 	}
@@ -3555,16 +3579,11 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 	if !exists || !nativeHasStringField(targetRec.raw, "kind", "text") || nativeHasBoolField(targetRec.raw, "isFinished", true) {
 		return nil, false, nil
 	}
-	// Extract text string from event.Delta
-	textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
-	if !textPlain {
-		var err error
-		textStr, err = readString(event.Delta)
-		if err != nil {
+	if !event.ResponseID.IsZero() && cfg.EncodeSlotResponse < len(prevState.slots) {
+		if slotResp := prevState.slots[cfg.EncodeSlotResponse].raw; (!isReplay || !nativeSlotUnset(slotResp)) && slotResp != event.ResponseID.raw {
 			return nil, false, nil
 		}
 	}
-	// Resolve id, model, created from event / state / runtime
 	idVal := event.ResponseID
 	if idVal.IsZero() && cfg.EncodeSlotResponse < len(prevState.slots) {
 		idVal = prevState.slots[cfg.EncodeSlotResponse]
@@ -3575,77 +3594,63 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 	if idVal.IsZero() {
 		return nil, false, nil
 	}
-	modelVal := Value{}
-	if cfg.EncodeSlotModel < len(prevState.slots) {
-		modelVal = prevState.slots[cfg.EncodeSlotModel]
-	}
-	if modelVal.IsZero() && !options.clientModel.IsZero() {
-		modelVal = options.clientModel
-	}
-	if modelVal.IsZero() && options.Scope.Model != "" {
-		modelVal = StringValue(options.Scope.Model)
-	}
-	if modelVal.IsZero() {
-		return nil, false, nil
-	}
-	var createdVal Value
-	if cfg.EncodeSlotAttributes < len(prevState.slots) {
-		if attrRaw := prevState.slots[cfg.EncodeSlotAttributes].raw; len(attrRaw) > 2 {
-			if cv, ok := nativeExtractRawField(attrRaw, "created_at"); ok {
-				createdVal = Value{raw: cv}
-			}
-		}
-	}
-	if createdVal.IsZero() && options.operation != nil {
-		createdVal = options.operation.startedAt
-	}
-	if createdVal.IsZero() {
-		return nil, false, nil
-	}
-
-	// Verify text tracker & position tracker already exist (initialized on first delta or ItemStarted)
 	prims := prevState.primitives
-	textTrackKey := streamTrackKey{channel: "body", item: itemKey}
-	textTracker := prims.texts[textTrackKey]
-	posTrackKey := streamTrackKey{channel: "content", item: itemKey}
-	posTracker := prims.positions[posTrackKey]
+	textTracker := prims.texts[streamTrackKey{channel: "body", item: itemKey}]
+	posTracker := prims.positions[streamTrackKey{channel: "content", item: itemKey}]
 	if textTracker == nil || posTracker == nil || len(posTracker.spans) == 0 {
-		// Let VM initialize trackers on the very first delta!
 		return nil, false, nil
 	}
-	// Verify semanticRanges already initialized for this itemIDStr (keyed by /itemId, e.g. "item:0")
-	semRanges := prevState.semanticRanges
 	var semText *deliveryStreamText
-	if semRanges != nil {
+	if semRanges := prevState.semanticRanges; semRanges != nil {
 		semText = semRanges.texts[deliveryRangeKey{channel: cfg.EncodeDeliveryChannel, text: itemIDStr}]
 	}
 	if len(compiled.mappings[EncodeEvent].semanticRanges) != 0 && semText == nil {
 		return nil, false, nil
 	}
-
-	// Check UTF-16 length overflow
 	u16Len := nativeUTF16Length(textStr)
 	curPosEnd := prims.positionEnds["content"]
 	if u16Len > math.MaxInt64-curPosEnd {
 		return nil, false, nil
 	}
-	// Check coalescing condition for posTracker (always true on steady-state single text item)
+	if semText != nil && (u16Len > math.MaxInt64-semText.positions.source || u16Len > math.MaxInt64-semText.positions.output) {
+		return nil, false, nil
+	}
 	lastSpan := &posTracker.spans[len(posTracker.spans)-1]
 	if lastSpan.output+lastSpan.length != curPosEnd {
 		return nil, false, nil
 	}
 
-	// Format exact OpenAI Chat chunk JSON in sorted key order:
-	// {"choices":[{"delta":{"content":...},"index":0}],"created":...,"id":...,"model":...,"object":"chat.completion.chunk"}
-	// Wait: if textStr == "", openai-chat emits empty batch [] — fall back for empty delta!
-	if textStr == "" {
-		return nil, false, nil
-	}
 	var frameVal Value
-	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
-		// Same-protocol clean native replay: preserve exact upstream wire bytes with zero allocation!
+	if isReplay {
 		frameVal = options.observedNativeFrame
 	} else {
+		modelVal := Value{}
+		if cfg.EncodeSlotModel < len(prevState.slots) {
+			modelVal = prevState.slots[cfg.EncodeSlotModel]
+		}
+		if modelVal.IsZero() && !options.clientModel.IsZero() {
+			modelVal = options.clientModel
+		}
+		if modelVal.IsZero() && options.Scope.Model != "" {
+			modelVal = StringValue(options.Scope.Model)
+		}
+		if modelVal.IsZero() {
+			return nil, false, nil
+		}
+		var createdVal Value
+		if cfg.EncodeSlotAttributes < len(prevState.slots) {
+			if attrRaw := prevState.slots[cfg.EncodeSlotAttributes].raw; len(attrRaw) > 2 {
+				if cv, ok := nativeExtractRawField(attrRaw, "created_at"); ok {
+					createdVal = Value{raw: cv}
+				}
+			}
+		}
+		if createdVal.IsZero() && options.operation != nil {
+			createdVal = options.operation.startedAt
+		}
+		if createdVal.IsZero() {
+			return nil, false, nil
+		}
 		est := 112 + len(event.Delta.raw) + len(idVal.raw) + len(modelVal.raw) + len(createdVal.raw)
 		if est > limits.BufferBytes {
 			return nil, false, nil
@@ -3670,11 +3675,7 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 		frameVal = Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}
 	}
 
-	if !event.ResponseID.IsZero() && cfg.EncodeSlotResponse < len(prevState.slots) && prevState.slots[cfg.EncodeSlotResponse].raw != event.ResponseID.raw {
-		return nil, false, nil
-	}
-
-	// Advance trackers in-place (cannot fail now!)
+	// Advance trackers in-place (cannot fail now!).
 	textTracker.Append(textStr)
 	lastSpan.length += u16Len
 	posTracker.length += u16Len
@@ -3684,34 +3685,16 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 		if semText.output != semText.source {
 			semText.output.Append(textStr)
 		}
-		if len(semText.positions.spans) > 0 && !semText.positions.diverged {
-			semText.positions.spans[len(semText.positions.spans)-1].length += u16Len
-			semText.positions.source += u16Len
-			semText.positions.output += u16Len
-		} else {
-			_ = semText.positions.append(textStr, textStr, func(s string) (int64, error) { return nativeUTF16Length(s), nil })
+		if semText.positions.diverged {
+			semText.positions.addSpan(semText.positions.source, semText.positions.output, u16Len)
 		}
+		semText.positions.source += u16Len
+		semText.positions.output += u16Len
 	}
-	prevState.hasRendered = true
-
-	// Record NativeEventDeliveryReceipt on wireValidationScope so ConsumeTransformed skips re-parsing!
-	if scope := options.wireValidation; scope != nil {
-		respIDStr, _ := NativeUnwrapPlainString(idVal.raw)
-		scope.mu.Lock()
-		scope.receipt = NativeEventDeliveryReceipt{
-			Span:            spanIdentity(frameVal.raw),
-			ProtocolHash:    compiled.hash,
-			Kind:            NativeReceiptOpenAIChatTextDelta,
-			ResponseID:      respIDStr,
-			EntityNamespace: cfg.EncodeNSChoiceContent,
-			EntityKey:       "text",
-			Text:            textStr,
-			DeliveryChannel: cfg.EncodeDeliveryChannel,
-			DeliveryKey:     "0",
-			DeliveryPath:    "/choices/0/delta/content",
-		}
-		scope.mu.Unlock()
+	if !isReplay {
+		prevState.hasRendered = true
 	}
+	recordOpenAIChatStreamReceipt(options.wireValidation, compiled.hash, frameVal.raw, idVal.raw, textStr, cfg)
 	return []Value{frameVal}, true, nil
 }
 
@@ -3750,7 +3733,20 @@ func NativeConsumeOpenAIChatReceipt(v *WireStreamValidation, receipt *NativeEven
 	if u16Len > math.MaxInt64-prevText.positions.source || u16Len > math.MaxInt64-prevText.positions.output {
 		return false, nil
 	}
+	pathBytes := len(openaiChatContentDeltaPath) - len(entity.payloadPath)
+	nextRangeBytes := ranges.bytes + ranges.stagedBytes + len(receipt.Text)
+	if err := ps.checkRetainedItems(0, "/delivery"); err != nil {
+		return false, nil
+	}
+	prevRangeBytes := ps.rangeBytes
+	ps.rangeItems, ps.rangeBytes = ranges.items, nextRangeBytes
+	if err := ps.checkRetainedBytes(ps.identityBytes+pathBytes, "/delivery"); err != nil {
+		ps.rangeBytes = prevRangeBytes
+		return false, nil
+	}
 	// Advance packageStreamValidation + deliveryRanges atomically!
+	entity.payloadPath = openaiChatContentDeltaPath
+	ps.identityBytes += pathBytes
 	ps.frameNumber++
 	ps.frameClass = wireFrameOrdinary
 	entity.text.Append(receipt.Text)
@@ -3760,7 +3756,7 @@ func NativeConsumeOpenAIChatReceipt(v *WireStreamValidation, receipt *NativeEven
 	ps.frameHasSequence = false
 	ps.frameSequence = ps.accepted.sequence
 
-	// Stage delivery range update cleanly (matching deliveryRangeStream.edit + observe for unchanged text)
+	// Stage delivery range update cleanly (matching deliveryTextPositions.append when !diverged).
 	pending := ranges.edit(dKey)
 	if len(pending.positions.next.spans) > 0 {
 		pending.positions.next.spans[len(pending.positions.next.spans)-1].length += u16Len
@@ -3771,14 +3767,6 @@ func NativeConsumeOpenAIChatReceipt(v *WireStreamValidation, receipt *NativeEven
 		pending.source.deltas = append(pending.source.deltas, receipt.Text)
 		pending.output.deltas = append(pending.output.deltas, receipt.Text)
 		ranges.stagedBytes += len(receipt.Text)
-	}
-
-	ps.rangeItems, ps.rangeBytes = ranges.items, ranges.bytes+ranges.stagedBytes
-	if err := ps.checkRetainedItems(0, "/delivery"); err != nil {
-		return true, err
-	}
-	if err := ps.checkRetainedBytes(ps.identityBytes, "/delivery"); err != nil {
-		return true, err
 	}
 	if err := ps.commitRetention(); err != nil {
 		return true, err
@@ -3918,48 +3906,66 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		len(compiled.mappings[EncodeEvent].semanticRanges) != 0 {
 		return nil, false, nil
 	}
-	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
-		// Same-protocol clean replay: the conversion already proved this event
-		// is the frame's exact meaning, so the emission must be the frame
-		// itself and the encoder state — which pure replay never initializes —
-		// has nothing to add. The scan pins the receipt's entity to the wire
-		// index; every other shape is left to the mapping, whose verbatim
-		// replay emits the same bytes without a receipt.
-		// The trackers keep digests, not text, so plain deltas borrow the frame.
-		if !event.CallID.IsZero() {
+	isReplay := !options.observedNativeFrame.IsZero()
+	var (
+		replayIndexRaw     string
+		replayReceiptKind  NativeReceiptKind
+		replayDeliveryPath string
+	)
+	if isReplay {
+		if options.observedNativeFrame.Len() > limits.BufferBytes {
 			return nil, false, nil
 		}
-		textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
-		if !textPlain {
-			var textErr error
-			textStr, textErr = readString(event.Delta)
-			if textErr != nil {
-				return nil, false, nil
-			}
-		}
-		indexRaw, receiptKind, deliveryPath, scanOK := nativeScanAnthropicDeltaWire(options.observedNativeFrame.raw)
+		var scanOK bool
+		replayIndexRaw, replayReceiptKind, replayDeliveryPath, scanOK = nativeScanAnthropicDeltaWire(options.observedNativeFrame.raw)
 		if !scanOK {
 			return nil, false, nil
 		}
-		if scope := options.wireValidation; scope != nil {
-			respIDStr, _ := NativeUnwrapPlainString(event.ResponseID.raw)
-			scope.mu.Lock()
-			scope.receipt = NativeEventDeliveryReceipt{
-				Span:            spanIdentity(options.observedNativeFrame.raw),
-				ProtocolHash:    compiled.hash,
-				Kind:            receiptKind,
-				ResponseID:      respIDStr,
-				EntityNamespace: cfg.EncodeNSContentBlk,
-				EntityKey:       indexRaw,
-				Text:            textStr,
-				DeliveryPath:    deliveryPath,
-			}
-			scope.mu.Unlock()
+	}
+	textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
+	if !textPlain {
+		var textErr error
+		textStr, textErr = readString(event.Delta)
+		if textErr != nil {
+			return nil, false, nil
 		}
-		return []Value{options.observedNativeFrame}, true, nil
 	}
 	key := executionStateKey{compiled: compiled, direction: EncodeEvent}
 	prevState := options.State.packageStates[key]
+	if isReplay && (prevState == nil || prevState.primitives == nil || prevState.primitives.identities == nil ||
+		cfg.EncodeIdxItems >= len(prevState.indexes) || len(prevState.indexes[cfg.EncodeIdxItems]) == 0) {
+		if !event.CallID.IsZero() {
+			return nil, false, nil
+		}
+		recordAnthropicStreamReceipt(options.wireValidation, compiled.hash, options.observedNativeFrame.raw, event.ResponseID.raw, replayIndexRaw, textStr, replayDeliveryPath, replayReceiptKind, cfg)
+		return []Value{options.observedNativeFrame}, true, nil
+	}
+	if textStr == "" {
+		return nil, false, nil
+	}
+	return advanceInitializedAnthropicStreamState(compiled, prevState, event, options, cfg, limits, isReplay, replayIndexRaw, replayReceiptKind, textStr, textPlain)
+}
+
+func recordAnthropicStreamReceipt(scope *wireValidationScope, protocolHash, frameRaw, responseIDRaw, indexRaw, textStr, deliveryPath string, kind NativeReceiptKind, cfg NativeAnthropicStreamConfig) {
+	if scope == nil {
+		return
+	}
+	respIDStr, _ := NativeUnwrapPlainString(responseIDRaw)
+	scope.mu.Lock()
+	scope.receipt = NativeEventDeliveryReceipt{
+		Span:            spanIdentity(frameRaw),
+		ProtocolHash:    protocolHash,
+		Kind:            kind,
+		ResponseID:      respIDStr,
+		EntityNamespace: cfg.EncodeNSContentBlk,
+		EntityKey:       indexRaw,
+		Text:            textStr,
+		DeliveryPath:    deliveryPath,
+	}
+	scope.mu.Unlock()
+}
+
+func advanceInitializedAnthropicStreamState(compiled *Compiled, prevState *packageStreamState, event *Event, options EvaluationContext, cfg NativeAnthropicStreamConfig, limits Limits, isReplay bool, replayIndexRaw string, replayKind NativeReceiptKind, textStr string, textPlain bool) ([]Value, bool, error) {
 	if prevState == nil || prevState.scope != options.Scope || len(prevState.slotRegions) != 0 || prevState.hasTerminal ||
 		prevState.primitives == nil || prevState.primitives.identities == nil {
 		return nil, false, nil
@@ -3989,10 +3995,7 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		return nil, false, nil
 	}
 	if event.Index != nil {
-		if *event.Index < 0 {
-			return nil, false, nil
-		}
-		if bound := aliases["index:"+strconv.Itoa(*event.Index)]; bound != "" && bound != itemKey {
+		if *event.Index < 0 || aliases["index:"+strconv.Itoa(*event.Index)] != itemKey {
 			return nil, false, nil
 		}
 	}
@@ -4042,10 +4045,7 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 				return nil, false, nil
 			}
 			callIDStr, plain := NativeUnwrapPlainString(event.CallID.raw)
-			if !plain || callIDStr == "" {
-				return nil, false, nil
-			}
-			if bound := aliases["call:"+callIDStr]; bound != "" && bound != itemKey {
+			if !plain || callIDStr == "" || aliases["call:"+callIDStr] != itemKey {
 				return nil, false, nil
 			}
 		}
@@ -4063,6 +4063,9 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 	if index, ok := NativeParseInt64(indexRaw); !ok || index < 0 {
 		return nil, false, nil
 	}
+	if isReplay && (replayIndexRaw != indexRaw || replayKind != receiptKind) {
+		return nil, false, nil
+	}
 	var (
 		tracker     *TextTracker
 		toolTracker *streamTrackedTool
@@ -4071,28 +4074,8 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		toolTracker = prevState.primitives.tools[streamTrackKey{channel: anthropicArgumentsChannel, item: itemKey}]
 		if toolTracker == nil || toolTracker.kind != JSONInput || toolTracker.isDone || toolTracker.isPlaceholder ||
 			toolTracker.bufferStart != 0 || toolTracker.emitted != toolTracker.text.Length() {
-			// Let the mapping open the tool block, replace its placeholder or finish it.
 			return nil, false, nil
 		}
-	} else {
-		tracker = prevState.primitives.texts[streamTrackKey{channel: anthropicBodyChannel, item: itemKey}]
-		if tracker == nil {
-			// Let the mapping open the block and create the tracker.
-			return nil, false, nil
-		}
-	}
-	textStr, textPlain := NativeUnwrapPlainString(event.Delta.raw)
-	if !textPlain {
-		var err error
-		textStr, err = readString(event.Delta)
-		if err != nil {
-			return nil, false, nil
-		}
-	}
-	if textStr == "" {
-		return nil, false, nil
-	}
-	if toolTracker != nil {
 		if options.State.packageStateBytes+len(textStr) > compiled.limits.BufferBytes {
 			return nil, false, nil
 		}
@@ -4101,10 +4084,15 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 				return nil, false, nil
 			}
 		}
+	} else {
+		tracker = prevState.primitives.texts[streamTrackKey{channel: anthropicBodyChannel, item: itemKey}]
+		if tracker == nil {
+			return nil, false, nil
+		}
 	}
+
 	var frameVal Value
-	if !options.observedNativeFrame.IsZero() && options.observedNativeFrame.Len() <= limits.BufferBytes {
-		// Same-protocol clean native replay: preserve exact upstream wire bytes.
+	if isReplay {
 		frameVal = options.observedNativeFrame
 	} else {
 		est := len(prefix) + len(event.Delta.raw) + len(middle) + len(indexRaw) + 32
@@ -4141,24 +4129,10 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 	} else {
 		tracker.Append(textStr)
 	}
-	prevState.hasRendered = true
-
-	// Record NativeEventDeliveryReceipt so ConsumeTransformed skips re-parsing.
-	if scope := options.wireValidation; scope != nil {
-		respIDStr, _ := NativeUnwrapPlainString(slots[cfg.EncodeSlotResponse].raw)
-		scope.mu.Lock()
-		scope.receipt = NativeEventDeliveryReceipt{
-			Span:            spanIdentity(frameVal.raw),
-			ProtocolHash:    compiled.hash,
-			Kind:            receiptKind,
-			ResponseID:      respIDStr,
-			EntityNamespace: cfg.EncodeNSContentBlk,
-			EntityKey:       indexRaw,
-			Text:            textStr,
-			DeliveryPath:    deliveryPath,
-		}
-		scope.mu.Unlock()
+	if !isReplay {
+		prevState.hasRendered = true
 	}
+	recordAnthropicStreamReceipt(options.wireValidation, compiled.hash, frameVal.raw, slots[cfg.EncodeSlotResponse].raw, indexRaw, textStr, deliveryPath, receiptKind, cfg)
 	return []Value{frameVal}, true, nil
 }
 
@@ -4436,6 +4410,9 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 		return nil, false, nil
 	}
 
+	if err := retainNativePayloadLocation(ps, entity, openaiChatContentDeltaPath); err != nil {
+		return nil, false, nil
+	}
 	ps.frameNumber++
 	ps.frameClass = wireFrameOrdinary
 	ps.hasPendingDelivery = false
@@ -4471,7 +4448,7 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 			Value:  frame,
 		}
 		ef.nativeCleanDelta = true
-		ef.nativeOrigEvent = ev
+		ef.nativeOrigEvent = cloneCleanDeltaEvent(ev)
 		ef.modelSpan = modelSpan
 	}
 	return ef, true, nil

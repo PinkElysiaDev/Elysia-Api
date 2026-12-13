@@ -454,14 +454,8 @@ func (compiled *Compiled) encodeConvertedFrame(ctx context.Context, frame *Event
 		}
 	}
 	if converted.native != nil && compiled.native.Preserve && CanPreserveNative(converted.native.Source, compiled.target(EncodeEvent, options)) {
-		if converted.nativeCleanDelta && len(events) == 1 && len(frame.Events) == 1 &&
-			events[0].Type == frame.Events[0].Type &&
-			events[0].ResponseID == frame.Events[0].ResponseID &&
-			events[0].ParentID == frame.Events[0].ParentID &&
-			events[0].ItemID == frame.Events[0].ItemID &&
-			events[0].Delta == frame.Events[0].Delta &&
-			events[0].Item == nil && events[0].Response == nil && events[0].Usage == nil && len(events[0].Metadata) == 0 {
-			// Unchanged native clean delta — exact field equality proves semantic identity without SHA-256.
+		if converted.nativeCleanDelta && len(events) == 1 && isUnmodifiedCleanDelta(converted.nativeOrigEvent, events[0]) {
+			// Unchanged native clean delta — exact field equality against the immutable decode snapshot proves semantic identity without SHA-256.
 		} else {
 			converted.nativeCleanDelta = false
 			digest, err := digestSemanticEvents(events)
@@ -474,6 +468,68 @@ func (compiled *Compiled) encodeConvertedFrame(ctx context.Context, frame *Event
 		}
 	}
 	return compiled.encodeCheckedFrame(ctx, EncodeEvent, &converted, options, true)
+}
+
+func cloneCleanDeltaEvent(ev Event) Event {
+	cloned := ev
+	if ev.Index != nil {
+		idx := *ev.Index
+		cloned.Index = &idx
+	}
+	return cloned
+}
+
+func isUnmodifiedCleanDelta(orig, current Event) bool {
+	if current.SchemaVersion != orig.SchemaVersion ||
+		current.Type != orig.Type ||
+		current.ResponseID != orig.ResponseID ||
+		current.ParentID != orig.ParentID ||
+		current.ItemID != orig.ItemID ||
+		current.CallID != orig.CallID ||
+		current.Collection != orig.Collection ||
+		current.SessionID != orig.SessionID ||
+		current.Sequence != orig.Sequence ||
+		current.Delta != orig.Delta ||
+		current.Error != orig.Error {
+		return false
+	}
+	if (orig.Index == nil) != (current.Index == nil) ||
+		(orig.Index != nil && *orig.Index != *current.Index) {
+		return false
+	}
+	return current.Item == nil && current.Response == nil && current.Request == nil &&
+		current.Usage == nil && current.Media == nil && current.Control == nil &&
+		current.Native == nil && current.Unmapped == nil && len(current.Metadata) == 0 &&
+		current.rangeOrigin == nil && current.auxiliary == nil && current.omittedAuxiliary == nil &&
+		current.controlReceipt == nil && current.omittedControl == nil && current.prelude == nil
+}
+
+func evaluateNativeWhen(ctx context.Context, compiled *Compiled, direction Direction, frame *EventFrame, options EvaluationContext) (bool, error) {
+	predicate := compiled.mappings[direction].nativeWhen
+	if !predicate.isBound() {
+		return true, nil
+	}
+	view := newInputView(frame.native.Value)
+	state := evaluation{
+		ctx:               ctx,
+		input:             view.value,
+		root:              view.value,
+		valueReader:       &view.borrowed,
+		objectReader:      view.objectReader(),
+		inputView:         view,
+		streamTransaction: options.packageTransaction,
+		runtime:           bindEvaluationRuntime(compiled, direction, options),
+		budget:            &evaluationBudget{limits: compiled.limits, stepLimit: compiled.limits.Nodes},
+	}
+	value, err := predicate.evaluate(state)
+	if err != nil {
+		return false, compiled.mappingError(direction, err)
+	}
+	allow, err := readBoolean(value)
+	if err != nil {
+		return false, compiled.mappingError(direction, err)
+	}
+	return allow, nil
 }
 
 func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Direction, frame *EventFrame, options EvaluationContext, checked bool) (result []Value, err error) {
@@ -495,11 +551,19 @@ func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Dire
 				eventOptions = frame.invocations[0].deliveryOptions(options)
 			}
 			if replayNative {
-				replayedRaw, canSplice := spliceReplayedFrameModel(frame.native.Value.raw, frame.modelSpan, options.clientModel, compiled.wireLimits(ctx, direction).BufferBytes)
-				if !canSplice {
+				allowReplay, predErr := evaluateNativeWhen(ctx, compiled, direction, frame, eventOptions)
+				if predErr != nil {
+					return nil, compiled.runtimeError(direction, predErr)
+				}
+				if !allowReplay {
 					canNativeStream = false
 				} else {
-					eventOptions.observedNativeFrame = Value{raw: replayedRaw}
+					replayedRaw, canSplice := spliceReplayedFrameModel(frame.native.Value.raw, frame.modelSpan, options.clientModel, compiled.wireLimits(ctx, direction).BufferBytes)
+					if !canSplice {
+						canNativeStream = false
+					} else {
+						eventOptions.observedNativeFrame = Value{raw: replayedRaw}
+					}
 				}
 			}
 			if canNativeStream {
@@ -538,13 +602,7 @@ func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Dire
 		}
 		if !checked {
 			same := false
-			if frame.nativeCleanDelta && len(frame.Events) == 1 &&
-				frame.Events[0].Type == frame.nativeOrigEvent.Type &&
-				frame.Events[0].ResponseID == frame.nativeOrigEvent.ResponseID &&
-				frame.Events[0].ParentID == frame.nativeOrigEvent.ParentID &&
-				frame.Events[0].ItemID == frame.nativeOrigEvent.ItemID &&
-				frame.Events[0].Delta == frame.nativeOrigEvent.Delta &&
-				frame.Events[0].Item == nil && frame.Events[0].Response == nil && frame.Events[0].Usage == nil && len(frame.Events[0].Metadata) == 0 {
+			if frame.nativeCleanDelta && len(frame.Events) == 1 && isUnmodifiedCleanDelta(frame.nativeOrigEvent, frame.Events[0]) {
 				same = true
 			} else {
 				digest, err := digestSemanticEvents(frame.Events)
@@ -563,20 +621,10 @@ func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Dire
 				return nil, fmt.Errorf("modified compound native frame requires explicit wire mutations")
 			}
 		}
-		if predicate := compiled.mappings[direction].nativeWhen; predicate.isBound() {
-			view := newInputView(frame.native.Value)
-			state := evaluation{ctx: ctx, input: view.value, root: view.value, valueReader: &view.borrowed, objectReader: view.objectReader(), inputView: view,
-				streamTransaction: options.packageTransaction,
-				runtime:           bindEvaluationRuntime(compiled, direction, options),
-				budget:            &evaluationBudget{limits: compiled.limits, stepLimit: compiled.limits.Nodes}}
-			value, err := predicate.evaluate(state)
-			if err != nil {
-				return nil, compiled.mappingError(direction, err)
-			}
-			canReplay, err = readBoolean(value)
-			if err != nil {
-				return nil, compiled.mappingError(direction, err)
-			}
+		var predErr error
+		canReplay, predErr = evaluateNativeWhen(ctx, compiled, direction, frame, options)
+		if predErr != nil {
+			return nil, predErr
 		}
 	}
 	if canReplay && compiled.mappings[direction].readsOutputStream && !compiled.mappings[direction].preservesDynamicNative {
