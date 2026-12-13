@@ -162,29 +162,85 @@ func lookupAnthropicStreamConfig(meta native.PackageMetadata) (native.AnthropicS
 	}, true
 }
 
+var knownContinuationAllowedSegments = map[string]map[string]bool{
+	"elysia_continuation": {"messages": true, "role": true, "elysia_continuation": true, "token": true},
+	"signature":           {"messages": true, "content": true, "role": true, "signature": true, "type": true, "thinking": true},
+	"encrypted_content":   {"input": true, "type": true, "encrypted_content": true, "summary": true, "content": true},
+	"thoughtSignature":    {"contents": true, "parts": true, "role": true, "thoughtSignature": true, "thought": true, "text": true},
+}
+
+func extractContinuationMarkerFromPlan(plan *compiledOutputPlan) string {
+	if plan == nil {
+		return ""
+	}
+	// Walk only continuation.extract's own compiled AST so unrelated package
+	// expressions in the shared runtime program table never pollute marker detection.
+	var (
+		wireSegments = make(map[string]struct{}, 8)
+		foundMarkers = make(map[string]struct{}, 2)
+		dynamicWire  bool
+	)
+	var walk func(*compiledOutputPlan)
+	walk = func(node *compiledOutputPlan) {
+		if node == nil || dynamicWire {
+			return
+		}
+		if expr := node.expression; expr != nil {
+			switch expr.op {
+			case "keys", "entries":
+				dynamicWire = true
+				return
+			case "read":
+				switch expr.from {
+				case "", "input", "root", "item":
+					for _, seg := range expr.pointer {
+						wireSegments[seg] = struct{}{}
+						if _, isKnown := knownContinuationAllowedSegments[seg]; isKnown {
+							foundMarkers[seg] = struct{}{}
+						}
+					}
+				}
+			}
+		}
+		walk(node.source)
+		walk(node.body)
+		walk(node.when)
+		walk(node.then)
+		walk(node.otherwise)
+		for _, item := range node.items {
+			walk(item)
+		}
+		if node.collections != nil {
+			for _, f := range node.collections.fields {
+				walk(f.expression)
+			}
+			for _, c := range node.collections.cases {
+				walk(c)
+			}
+		}
+	}
+	walk(plan)
+	if dynamicWire || len(foundMarkers) != 1 {
+		return ""
+	}
+	var marker string
+	for m := range foundMarkers {
+		marker = m
+	}
+	allowed := knownContinuationAllowedSegments[marker]
+	for seg := range wireSegments {
+		if !allowed[seg] {
+			return ""
+		}
+	}
+	return marker
+}
+
 func extractContinuationMarker(compiled *Compiled) string {
 	if compiled.packagePlan == nil || compiled.packagePlan.continuation == nil || !compiled.packagePlan.continuation.extract.isBound() {
 		return ""
 	}
-	prog := compiled.packagePlan.continuation.extract.executable
-	if prog == nil {
-		return ""
-	}
-	// Inspect compiled continuation extract program literals/segments for known
-	// carrier keys without inspecting ProtocolID.
-	for _, seg := range prog.bytecode.Segments {
-		switch seg {
-		case "elysia_continuation", "signature", "encrypted_content":
-			return seg
-		}
-	}
-	for _, txt := range prog.bytecode.Texts {
-		switch txt {
-		case "elysia_continuation", "signature", "encrypted_content":
-			return txt
-		}
-	}
-	return ""
+	return compiled.packagePlan.continuation.marker
 }
 
 func isStructurallyOpenAIChat(compiled *Compiled, meta native.PackageMetadata, modelKey string) bool {

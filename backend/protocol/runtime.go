@@ -1733,41 +1733,100 @@ func isCleanDefaultClientOutput(co *ClientOutput) bool {
 	return true
 }
 
-func CheckRoute(request *Request, compiled *Compiled, binding Binding, scope Scope, transport Transport) []ConversionIssue {
-	// Zero-allocation fast path for clean plain-text native requests.
-	if request != nil && request.nativeProof != nil && compiled != nil &&
-		request.SchemaVersion == ProtocolCoreVersion &&
-		binding.ProtocolID == compiled.identity.DefinitionID && binding.RevisionHash == compiled.hash &&
-		slices.Contains(binding.Transports, transport) &&
-		len(request.Tools) == 0 && request.ToolChoice.IsZero() && request.Reasoning == nil &&
-		len(request.Cache) == 0 && len(request.Resources) == 0 && isCleanDefaultClientOutput(request.ClientOutput) {
-		encCaps := compiled.mappings[EncodeRequest].capabilities
-		if encCaps[TextCapability] && binding.Capabilities[TextCapability] {
-			clean := true
-			for i := range request.Content {
-				m := &request.Content[i]
-				if m.Kind != MessageNode || len(m.Attributes) != 0 || len(m.Resources) != 0 || len(m.Children) == 0 {
-					clean = false
-					break
-				}
-				for j := range m.Children {
-					c := &m.Children[j]
-					if c.Kind != TextNode || len(c.Attributes) != 0 || len(c.Resources) != 0 || len(c.Children) != 0 {
-						clean = false
-						break
-					}
-				}
-				if !clean {
-					break
-				}
-			}
-			if clean {
-				return nil
+func isCleanFastPathNodeMeta(n Node) bool {
+	return len(n.Attributes) == 0 && len(n.Resources) == 0 && len(n.Cache) == 0 &&
+		len(n.Metadata) == 0 && len(n.ReasoningContent) == 0 && n.ReasoningForm == ""
+}
+
+func isCleanFastPathRouteRequest(request *Request, compiled *Compiled, binding Binding) bool {
+	if request == nil || request.nativeProof == nil || compiled == nil ||
+		request.SchemaVersion != ProtocolCoreVersion || compiled.limits.Validate() != nil {
+		return false
+	}
+	if !request.Parameters["outputConstraint"].IsZero() ||
+		len(request.Tools) != 0 || !request.ToolChoice.IsZero() || request.Reasoning != nil ||
+		len(request.Cache) != 0 || len(request.Resources) != 0 || !isCleanDefaultClientOutput(request.ClientOutput) {
+		return false
+	}
+	if !compiled.mappings[EncodeRequest].capabilities[TextCapability] || !binding.Capabilities[TextCapability] {
+		return false
+	}
+	if len(request.Content) > 0 && compiled.limits.Depth < 2 {
+		return false
+	}
+	nodeCount := 0
+	for i := range request.Content {
+		m := &request.Content[i]
+		nodeCount++
+		if nodeCount > compiled.limits.Nodes || m.Kind != MessageNode || !isNonEmptyPlainString(m.Role.raw) ||
+			!isCleanFastPathNodeMeta(*m) || len(m.Children) == 0 {
+			return false
+		}
+		for j := range m.Children {
+			c := &m.Children[j]
+			nodeCount++
+			if nodeCount > compiled.limits.Nodes || c.Kind != TextNode || !isCleanFastPathNodeMeta(*c) || len(c.Children) != 0 {
+				return false
 			}
 		}
 	}
+	return true
+}
+
+func isCleanFastPathUsage(u *Usage, decCaps, bindCaps CapabilitySet) bool {
+	if u == nil {
+		return true
+	}
+	if !decCaps[UsageCapability] || !bindCaps[UsageCapability] || len(u.Details) != 0 || ValidateUsageArithmetic(u) != nil {
+		return false
+	}
+	if u.Input != nil && u.Output != nil {
+		if _, ok := safeAddNonNegativeInt64(u.Input.Count, u.Output.Count); !ok {
+			return false
+		}
+	}
+	for _, c := range []*Counter{u.Input, u.Output, u.Total, u.CacheRead, u.CacheCreation} {
+		if c != nil && (c.Count < 0 || (c.Origin != ObservedCount && c.Origin != InferredCount)) {
+			return false
+		}
+	}
+	return true
+}
+
+func isCleanFastPathModelResponse(response *Response, compiled *Compiled, binding Binding) bool {
+	if compiled == nil || compiled.limits.Validate() != nil ||
+		response == nil || response.nativeProof == nil || !response.nativeProof.cleanSameProtoConv ||
+		response.SchemaVersion != ProtocolCoreVersion || len(response.Metadata) != 0 || len(response.Content) != 1 {
+		return false
+	}
+	decCaps := compiled.mappings[DecodeResponse].capabilities
+	if !decCaps[TextCapability] || !binding.Capabilities[TextCapability] {
+		return false
+	}
+	n := &response.Content[0]
+	switch {
+	case n.Kind == TextNode && isCleanFastPathNodeMeta(*n) && len(n.Children) == 0:
+		if compiled.limits.Depth < 1 || compiled.limits.Nodes < 1 {
+			return false
+		}
+	case n.Kind == MessageNode && isNonEmptyPlainString(n.Role.raw) && isCleanFastPathNodeMeta(*n) && len(n.Children) == 1:
+		c := &n.Children[0]
+		if c.Kind != TextNode || !isCleanFastPathNodeMeta(*c) || len(c.Children) != 0 ||
+			compiled.limits.Depth < 2 || compiled.limits.Nodes < 2 {
+			return false
+		}
+	default:
+		return false
+	}
+	return isCleanFastPathUsage(response.Usage, decCaps, binding.Capabilities)
+}
+
+func CheckRoute(request *Request, compiled *Compiled, binding Binding, scope Scope, transport Transport) []ConversionIssue {
 	if issues := checkRouteBinding(compiled, binding, transport); len(issues) != 0 {
 		return issues
+	}
+	if isCleanFastPathRouteRequest(request, compiled, binding) {
+		return nil
 	}
 	return CheckRequest(request, bindingTarget(compiled, binding, EncodeRequest, scope), compiled.limits)
 }
@@ -1785,42 +1844,8 @@ func checkRouteBinding(compiled *Compiled, binding Binding, transport Transport)
 // CheckModelResponse validates the actual upstream result against its model
 // contract, including features implemented by the adapter but disabled here.
 func CheckModelResponse(response *Response, compiled *Compiled, binding Binding, scope Scope) []ConversionIssue {
-	// Zero-allocation fast path for clean single-text-node native responses
-	// (either direct [TextNode] or [MessageNode{Children: [TextNode]}]).
-	if response != nil && response.nativeProof != nil && response.nativeProof.cleanSameProtoConv &&
-		response.SchemaVersion == ProtocolCoreVersion && len(response.Metadata) == 0 && len(response.Content) == 1 {
-		n := &response.Content[0]
-		isSinglePlainText := false
-		if n.Kind == TextNode && len(n.Attributes) == 0 && len(n.Resources) == 0 && len(n.Children) == 0 {
-			isSinglePlainText = true
-		} else if n.Kind == MessageNode && len(n.Attributes) == 0 && len(n.Resources) == 0 && len(n.Children) == 1 {
-			c := &n.Children[0]
-			if c.Kind == TextNode && len(c.Attributes) == 0 && len(c.Resources) == 0 && len(c.Children) == 0 {
-				isSinglePlainText = true
-			}
-		}
-		if isSinglePlainText {
-			decCaps := compiled.mappings[DecodeResponse].capabilities
-			if decCaps[TextCapability] && binding.Capabilities[TextCapability] {
-				usageOK := true
-				if u := response.Usage; u != nil {
-					if !decCaps[UsageCapability] || !binding.Capabilities[UsageCapability] ||
-						ValidateUsageArithmetic(u) != nil ||
-						(u.Input != nil && u.Output != nil && u.Output.Count >= 0 && u.Input.Count > (1<<63-1)-u.Output.Count) ||
-						(u.Input != nil && u.Input.Origin == PlaceholderCount) ||
-						(u.Output != nil && u.Output.Origin == PlaceholderCount) ||
-						(u.Total != nil && u.Total.Origin == PlaceholderCount) ||
-						(u.CacheRead != nil && u.CacheRead.Origin == PlaceholderCount) ||
-						(u.CacheCreation != nil && u.CacheCreation.Origin == PlaceholderCount) ||
-						len(u.Details) > 0 {
-						usageOK = false
-					}
-				}
-				if usageOK {
-					return nil
-				}
-			}
-		}
+	if isCleanFastPathModelResponse(response, compiled, binding) {
+		return nil
 	}
 	target := bindingTarget(compiled, binding, DecodeResponse, scope)
 	target.Direction = EncodeResponse

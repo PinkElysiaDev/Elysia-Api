@@ -21,6 +21,12 @@ const (
 	swarAmpersand    = swarBroadcastLo * '&'
 )
 
+// HasUnicodeEscape reports whether raw contains a JSON \uXXXX escape sequence
+// that could encode a key name without matching plain-ASCII key probes.
+func HasUnicodeEscape(raw string) bool {
+	return strings.IndexByte(raw, '\\') >= 0 && strings.Contains(raw, `\u`)
+}
+
 // SkipSpace advances offset past RFC 8259 JSON whitespace.
 func SkipSpace(raw string, offset int) int {
 	for offset < len(raw) {

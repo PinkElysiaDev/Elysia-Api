@@ -1245,12 +1245,13 @@ func (compiled *Compiled) ValidateRequestOutput(ctx context.Context, wire Value,
 						rs := options.ClientOutput.ResponsesStorage
 						if rs == nil {
 							canSkipCheck = true
-						} else if mapping.finalCheckDefaultStorageOK && !rs.Requested && !rs.Effective && !rs.RequestedUnknown && !rs.EffectiveUnknown {
+						} else if !rs.Requested && !rs.Effective && !rs.RequestedUnknown && !rs.EffectiveUnknown &&
+							rs.Raw.IsZero() && slices.Contains(mapping.finalCheckDefaultStorageCodecs, rs.SourceCodec) {
 							canSkipCheck = true
 						}
 					}
 				}
-				if canSkipCheck {
+				if canSkipCheck && !hasUnicodeEscape(wire.raw) {
 					absent := true
 					for _, k := range mapping.finalCheckWireKeys {
 						if FastContainsJSONKey(wire.raw, k) {

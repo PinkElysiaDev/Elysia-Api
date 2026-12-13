@@ -29,6 +29,7 @@ type ProtocolContinuationOutput struct {
 
 type compiledContinuation struct {
 	extract         runtimeExpression
+	marker          string
 	response, event *compiledContinuationOutput
 }
 
@@ -56,6 +57,7 @@ func (compiled *Compiled) compileContinuation(declaration *ProtocolContinuationM
 		if err != nil {
 			return err
 		}
+		entry.marker = extractContinuationMarkerFromPlan(plan)
 	}
 	for _, item := range []struct {
 		direction Direction

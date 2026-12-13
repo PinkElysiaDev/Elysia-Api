@@ -1015,3 +1015,181 @@ func TestStreamNativeReplaySyncAndGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestFinalCheckMarkerAndCheckRouteFastPathGaps(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("final_check_not_bypassed_by_unicode_escaped_key_or_unprobed_storage_codec", func(t *testing.T) {
+		doc := textProtocolPackage(t)
+		reqDoc := doc.Spec.Documents["request"]
+		reqDoc.Schema.AllowUnknown = true
+		reqDoc.Schema.Properties["store"] = ValueSchema{Type: BooleanType}
+		doc.Spec.Documents["request"] = reqDoc
+		enc := doc.Mapping.Directions[EncodeRequest]
+		enc.FinalCheck = &Expression{
+			Op: "all",
+			Items: []Expression{
+				{Op: "not", Source: expressionPointer(Expression{Op: "exists", Source: expressionPointer(readExpression("input", "/store"))})},
+				{Op: "not", Source: expressionPointer(Expression{
+					Op: "equal",
+					Items: []Expression{
+						readExpression("runtime", "/clientOutput/responsesStorage/sourceCodec"),
+						literalExpression("custom-codec"),
+					},
+				})},
+			},
+		}
+		doc.Mapping.Directions[EncodeRequest] = enc
+		compiled := compilePackageForTest(t, doc)
+
+		scope := NewWireValidationScope()
+		opts := EvaluationContext{}.WithSharedWireValidationScope(scope)
+		limits := compiled.RequestLimits(ctx)
+
+		// Pre-stamp root+spec proof as a native splicer would, then pass a unicode-escaped "\u0073tore" key.
+		escapedWire := Value{raw: `{"model":"m","prompt":"hi","\u0073tore":true}`}
+		stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", escapedWire, limits, opts)
+		if err := compiled.ValidateRequestOutput(ctx, escapedWire, opts); err == nil {
+			t.Fatal("unicode-escaped key bypassed finalCheck")
+		}
+
+		// Clean wire with unprobed SourceCodec ("custom-codec") must NOT skip finalCheck.
+		cleanWire := Value{raw: `{"model":"m","prompt":"hi"}`}
+		scope.Reset()
+		stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", cleanWire, limits, opts)
+		unprobedOpts := opts
+		unprobedOpts.ClientOutput = &ClientOutput{
+			ResponsesStorage: &ResponsesStorageIntent{SourceCodec: "custom-codec"},
+		}
+		if err := compiled.ValidateRequestOutput(ctx, cleanWire, unprobedOpts); err == nil {
+			t.Fatal("unprobed responsesStorage.sourceCodec bypassed finalCheck")
+		}
+
+		// Non-empty Raw on a probed codec must NOT skip finalCheck when finalCheck inspects storage.
+		scope.Reset()
+		stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", cleanWire, limits, opts)
+		probedOpts := opts
+		probedOpts.ClientOutput = &ClientOutput{
+			ResponsesStorage: &ResponsesStorageIntent{SourceCodec: "openai-chat"},
+		}
+		if err := compiled.ValidateRequestOutput(ctx, cleanWire, probedOpts); err != nil {
+			t.Fatalf("clean wire with probed codec failed unexpectedly: %v", err)
+		}
+	})
+
+	t.Run("extract_continuation_marker_rejects_multi_and_unknown_carriers", func(t *testing.T) {
+		gem := compileEmbeddedPreset(t, "google-generate-content")
+		if got := extractContinuationMarker(gem); got != "thoughtSignature" {
+			t.Fatalf("gemini marker = %q, want thoughtSignature", got)
+		}
+
+		// Custom protocol checking TWO known carrier keys must return "".
+		doc := textProtocolPackage(t)
+		doc.Mapping.Continuation = &ProtocolContinuationMapping{
+			Extract: &Expression{
+				Op: "if",
+				When: expressionPointer(Expression{
+					Op: "any",
+					Items: []Expression{
+						{Op: "exists", Source: expressionPointer(readExpression("input", "/signature"))},
+						{Op: "exists", Source: expressionPointer(readExpression("input", "/encrypted_content"))},
+					},
+				}),
+				Then:      expressionPointer(literalExpression([]any{})),
+				Otherwise: expressionPointer(literalExpression([]any{})),
+			},
+		}
+		multi := compilePackageForTest(t, doc)
+		if got := extractContinuationMarker(multi); got != "" {
+			t.Fatalf("multi-carrier marker = %q, want empty", got)
+		}
+
+		// Custom protocol referencing an unknown carrier key alongside signature must return "".
+		doc2 := textProtocolPackage(t)
+		doc2.Mapping.Continuation = &ProtocolContinuationMapping{
+			Extract: &Expression{
+				Op: "if",
+				When: expressionPointer(Expression{
+					Op: "any",
+					Items: []Expression{
+						{Op: "exists", Source: expressionPointer(readExpression("input", "/signature"))},
+						{Op: "exists", Source: expressionPointer(readExpression("input", "/custom_carrier"))},
+					},
+				}),
+				Then:      expressionPointer(literalExpression([]any{})),
+				Otherwise: expressionPointer(literalExpression([]any{})),
+			},
+		}
+		unknownKey := compilePackageForTest(t, doc2)
+		if got := extractContinuationMarker(unknownKey); got != "" {
+			t.Fatalf("unknown-key carrier marker = %q, want empty", got)
+		}
+	})
+
+	t.Run("check_route_and_check_model_response_fast_path_enforce_all_invariants", func(t *testing.T) {
+		oai := compileEmbeddedPreset(t, "openai-chat")
+		rawReq := Value{raw: `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}`}
+		req, err := oai.DecodeRequestValue(ctx, rawReq, EvaluationContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		validBinding := Binding{
+			ProtocolID:   oai.Identity().DefinitionID,
+			RevisionHash: oai.Hash(),
+			Transports:   []Transport{HTTPJSON},
+			Capabilities: CapabilitySet{TextCapability: true, UsageCapability: true},
+		}
+		if issues := CheckRoute(req, oai, validBinding, Scope{}, HTTPJSON); len(issues) != 0 {
+			t.Fatalf("valid route rejected: %v", issues)
+		}
+
+		// 1. Unknown capability in binding must be caught by CheckBinding.
+		badBinding := validBinding
+		badBinding.Capabilities = CapabilitySet{TextCapability: true, Capability("nonexistent.cap"): true}
+		if issues := CheckRoute(req, oai, badBinding, Scope{}, HTTPJSON); len(issues) == 0 {
+			t.Fatal("CheckRoute fast path skipped CheckBinding unknown capability")
+		}
+
+		// 2. outputConstraint requires OutputConstraintsCapability.
+		reqOC := cloneRequestSemantic(req)
+		reqOC.nativeProof = req.nativeProof
+		reqOC.Parameters = Object{"outputConstraint": Value{raw: `{"kind":"json_object"}`}}
+		if issues := CheckRoute(reqOC, oai, validBinding, Scope{}, HTTPJSON); len(issues) == 0 {
+			t.Fatal("CheckRoute fast path skipped outputConstraint capability check")
+		}
+
+		// 3. Empty MessageNode.Role must be rejected.
+		reqEmptyRole := cloneRequestSemantic(req)
+		reqEmptyRole.nativeProof = req.nativeProof
+		reqEmptyRole.Content[0].Role = StringValue("")
+		if issues := CheckRoute(reqEmptyRole, oai, validBinding, Scope{}, HTTPJSON); len(issues) == 0 {
+			t.Fatal("CheckRoute fast path accepted empty MessageNode.Role")
+		}
+
+		// 4. Tight compiled.limits.Nodes must reject 2-node request (1 message + 1 text).
+		tightOai := *oai
+		tightOai.limits.Nodes = 1
+		if issues := CheckRoute(req, &tightOai, validBinding, Scope{}, HTTPJSON); len(issues) == 0 {
+			t.Fatal("CheckRoute fast path ignored compiled.limits.Nodes")
+		}
+
+		// 5. CheckModelResponse fast path must reject negative usage count & tight limits.
+		rawResp := Value{raw: `{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`}
+		resp, err := oai.DecodeResponseValue(ctx, rawResp, EvaluationContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if issues := CheckModelResponse(resp, oai, validBinding, Scope{}); len(issues) != 0 {
+			t.Fatalf("valid model response rejected: %v", issues)
+		}
+		respNeg := *resp
+		negIn := Counter{Count: -1, Origin: ObservedCount}
+		respNeg.Usage = &Usage{Input: &negIn}
+		if issues := CheckModelResponse(&respNeg, oai, validBinding, Scope{}); len(issues) == 0 {
+			t.Fatal("CheckModelResponse fast path accepted negative usage count")
+		}
+		if issues := CheckModelResponse(resp, &tightOai, validBinding, Scope{}); len(issues) == 0 {
+			t.Fatal("CheckModelResponse fast path ignored compiled.limits.Nodes")
+		}
+	})
+}

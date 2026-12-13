@@ -210,6 +210,8 @@ func (compiled *Compiled) InspectNativeMetadata() NativePackageMetadata {
 // IndexByte('"') jumps so multi-megabyte base64 strings are skipped in one pass.
 func FastContainsJSONKey(raw, key string) bool { return wire.FastContainsJSONKey(raw, key) }
 
+func hasUnicodeEscape(raw string) bool { return wire.HasUnicodeEscape(raw) }
+
 // HasPossibleContinuationCarrier reports whether wire might contain a declared
 // continuation carrier for this protocol. Returns true conservatively whenever
 // no pinned native codec marker is present or unicode escapes appear in wire.
@@ -225,14 +227,17 @@ func (compiled *Compiled) HasPossibleContinuationCarrierText(raw string) bool {
 		return true
 	}
 	marker := compiled.nativeCodec.ContinuationMarker
-	if marker == "signature" || marker == "encrypted_content" {
+	switch marker {
+	case "signature", "encrypted_content", "thoughtSignature":
 		if wire.FastContainsJSONKey(raw, marker) {
 			return true
 		}
-	} else if strings.Contains(raw, marker) {
-		return true
+	default:
+		if strings.Contains(raw, marker) {
+			return true
+		}
 	}
-	return strings.IndexByte(raw, '\\') >= 0 && strings.Contains(raw, `\u`)
+	return wire.HasUnicodeEscape(raw)
 }
 
 // NativeCanFastPath reports whether ctx and options allow executing a pinned
