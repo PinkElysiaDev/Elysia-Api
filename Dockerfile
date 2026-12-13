@@ -64,12 +64,24 @@ RUN apk add --no-cache ca-certificates \
        'set -eu' \
        '/usr/local/bin/elysia-api "$@" &' \
        'pid=$!' \
+       'shutdown_requested=0' \
        'shutdown() {' \
+       '  shutdown_requested=1' \
        '  wget -q -T 2 -O /dev/null --post-data="" http://127.0.0.1:8765/__shutdown || kill -TERM "$pid" 2>/dev/null || true' \
        '}' \
        'trap shutdown TERM INT' \
        'status=0' \
-       'wait "$pid" || status=$?' \
+       'while true; do' \
+       '  if wait "$pid"; then' \
+       '    status=0' \
+       '    break' \
+       '  fi' \
+       '  status=$?' \
+       '  if [ "$shutdown_requested" -eq 1 ] && kill -0 "$pid" 2>/dev/null; then' \
+       '    continue' \
+       '  fi' \
+       '  break' \
+       'done' \
        'trap - TERM INT' \
        'exit "$status"' \
        > /usr/local/bin/docker-entrypoint.sh \
