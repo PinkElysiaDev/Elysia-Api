@@ -217,6 +217,18 @@ func (compiled *Compiled) checkPackageEffects(direction Direction, state evaluat
 	}
 	isDecode := isPackageDecodeDirection(direction)
 	var conditions *evaluation
+	ensureConditions := func() *evaluation {
+		if conditions != nil {
+			return conditions
+		}
+		conditionState := state
+		conditionState.budget = &evaluationBudget{limits: limits, stepLimit: limits.Nodes}
+		if conditionState.useEffectInstructions {
+			conditionState.observeDocument(conditionState.ctx, direction)
+		}
+		conditions = &conditionState
+		return conditions
+	}
 	var owners []ownerEffectVerdict
 	var effectRT *vmRuntime
 	defer func() {
@@ -240,37 +252,30 @@ func (compiled *Compiled) checkPackageEffects(direction Direction, state evaluat
 			if canGuardEvent && effect.eventGuard.kind != effectGuardNone && effect.eventGuard.isFalseOnEvent(coreEvent) {
 				continue
 			}
-			if conditions == nil {
-				conditionState := state
-				conditionState.budget = &evaluationBudget{limits: limits, stepLimit: limits.Nodes}
-				if conditionState.useEffectInstructions {
-					conditionState.observeDocument(conditionState.ctx, direction)
-				}
-				conditions = &conditionState
-			}
+			cond := ensureConditions()
 			if isOwnerEffectScope(effect.scope) {
-				if conditions.coreDocument == nil {
+				if cond.coreDocument == nil {
 					var err error
-					conditions.coreDocument, err = conditions.readCoreDocument(direction)
+					cond.coreDocument, err = cond.readCoreDocument(direction)
 					if err != nil {
 						return err
 					}
 				}
 				if owners == nil {
-					if state.nativeRegions != nil && conditions.documentTrace == nil {
+					if state.nativeRegions != nil && cond.documentTrace == nil {
 						owners = state.nativeRegions.reuseOwnerEffects(limits)
 					}
 					if owners == nil {
-						owners = compiled.evaluateOwnerEffects(direction, *conditions, provenance)
-						if state.nativeRegions != nil && conditions.documentTrace == nil {
+						owners = compiled.evaluateOwnerEffects(direction, *cond, provenance)
+						if state.nativeRegions != nil && cond.documentTrace == nil {
 							state.nativeRegions.recordOwnerEffects(owners, limits)
 						}
 					}
 				}
 				verdict := owners[ownerIndex]
 				ownerIndex++
-				if !verdict.commit(conditions) {
-					if err := compiled.checkOwnerEffect(direction, *conditions, effect, provenance); err != nil {
+				if !verdict.commit(cond) {
+					if err := compiled.checkOwnerEffect(direction, *cond, effect, provenance); err != nil {
 						return err
 					}
 				}
@@ -282,12 +287,12 @@ func (compiled *Compiled) checkPackageEffects(direction Direction, state evaluat
 				if effect.constantFalse {
 					bytes = len("false")
 				}
-				conditions.checkCancellationOnNextStep()
-				conditions.noteDocumentInstruction()
-				err := conditions.advance()
+				cond.checkCancellationOnNextStep()
+				cond.noteDocumentInstruction()
+				err := cond.advance()
 				if err == nil {
 					entry := condition.executable.bytecode.Entries[condition.root]
-					err = condition.executable.checkBuffer(conditions, entry.Path, bytes)
+					err = condition.executable.checkBuffer(cond, entry.Path, bytes)
 				}
 				if err != nil {
 					return locateMappingError(condition.path(), err)
@@ -296,10 +301,10 @@ func (compiled *Compiled) checkPackageEffects(direction Direction, state evaluat
 					continue
 				}
 			} else {
-				if effectRT == nil && conditions.documentTrace == nil && conditions.capture == nil {
+				if effectRT == nil && cond.documentTrace == nil && cond.capture == nil {
 					effectRT = vmRuntimePool.Get().(*vmRuntime)
 				}
-				isApplicable, err := effect.whenCode.evalBoolWithRuntime(effectRT, *conditions)
+				isApplicable, err := effect.whenCode.evalBoolWithRuntime(effectRT, *cond)
 				if err != nil {
 					if te, ok := err.(evalBoolTypeError); ok {
 						return compiled.packageEffectError(direction, effect, "semantic effect condition must produce a boolean", te.err)
@@ -317,7 +322,7 @@ func (compiled *Compiled) checkPackageEffects(direction Direction, state evaluat
 		if effect.kind == "reject" || effect.kind == "warn" {
 			reason := effect.reason
 			if effect.reasonProgram.isBound() {
-				value, err := effect.reasonProgram.evaluate(*conditions)
+				value, err := effect.reasonProgram.evaluate(*ensureConditions())
 				if err != nil {
 					return compiled.packageEffectError(direction, effect, "semantic effect diagnostic expression failed", err)
 				}

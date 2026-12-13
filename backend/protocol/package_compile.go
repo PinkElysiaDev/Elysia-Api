@@ -675,7 +675,7 @@ func compileProtocolProgram(path string, mapping ProtocolDirectionMapping, direc
 	if direction == DecodeRequest || direction == DecodeResponse {
 		runtimeReads = rootProgram.runtimeReads()
 		for _, effect := range effects {
-			runtimeReads |= effect.whenCode.runtimeReads()
+			runtimeReads |= effect.whenCode.runtimeReads() | effect.reasonProgram.runtimeReads()
 		}
 	}
 	nativePredicate, err := compiler.compileRuntimeExpression(nativeWhen)

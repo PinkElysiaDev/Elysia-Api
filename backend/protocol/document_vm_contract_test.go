@@ -258,4 +258,32 @@ func TestSemanticEffectReasonExpression(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unmapped keys: alpha, beta") {
 		t.Fatalf("err = %v, want dynamic reason naming alpha, beta", err)
 	}
+
+	// Unconditional (when == nil) reject with reasonExpression (including runtime reads) must not panic.
+	t.Run("unconditional_reject_with_runtime_reason", func(t *testing.T) {
+		doc2 := textProtocolPackage(t)
+		dec := doc2.Mapping.Directions[DecodeRequest]
+		dec.Effects = append(dec.Effects, ProtocolSemanticEffect{
+			ID:   "always-reject-model",
+			Kind: "reject",
+			Path: "/model",
+			ReasonExpression: &Expression{
+				Op: "join",
+				Items: []Expression{
+					literalExpression("blocked model="),
+					readExpression("input", "/model"),
+					literalExpression(" scope="),
+					readExpression("runtime", "/scope/model"),
+				},
+			},
+		})
+		doc2.Mapping.Directions[DecodeRequest] = dec
+		compiled2 := compilePackageForTest(t, doc2)
+		_, err := compiled2.DecodeRequestValue(t.Context(), Value{raw: `{"model":"m1","prompt":"hi"}`}, EvaluationContext{
+			Scope: Scope{Model: "scope-m"},
+		})
+		if err == nil || !strings.Contains(err.Error(), "blocked model=m1 scope=scope-m") {
+			t.Fatalf("err = %v, want blocked model=m1 scope=scope-m", err)
+		}
+	})
 }
