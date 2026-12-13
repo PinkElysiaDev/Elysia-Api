@@ -735,7 +735,7 @@ func (s *Server) serveTokenCounting(ctx context.Context, c *app.RequestContext, 
 		}
 		s.releaseGatewayPreparation(c)
 		attempts++
-		result, err := s.forwardTokenCount(ctx, plan, candidate, wire)
+		result, err := s.forwardTokenCount(ctx, plan, conversions, candidate, wire)
 		if err == nil {
 			s.affinity.set(record.KeyHash, plan.group.ID, candidate.model.Name)
 			c.Data(http.StatusOK, contentTypeJSON, result.Bytes())
@@ -829,7 +829,7 @@ func (candidate *gatewayCandidate) prepareCountWire(ctx context.Context, plan *g
 	return candidate.finalizeRequestWire(ctx, wire, route, options)
 }
 
-func (s *Server) forwardTokenCount(ctx context.Context, plan *gatewayPlan, candidate gatewayCandidate, wire protocol.Value) (protocol.Value, error) {
+func (s *Server) forwardTokenCount(ctx context.Context, plan *gatewayPlan, conversions *gatewayConversionSnapshot, candidate gatewayCandidate, wire protocol.Value) (protocol.Value, error) {
 	defer s.protocolUses.acquire(candidate.compiled.Identity().DefinitionID, candidate.compiled.Hash())()
 	if err := s.validateOutbound(candidate.model.BaseURL); err != nil {
 		return protocol.Value{}, &gatewayFailure{http.StatusForbidden, fmt.Errorf("target base URL rejected: %w", err)}
@@ -845,7 +845,11 @@ func (s *Server) forwardTokenCount(ctx context.Context, plan *gatewayPlan, candi
 			return protocol.Value{}, &upstreamHTTPFailure{&gatewayFailure{response.StatusCode, attachFailureDiagnostics(protocol.CheckGenerationOutcome(fallbackHTTPFailure(response.StatusCode)), err)}}
 		}
 		failureCandidate := candidate
-		failureCandidate.conversion = nil
+		if conversions != nil {
+			if responseConversion, convErr := conversions.resolve(plan.ingress, candidate.compiled, candidate.model, "generate", protocol.HTTPJSON); convErr == nil {
+				failureCandidate.conversion = responseConversion
+			}
+		}
 		return protocol.Value{}, mapGatewayHTTPFailure(ctx, &usageRecord{}, response.StatusCode, body, plan.ingress, failureCandidate, protocol.EvaluationContext{})
 	}
 	if err != nil {
@@ -877,6 +881,13 @@ func (s *Server) writeTokenCountError(ctx context.Context, c *app.RequestContext
 	var upstream *upstreamFailure
 	if errors.As(err, &upstream) {
 		c.Data(status, contentTypeJSON, upstream.body)
+		return
+	}
+	var wireError *builtin.GatewayError
+	if errors.As(err, &wireError) {
+		local := *wireError
+		local.Status = status
+		s.writeIngressError(ctx, c, &local)
 		return
 	}
 	s.writeIngressError(ctx, c, &builtin.GatewayError{Class: builtin.ClassFromStatus(status), Status: status, Message: err.Error()})

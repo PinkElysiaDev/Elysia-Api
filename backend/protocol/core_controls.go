@@ -596,12 +596,21 @@ func (conversion *CompiledConversion) applySelectedCoreControlsTracked(ctx conte
 // --- core_control_error.go ---
 
 func compileErrorControlSetter(path string) (func(any, JSONOutput, *valueReader) error, JSONType, error) {
+	if path == "" {
+		return func(document any, output JSONOutput, reader *valueReader) error {
+			return replaceControlObject(output, document.(*Object), reader)
+		}, ObjectType, nil
+	}
 	var name string
 	switch path {
 	case "/message", "/code", "/param", "/details", "/providerType":
 		name = path[1:]
 	default:
-		return nil, "", fmt.Errorf("error controls cannot update %s", path)
+		pointer, err := parsePointer(path)
+		if err != nil || len(pointer) != 1 || !strings.HasPrefix(pointer[0], "wire:") {
+			return nil, "", fmt.Errorf("error controls cannot update %s", path)
+		}
+		name = pointer[0]
 	}
 	kind := AnyType
 	if name == "message" {
@@ -1086,6 +1095,11 @@ func compileNodeControlSetter(path string) (func(any, JSONOutput, *valueReader) 
 }
 
 func compileResponseAttributeSetter(path string) (func(any, JSONOutput, *valueReader) error, JSONType, error) {
+	if path == "/attributes" {
+		return func(document any, output JSONOutput, reader *valueReader) error {
+			return replaceControlObject(output, &document.(*Response).Attributes, reader)
+		}, ObjectType, nil
+	}
 	pointer, err := parsePointer(path)
 	if err != nil {
 		return nil, "", err
@@ -1100,6 +1114,15 @@ func compileResponseAttributeSetter(path string) (func(any, JSONOutput, *valueRe
 }
 
 func compileEventResponseAttributeSetter(path string) (func(any, JSONOutput, *valueReader) error, JSONType, error) {
+	if path == "/response/attributes" {
+		return func(document any, output JSONOutput, reader *valueReader) error {
+			response := controlEventResponse(document)
+			if response == nil {
+				return &declaredRejectionError{diagnostic: RejectDiagnostic{Code: InvalidInput, Path: "/response"}, reason: "attribute update requires an existing response"}
+			}
+			return replaceControlObject(output, &response.Attributes, reader)
+		}, ObjectType, nil
+	}
 	pointer, err := parsePointer(path)
 	if err != nil {
 		return nil, "", err
@@ -1123,6 +1146,31 @@ func controlEventResponse(document any) *Response {
 
 func setResponseAttribute(response *Response, name string, output JSONOutput, reader *valueReader) error {
 	return setControlObjectField(&response.Attributes, name, output, reader)
+}
+
+func replaceControlObject(output JSONOutput, target *Object, reader *valueReader) error {
+	if output.IsZero() {
+		*target = nil
+		return nil
+	}
+	fields, err := plannedObjectFields(output)
+	if err != nil {
+		return err
+	}
+	if len(fields) == 0 {
+		*target = nil
+		return nil
+	}
+	next := make(Object, len(fields))
+	for _, field := range fields {
+		var value Value
+		if err := assignCoreValue(field.value, &value, reader); err != nil {
+			return err
+		}
+		next[field.key] = value
+	}
+	*target = next
+	return nil
 }
 
 func setControlObjectField(target *Object, name string, output JSONOutput, reader *valueReader) error {

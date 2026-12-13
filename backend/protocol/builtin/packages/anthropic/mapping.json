@@ -46850,15 +46850,31 @@
         },
         {
           "when": {
-            "op": "not",
-            "source": {
-              "op": "exists",
-              "source": {
-                "op": "read",
-                "from": "input",
-                "path": "/model"
+            "op": "all",
+            "items": [
+              {
+                "op": "not",
+                "source": {
+                  "op": "exists",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/model"
+                  }
+                }
+              },
+              {
+                "op": "not",
+                "source": {
+                  "op": "present",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/error"
+                  }
+                }
               }
-            }
+            ]
           },
           "set": {
             "/model": {
@@ -47886,7 +47902,27 @@
                           },
                           {
                             "op": "literal",
-                            "value": "new_api_error"
+                            "value": null
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "op": "not",
+                      "source": {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "type",
+                            "source": {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/providerType"
+                            }
+                          },
+                          {
+                            "op": "literal",
+                            "value": "string"
                           }
                         ]
                       }
@@ -47894,7 +47930,7 @@
                   ]
                 },
                 "diagnostic": {
-                  "kind": "reject",
+                  "kind": "invalid",
                   "source": {
                     "op": "pointer_join",
                     "source": {
@@ -47912,13 +47948,15 @@
                   },
                   "reason": {
                     "op": "literal",
-                    "value": "provider error wrapper has no declared target projection"
-                  }
+                    "value": "error providerType requires a string or null"
+                  },
+                  "code": "invalid_input",
+                  "stage": "evaluate"
                 }
               },
               {
                 "when": {
-                  "op": "exists",
+                  "op": "present",
                   "source": {
                     "op": "read",
                     "from": "input",
@@ -48340,6 +48378,163 @@
                   "reason": {
                     "op": "literal",
                     "value": "target has no structured error detail field; preserved in the error message"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "op": "present",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/details"
+                  }
+                },
+                "set": {
+                  "/details": {
+                    "op": "omit"
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "error-path",
+                      "path": ""
+                    },
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "details"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target has no structured error details field"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "op": "not",
+                  "source": {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "filter",
+                        "source": {
+                          "op": "entries",
+                          "source": {
+                            "op": "read",
+                            "from": "input",
+                            "path": ""
+                          }
+                        },
+                        "when": {
+                          "op": "all",
+                          "items": [
+                            {
+                              "op": "has_prefix",
+                              "source": {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              "value": "wire:"
+                            },
+                            {
+                              "op": "not",
+                              "source": {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/key"
+                                  },
+                                  {
+                                    "op": "literal",
+                                    "value": "wire:claude"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "op": "literal",
+                        "value": []
+                      }
+                    ]
+                  }
+                },
+                "set": {
+                  "": {
+                    "op": "from_entries",
+                    "policy": "reject",
+                    "source": {
+                      "op": "filter",
+                      "source": {
+                        "op": "entries",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": ""
+                        }
+                      },
+                      "when": {
+                        "op": "not",
+                        "source": {
+                          "op": "all",
+                          "items": [
+                            {
+                              "op": "has_prefix",
+                              "source": {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              "value": "wire:"
+                            },
+                            {
+                              "op": "not",
+                              "source": {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/key"
+                                  },
+                                  {
+                                    "op": "literal",
+                                    "value": "wire:claude"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "read",
+                    "from": "binding",
+                    "name": "error-path",
+                    "path": ""
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target omits source-specific error fields"
                   }
                 }
               }
@@ -48394,6 +48589,185 @@
               }
             ]
           }
+        },
+        {
+          "when": {
+            "op": "if",
+            "when": {
+              "op": "all",
+              "items": [
+                {
+                  "op": "present",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/error"
+                  }
+                },
+                {
+                  "op": "present",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/attributes"
+                  }
+                },
+                {
+                  "op": "not",
+                  "source": {
+                    "op": "all",
+                    "items": [
+                      {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "read",
+                            "from": "input",
+                            "path": "/source/family"
+                          },
+                          {
+                            "op": "literal",
+                            "value": "claude"
+                          }
+                        ]
+                      },
+                      {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "read",
+                            "from": "input",
+                            "path": "/source/wireVersion"
+                          },
+                          {
+                            "op": "literal",
+                            "value": "v2"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "then": {
+              "op": "not",
+              "source": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "filter",
+                    "source": {
+                      "op": "entries",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/attributes"
+                      }
+                    },
+                    "when": {
+                      "op": "all",
+                      "items": [
+                        {
+                          "op": "has_prefix",
+                          "source": {
+                            "op": "read",
+                            "from": "item",
+                            "path": "/key"
+                          },
+                          "value": "wire:"
+                        },
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "equal",
+                            "items": [
+                              {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              {
+                                "op": "literal",
+                                "value": "wire:claude"
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "set": {
+            "/attributes": {
+              "op": "from_entries",
+              "policy": "reject",
+              "source": {
+                "op": "filter",
+                "source": {
+                  "op": "entries",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/attributes"
+                  }
+                },
+                "when": {
+                  "op": "not",
+                  "source": {
+                    "op": "all",
+                    "items": [
+                      {
+                        "op": "has_prefix",
+                        "source": {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/key"
+                        },
+                        "value": "wire:"
+                      },
+                      {
+                        "op": "not",
+                        "source": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "read",
+                              "from": "item",
+                              "path": "/key"
+                            },
+                            {
+                              "op": "literal",
+                              "value": "wire:claude"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "diagnostic": {
+            "kind": "degrade",
+            "path": "/attributes",
+            "reason": {
+              "op": "literal",
+              "value": "target omits source-specific error envelope fields"
+            }
+          }
         }
       ]
     },
@@ -48432,7 +48806,27 @@
                           },
                           {
                             "op": "literal",
-                            "value": "new_api_error"
+                            "value": null
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "op": "not",
+                      "source": {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "type",
+                            "source": {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/providerType"
+                            }
+                          },
+                          {
+                            "op": "literal",
+                            "value": "string"
                           }
                         ]
                       }
@@ -48440,7 +48834,7 @@
                   ]
                 },
                 "diagnostic": {
-                  "kind": "reject",
+                  "kind": "invalid",
                   "source": {
                     "op": "pointer_join",
                     "source": {
@@ -48458,13 +48852,15 @@
                   },
                   "reason": {
                     "op": "literal",
-                    "value": "provider error wrapper has no declared target projection"
-                  }
+                    "value": "error providerType requires a string or null"
+                  },
+                  "code": "invalid_input",
+                  "stage": "evaluate"
                 }
               },
               {
                 "when": {
-                  "op": "exists",
+                  "op": "present",
                   "source": {
                     "op": "read",
                     "from": "input",
@@ -48886,6 +49282,163 @@
                   "reason": {
                     "op": "literal",
                     "value": "target has no structured error detail field; preserved in the error message"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "op": "present",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/details"
+                  }
+                },
+                "set": {
+                  "/details": {
+                    "op": "omit"
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "error-path",
+                      "path": ""
+                    },
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "details"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target has no structured error details field"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "op": "not",
+                  "source": {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "filter",
+                        "source": {
+                          "op": "entries",
+                          "source": {
+                            "op": "read",
+                            "from": "input",
+                            "path": ""
+                          }
+                        },
+                        "when": {
+                          "op": "all",
+                          "items": [
+                            {
+                              "op": "has_prefix",
+                              "source": {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              "value": "wire:"
+                            },
+                            {
+                              "op": "not",
+                              "source": {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/key"
+                                  },
+                                  {
+                                    "op": "literal",
+                                    "value": "wire:claude"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "op": "literal",
+                        "value": []
+                      }
+                    ]
+                  }
+                },
+                "set": {
+                  "": {
+                    "op": "from_entries",
+                    "policy": "reject",
+                    "source": {
+                      "op": "filter",
+                      "source": {
+                        "op": "entries",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": ""
+                        }
+                      },
+                      "when": {
+                        "op": "not",
+                        "source": {
+                          "op": "all",
+                          "items": [
+                            {
+                              "op": "has_prefix",
+                              "source": {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              "value": "wire:"
+                            },
+                            {
+                              "op": "not",
+                              "source": {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/key"
+                                  },
+                                  {
+                                    "op": "literal",
+                                    "value": "wire:claude"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "read",
+                    "from": "binding",
+                    "name": "error-path",
+                    "path": ""
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target omits source-specific error fields"
                   }
                 }
               }
@@ -48952,6 +49505,205 @@
                 }
               }
             ]
+          }
+        },
+        {
+          "when": {
+            "op": "if",
+            "when": {
+              "op": "all",
+              "items": [
+                {
+                  "op": "present",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/response"
+                  }
+                },
+                {
+                  "op": "not",
+                  "source": {
+                    "op": "all",
+                    "items": [
+                      {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "read",
+                            "from": "input",
+                            "path": "/source/family"
+                          },
+                          {
+                            "op": "literal",
+                            "value": "claude"
+                          }
+                        ]
+                      },
+                      {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "read",
+                            "from": "input",
+                            "path": "/source/wireVersion"
+                          },
+                          {
+                            "op": "literal",
+                            "value": "v2"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              ]
+            },
+            "then": {
+              "op": "if",
+              "when": {
+                "op": "all",
+                "items": [
+                  {
+                    "op": "present",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/response/error"
+                    }
+                  },
+                  {
+                    "op": "present",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/response/attributes"
+                    }
+                  }
+                ]
+              },
+              "then": {
+                "op": "not",
+                "source": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "filter",
+                      "source": {
+                        "op": "entries",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/response/attributes"
+                        }
+                      },
+                      "when": {
+                        "op": "all",
+                        "items": [
+                          {
+                            "op": "has_prefix",
+                            "source": {
+                              "op": "read",
+                              "from": "item",
+                              "path": "/key"
+                            },
+                            "value": "wire:"
+                          },
+                          {
+                            "op": "not",
+                            "source": {
+                              "op": "equal",
+                              "items": [
+                                {
+                                  "op": "read",
+                                  "from": "item",
+                                  "path": "/key"
+                                },
+                                {
+                                  "op": "literal",
+                                  "value": "wire:claude"
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "op": "literal",
+                      "value": []
+                    }
+                  ]
+                }
+              },
+              "otherwise": {
+                "op": "literal",
+                "value": false
+              }
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "set": {
+            "/response/attributes": {
+              "op": "from_entries",
+              "policy": "reject",
+              "source": {
+                "op": "filter",
+                "source": {
+                  "op": "entries",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/response/attributes"
+                  }
+                },
+                "when": {
+                  "op": "not",
+                  "source": {
+                    "op": "all",
+                    "items": [
+                      {
+                        "op": "has_prefix",
+                        "source": {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/key"
+                        },
+                        "value": "wire:"
+                      },
+                      {
+                        "op": "not",
+                        "source": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "read",
+                              "from": "item",
+                              "path": "/key"
+                            },
+                            {
+                              "op": "literal",
+                              "value": "wire:claude"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "diagnostic": {
+            "kind": "degrade",
+            "path": "/response/attributes",
+            "reason": {
+              "op": "literal",
+              "value": "target omits source-specific error envelope fields"
+            }
           }
         }
       ]

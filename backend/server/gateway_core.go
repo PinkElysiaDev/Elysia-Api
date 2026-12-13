@@ -14,6 +14,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/elysia-api/backend/config"
+	"github.com/elysia-api/backend/logging"
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/protocol/builtin"
 	"github.com/elysia-api/backend/storage"
@@ -149,17 +150,43 @@ func projectGatewayFailure(ctx context.Context, record *usageRecord, status int,
 		err = ingress.ValidateResponseOutput(ctx, before, wire, options)
 	}
 	if err != nil {
-		fields, _ := semantic.Error.ReadObject()
-		var message string
-		if fields["message"].Decode(&message) == nil && message != "" {
-			err = fmt.Errorf("upstream failure: %q; error conversion failed: %w", message, err)
+		var conversion *protocol.ConversionError
+		if record != nil && errors.As(err, &conversion) {
+			record.appendConversionIssues(conversion.Issues)
 		}
-		return &gatewayFailure{status, errors.Join(original, err)}
+		logging.Warn().Err(err).Int("status", status).Str("ingress", ingress.Identity().DefinitionID).Msg("gateway error conversion fell back to client error envelope")
+		return &gatewayFailure{status, errors.Join(original, fallbackClientGatewayError(status, semantic.Error))}
 	}
 	if record != nil {
 		record.ResponseExecution = "vm"
 	}
 	return &gatewayFailure{status, &upstreamFailure{cause: original, body: wire.Bytes()}}
+}
+
+func fallbackClientGatewayError(status int, errorPayload protocol.Value) *builtin.GatewayError {
+	fields, _ := errorPayload.ReadObject()
+	var message, code, param, category string
+	_ = fields["message"].Decode(&message)
+	_ = fields["code"].Decode(&code)
+	_ = fields["param"].Decode(&param)
+	_ = fields["category"].Decode(&category)
+	if message == "" {
+		message = http.StatusText(status)
+		if message == "" {
+			message = "upstream request failed"
+		}
+	}
+	class := builtin.ClassFromStatus(status)
+	if category != "" {
+		class = builtin.ErrorClass(category).OrDefault()
+	}
+	return &builtin.GatewayError{
+		Status:  status,
+		Class:   class,
+		Message: message,
+		Code:    code,
+		Param:   param,
+	}
 }
 
 func gatewayFailureRoute(ingress *protocol.Compiled, candidate gatewayCandidate, options protocol.EvaluationContext) protocol.ConversionContext {
