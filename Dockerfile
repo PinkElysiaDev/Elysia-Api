@@ -2,7 +2,7 @@
 # Standard hardened run (add ELYSIA_API_MASTER_KEY only when using an external key):
 # docker run -d --name elysia-api --restart unless-stopped --init --read-only --tmpfs /tmp:size=64m,mode=1777 --security-opt no-new-privileges:true --cap-drop ALL -p "${ELYSIA_BIND_ADDRESS:-127.0.0.1}:${ELYSIA_HTTP_PORT:-8765}:8765" -v elysia-data:/data -e ELYSIA_API_HOST=0.0.0.0 [-e ELYSIA_API_MASTER_KEY] elysia-api:local
 
-FROM node:22-bookworm-slim AS frontend-builder
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS frontend-builder
 WORKDIR /workspace
 COPY package.json package-lock.json ./
 COPY packages/webui/package.json packages/webui/package.json
@@ -17,7 +17,7 @@ RUN npm run build --workspace @root/webui
 # 重新生成（仓库里只跟踪 _snapshot/README.md 占位）。scripts/source-snapshot.mjs
 # 以 scripts/source-snapshot.json 清单为权威：无 .git 时跳过过期校验，只要求清单中
 # 列出的每个文件都存在于该阶段（backend 源码、webui src、docs 当前指南）。
-FROM node:22-bookworm-slim AS snapshot-builder
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS snapshot-builder
 WORKDIR /workspace
 COPY scripts/source-snapshot.mjs scripts/source-snapshot.json scripts/
 COPY backend/ backend/
@@ -39,7 +39,7 @@ RUN node --input-type=module -e " \
   if (keep) writeFileSync(keepPath, keep) \
   "
 
-FROM golang:1.27.2-bookworm AS backend-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.2-bookworm AS backend-builder
 WORKDIR /workspace/backend
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download

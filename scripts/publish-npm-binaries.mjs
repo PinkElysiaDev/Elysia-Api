@@ -53,89 +53,115 @@ function log(message) {
   console.log(`==> ${message}`)
 }
 
-function run(command, args_, options = {}) {
-  // Windows 下 npm 是 cmd 脚本，需经 cmd.exe 调用；其余直接 spawn。
-  const invocation = process.platform === 'win32' && command === 'npm'
-    ? { command: 'cmd.exe', args: ['/d', '/s', '/c', 'npm', ...args_] }
-    : { command, args: args_ }
-  const result = spawnSync(invocation.command, invocation.args, { stdio: 'inherit', ...options })
+/**
+ * Resolves the platform-appropriate executable and argument list for `spawnSync`,
+ * routing `npm` through `cmd.exe` on Windows so `.cmd` shims resolve reliably.
+ */
+function resolveSpawnInvocation(command, commandArgs) {
+  if (process.platform === 'win32' && command === 'npm') {
+    return { command: 'cmd.exe', args: ['/d', '/s', '/c', 'npm', ...commandArgs] }
+  }
+  return { command, args: commandArgs }
+}
+
+/**
+ * Executes a subprocess via `spawnSync` with consistent Windows `npm` handling.
+ */
+function spawnCommand(command, commandArgs, options = {}) {
+  const invocation = resolveSpawnInvocation(command, commandArgs)
+  return spawnSync(invocation.command, invocation.args, options)
+}
+
+function run(command, commandArgs, options = {}) {
+  const result = spawnCommand(command, commandArgs, { stdio: 'inherit', ...options })
+  if (result.error) {
+    throw new Error(`命令启动失败: ${command} ${commandArgs.join(' ')}: ${result.error.message}`)
+  }
   if (result.status !== 0) {
-    console.error(`命令失败（退出码 ${result.status}）: ${command} ${args_.join(' ')}`)
-    process.exit(result.status ?? 1)
+    const failure = new Error(`命令失败（退出码 ${result.status}）: ${command} ${commandArgs.join(' ')}`)
+    failure.exitCode = result.status ?? 1
+    throw failure
   }
 }
 
-function runQuiet(command, args_, options = {}) {
-  const result = spawnSync(command, args_, { encoding: 'utf8', ...options })
+function runQuiet(command, commandArgs, options = {}) {
+  const result = spawnCommand(command, commandArgs, { encoding: 'utf8', ...options })
   return { status: result.status, stdout: result.stdout ?? '' }
 }
 
-log(`准备 worktree: ${worktree}`)
-runQuiet('git', ['worktree', 'remove', '--force', worktree], { cwd: repoRoot })
-run('git', ['worktree', 'add', worktree, tag], { cwd: repoRoot, stdio: 'ignore' })
+let worktreeCreated = false
+try {
+  log(`准备 worktree: ${worktree}`)
+  runQuiet('git', ['worktree', 'remove', '--force', worktree], { cwd: repoRoot })
+  run('git', ['worktree', 'add', worktree, tag], { cwd: repoRoot, stdio: 'ignore' })
+  worktreeCreated = true
 
-log('安装依赖（worktree）')
-run('npm', ['install', '--no-audit', '--no-fund'], { cwd: worktree })
+  log('安装依赖（worktree）')
+  run('npm', ['ci', '--no-audit', '--no-fund'], { cwd: worktree })
 
-log('构建 6 平台二进制（worktree 内的 build-standalone 链）')
-run('npm', ['run', 'build'], { cwd: worktree })
+  log('构建 6 平台二进制（worktree 内的 build-standalone 链）')
+  run('npm', ['run', 'build'], { cwd: worktree })
 
-const standaloneDir = join(worktree, 'dist', 'standalone')
-for (const target of targets) {
-  const source = join(standaloneDir, target.source)
-  if (!existsSync(source)) {
-    console.error(`缺少构建产物: ${source}`)
-    process.exit(1)
-  }
-}
-
-rmSync(packagesRoot, { recursive: true, force: true })
-mkdirSync(packagesRoot, { recursive: true })
-
-for (const target of targets) {
-  const name = `elysia-api-${target.suffix}`
-  const dir = join(packagesRoot, name)
-  mkdirSync(join(dir, 'bin'), { recursive: true })
-  cpSync(join(standaloneDir, target.source), join(dir, 'bin', target.binary))
-  writeFileSync(join(dir, 'package.json'), `${JSON.stringify({
-    name,
-    version,
-    description: `Elysia-API standalone backend binary (${target.suffix}).`,
-    license: rootLicense,
-    os: [target.npmOs],
-    cpu: [target.npmCpu],
-    files: ['bin'],
-    repository: {
-      type: 'git',
-      url: 'git+https://github.com/PinkElysiaDev/Elysia-Api.git',
-    },
-    bugs: 'https://github.com/PinkElysiaDev/Elysia-Api/issues',
-    homepage: 'https://github.com/PinkElysiaDev/Elysia-Api#readme',
-  }, null, 2)}\n`)
-  const sizeMB = (statSync(join(dir, 'bin', target.binary)).size / 1024 / 1024).toFixed(1)
-  log(`组装 ${name}@${version}（${sizeMB} MB, os=${target.npmOs} cpu=${target.npmCpu}）`)
-}
-
-const dryRunArgs = publish ? ['publish'] : ['publish', '--dry-run']
-for (const target of targets) {
-  const name = `elysia-api-${target.suffix}`
-  if (publish) {
-    const view = runQuiet('npm', ['view', `${name}@${version}`, 'version'])
-    if (view.status === 0 && view.stdout.trim() === version) {
-      log(`${name}@${version} 已存在于 registry，跳过`)
-      continue
+  const standaloneDir = join(worktree, 'dist', 'standalone')
+  for (const target of targets) {
+    const source = join(standaloneDir, target.source)
+    if (!existsSync(source)) {
+      throw new Error(`缺少构建产物: ${source}`)
     }
   }
-  run('npm', dryRunArgs, { cwd: join(packagesRoot, name) })
-}
 
-if (publish) {
-  log(`全部完成：6 个平台包发布为 ${version}`)
-} else {
-  log(`dry-run 完成（未发布）。包目录: ${packagesRoot}`)
-  log('确认无误后加 --publish 重新执行。')
-}
-if (!keep) {
-  log('清理 worktree')
-  run('git', ['worktree', 'remove', '--force', worktree], { cwd: repoRoot, stdio: 'ignore' })
+  rmSync(packagesRoot, { recursive: true, force: true })
+  mkdirSync(packagesRoot, { recursive: true })
+
+  for (const target of targets) {
+    const name = `elysia-api-${target.suffix}`
+    const dir = join(packagesRoot, name)
+    mkdirSync(join(dir, 'bin'), { recursive: true })
+    cpSync(join(standaloneDir, target.source), join(dir, 'bin', target.binary))
+    writeFileSync(join(dir, 'package.json'), `${JSON.stringify({
+      name,
+      version,
+      description: `Elysia-API standalone backend binary (${target.suffix}).`,
+      license: rootLicense,
+      os: [target.npmOs],
+      cpu: [target.npmCpu],
+      files: ['bin'],
+      repository: {
+        type: 'git',
+        url: 'git+https://github.com/PinkElysiaDev/Elysia-Api.git',
+      },
+      bugs: 'https://github.com/PinkElysiaDev/Elysia-Api/issues',
+      homepage: 'https://github.com/PinkElysiaDev/Elysia-Api#readme',
+    }, null, 2)}\n`)
+    const sizeMB = (statSync(join(dir, 'bin', target.binary)).size / 1024 / 1024).toFixed(1)
+    log(`组装 ${name}@${version}（${sizeMB} MB, os=${target.npmOs} cpu=${target.npmCpu}）`)
+  }
+
+  const dryRunArgs = publish ? ['publish'] : ['publish', '--dry-run']
+  for (const target of targets) {
+    const name = `elysia-api-${target.suffix}`
+    if (publish) {
+      const view = runQuiet('npm', ['view', `${name}@${version}`, 'version'])
+      if (view.status === 0 && view.stdout.trim() === version) {
+        log(`${name}@${version} 已存在于 registry，跳过`)
+        continue
+      }
+    }
+    run('npm', dryRunArgs, { cwd: join(packagesRoot, name) })
+  }
+
+  if (publish) {
+    log(`全部完成：6 个平台包发布为 ${version}`)
+  } else {
+    log(`dry-run 完成（未发布）。包目录: ${packagesRoot}`)
+    log('确认无误后加 --publish 重新执行。')
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exitCode = typeof error?.exitCode === 'number' ? error.exitCode : 1
+} finally {
+  if (worktreeCreated && !keep) {
+    log('清理 worktree')
+    runQuiet('git', ['worktree', 'remove', '--force', worktree], { cwd: repoRoot })
+  }
 }

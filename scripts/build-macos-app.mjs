@@ -144,7 +144,7 @@ rmSync(iconsetDir, { recursive: true, force: true })
 cpSync(logoSource, join(resourcesDir, 'logo.png'))
 
 log('Compiling native wrapper (swiftc, universal)')
-// 目标系统版本与后端二进制对齐:Go 1.25 构建的 darwin 二进制最低要求 macOS 12
+// 目标系统版本与后端二进制对齐:Go 1.27 构建的 darwin 二进制最低要求 macOS 12
 const wrapperArm = join(releaseDir, 'wrapper-arm64')
 const wrapperAmd = join(releaseDir, 'wrapper-amd64')
 const wrapperSources = nativeAppSources(sourceDir)

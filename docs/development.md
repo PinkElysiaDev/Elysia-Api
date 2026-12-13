@@ -72,9 +72,7 @@ go test ./...
 go vet ./...
 ```
 
-后端直接使用 Sonic 编解码。手工运行 `go build`、`go run`、
-Hertz 在支持的平台上默认使用 Sonic；`go build`、`go run`、`go test` 和 `go vet` 均无需额外 JSON build tag。
-构建脚本、Docker 和 CI 已启用此 tag。
+后端在支持的平台上默认使用 Sonic 编解码；直接运行 `go build`、`go run`、`go test` 和 `go vet` 均无需额外 JSON build tag。
 
 前端检查，在仓库根目录执行：
 

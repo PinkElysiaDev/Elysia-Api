@@ -2,23 +2,17 @@
 
 [文档索引](README.md) · [数据模型](webui-data-model.md) · [部署与备份](deployment.md)
 
-SQLite 持久化模型源、令牌、协议修订、转换策略、任务、Agent 会话与用量。本文说明表结构及其约束；建表和迁移的定义以 `backend/storage` 源码为准。
+SQLite 采用**业务库 + 日志库双库分离**架构（`Store` 与内嵌 `LogStore`）：主库持久化模型源、令牌、协议修订、转换策略、任务、Agent 会话与续传状态，日志库独立持久化调用明细、外置媒体索引、系统日志与小时级用量汇总。本文说明表结构及其约束；建表定义以 `backend/storage` 源码为准。
 
 ## 全局机制
 
-**库与连接**：modernc.org/sqlite（纯 Go，无 CGO）；`SetMaxOpenConns(1)` 单连接（store.go）；PRAGMA 组合——WAL、busy_timeout=5000、**foreign_keys=ON**（所有 FK 实际生效，store.go）、synchronous=NORMAL、temp_store=MEMORY、cache_size=-65536（store.go）。
+**双库与连接**：modernc.org/sqlite（纯 Go，无 CGO）；业务库 `Store`（`databasePath`）使用 `SetMaxOpenConns(1)` 单连接写库（store.go）；日志库 `LogStore`（`logDatabasePath`，默认 `<databasePath>-logs`）使用独立单连接写库 + 只读连接池 `readDB` 分离查询与写入（log_store.go）。两库统一启用 WAL、busy_timeout=5000、**foreign_keys=ON**、auto_vacuum=INCREMENTAL、synchronous=NORMAL、temp_store=MEMORY、cache_size=-65536。业务库与日志库必须是不同物理文件（含软／硬链接校验，dbpath.go）。
 
-**加密（secretCodec）**：AES-256-GCM，密文格式 `enc:v1:` + base64(nonce‖ciphertext)，密钥由主密钥 SHA256 派生（crypto.go）。幂等：已有前缀不二次加密；历史明文行读到原样返回；主密钥为空退化明文模式。行级解密失败**清空留行并告警**（decryptOrClear，crypto.go），不让一行坏密文拖垮整表扫描。启动时 `SecretIntegrityProbe` 试解一行密文探测密钥匹配（crypto.go）。
+**加密（secretCodec）**：AES-256-GCM，密文格式 `enc:v1:` + base64(nonce‖ciphertext)，密钥由主密钥 SHA256 派生（crypto.go）。幂等：已有前缀不二次加密；**启用加密时拒绝混入未加密明文行**（`plaintext secret found in encrypted storage`），未配置主密钥时显式退化为明文模式（读到 `enc:v1:` 密文则报错）。行级解密失败**清空留行并告警**（decryptOrClear，crypto.go），不让一行坏密文拖垮整表扫描。启动时 `SecretIntegrityProbe` 探测密钥匹配（crypto.go）。
 
-**时间戳双轨制**：展示用 RFC3339Nano 字符串（`nowString`，store.go），排序/过滤用 Unix 毫秒整型列（`started_ms`/`created_ms`）。原因：RFC3339Nano 字符串字典序在整秒与毫秒精度混合时不可靠（migrate.go）。存量行有一次性分批回填（migrate.go，每事务 2000 行）。
+**时间戳双轨制**：展示用 RFC3339Nano 字符串（`nowString`，store.go），排序/过滤用 Unix 毫秒整型列（`started_ms`/`created_ms`），避免整秒与毫秒精度混合时字典序错乱。
 
-**迁移三层**（store.go 执行顺序：`migrate()` → `migrateGenerationJobs()` → `migrateConversion()`（内含 evidence）→ `migrateLogLifecycle()`）：
-
-| 层 | 机制 | 适用 |
-| --- | --- | --- |
-| 全量建表 | `CREATE TABLE IF NOT EXISTS` + 幂等 `ALTER TABLE ADD COLUMN`（addColumnIgnoreDup，store.go） | 结构补齐，每次启动重放 |
-| 版本化标签 | `schema_migrations` 行门控，昂贵/一次性步骤 | 5 个版本行（见 §5） |
-| 一次性回填 | 分批事务 + 进度记录 | token_hash、started_ms、rollup 建表 |
+**精确 Schema 校验（无自动迁移）**：业务库与日志库各自在 `Open` 时执行 `checkSchema` 校验 `PRAGMA user_version`（当前业务库 `currentSchemaVersion = 3`，日志库 `currentLogSchemaVersion`）。只接受空库（新建全量 schema 并设置 `user_version`）或精确匹配当前版本的库；不匹配时在任何建表写入前拒绝打开，不再执行历史在线自动迁移。
 
 ## 1. 核心业务（11 表）
 
@@ -534,21 +528,12 @@ CREATE TABLE usage_asset_refs (asset_file TEXT NOT NULL REFERENCES usage_assets(
 
 refs 表有一次全量重建（log lifecycle 迁移）：旧表改名后扫描 record_json 占位符重建引用，再迁移旧行、DROP 瞬态表。
 
-## 5. 元（1 表）
+## 5. Schema 版本门控（`PRAGMA user_version`）
 
-### 5.1 schema_migrations — 版本化迁移标记
-
-```sql
-CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)
-```
-
-| version | 内容 |
-| --- | --- |
-| 1 | 基础 schema 标记（幂等重放门） |
-| 2 | maheshvara 标签一次性改写（usage_source 列 + record_json 内 REPLACE） |
-| 2026092901 | 日志生命周期：VACUUM INTO 备份 → content_bytes/created_ms 列 → usage_assets 建表 + refs 重建 → auto_vacuum=INCREMENTAL + 一次性 VACUUM |
-| 2026100801 | 转换存储 6 表 + 绑定/激活触发器 |
-| 2026100802 | 证据两表 + models/sources/groups 上 9 个 bump conversion_generation 触发器 |
+现行架构已移除历史 `schema_migrations` 自动迁移流水线，改为由业务库（`store.go` `checkSchema`）与日志库（`log_store.go`）分别以 `PRAGMA user_version` 精确校验 schema 版本：
+- 新库（`user_version = 0` 且无用户表）：执行全量建表并写入当前 `user_version`；
+- 匹配当前版本的库：直接打开；
+- 旧版或未知 `user_version`：启动前即报错拒绝，需使用新库重建，不改写存量历史库。
 
 ## 6. 横切视角
 

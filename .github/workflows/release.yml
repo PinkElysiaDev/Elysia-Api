@@ -169,10 +169,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      # Same short hash the standalone builds report (git rev-parse --short HEAD).
-      - name: Resolve build commit
+      # Same version (without leading v) and short hash the standalone builds report.
+      - name: Resolve build metadata
         shell: bash
-        run: echo "APP_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+        run: |
+          echo "APP_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          echo "APP_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -208,7 +210,7 @@ jobs:
           # /health reports the tag and commit; the default build args would
           # leave them at dev / empty.
           build-args: |
-            APP_VERSION=${{ github.ref_name }}
+            APP_VERSION=${{ env.APP_VERSION }}
             APP_COMMIT=${{ env.APP_COMMIT }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
