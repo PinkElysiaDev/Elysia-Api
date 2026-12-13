@@ -1214,6 +1214,7 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 		Content:       content,
 		Parameters:    params,
 	}
+	origParamCopy := maps.Clone(params)
 	sourceContext := &NativeRequestContext{Scope: options.Scope, Values: maps.Clone(options.Values), InterleavedThinking: options.InterleavedThinking}
 	if options.ResolveRequestScope != nil {
 		scope, err := options.ResolveRequestScope(req)
@@ -1229,23 +1230,21 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 			RequestContext: sourceContext,
 		}
 	}
-	var origParamCopy Object
-	if len(params) > 0 {
-		origParamCopy = maps.Clone(params)
-	}
-	req.nativeProof = &nativeRequestProof{
-		sourceHash:   compiled.hash,
-		limits:       limits,
-		origRaw:      spanIdentity(raw),
-		origModel:    modelVal,
-		origStream:   streamVal,
-		modelSpan:    modelSpan,
-		streamSpan:   streamSpan,
-		hasStream:    hasStream,
-		noUnknown:    true,
-		origContent:  req.Content,
-		origParams:   len(params),
-		origParamMap: origParamCopy,
+	if options.ResolveRequestScope == nil || options.readOnlyScopeResolver {
+		req.nativeProof = &nativeRequestProof{
+			sourceHash:   compiled.hash,
+			limits:       limits,
+			origRaw:      spanIdentity(raw),
+			origModel:    modelVal,
+			origStream:   streamVal,
+			modelSpan:    modelSpan,
+			streamSpan:   streamSpan,
+			hasStream:    hasStream,
+			noUnknown:    true,
+			origContent:  req.Content,
+			origParams:   len(params),
+			origParamMap: origParamCopy,
+		}
 	}
 	stampNativeWireProof(ctx, compiled, DecodeRequest, "generate", input, limits, options)
 	return req, true, nil

@@ -787,6 +787,46 @@ func nativeSpliceModelAndAppendStreamFalse(origRaw string, span [2]int, newQuote
 	return Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}, true
 }
 
+func cloneClientOutputSnapshot(src *ClientOutput) *ClientOutput {
+	if src == nil {
+		return nil
+	}
+	copyOut := *src
+	if src.IncludeUsage != nil {
+		includeUsage := *src.IncludeUsage
+		copyOut.IncludeUsage = &includeUsage
+	}
+	if src.ResponsesStorage != nil {
+		storageCopy := *src.ResponsesStorage
+		copyOut.ResponsesStorage = &storageCopy
+	}
+	return &copyOut
+}
+
+func cloneCounterSnapshot(src *Counter) *Counter {
+	if src == nil {
+		return nil
+	}
+	copyCounter := *src
+	return &copyCounter
+}
+
+func cloneUsageSnapshot(src *Usage) *Usage {
+	if src == nil {
+		return nil
+	}
+	copyUsage := *src
+	copyUsage.Input = cloneCounterSnapshot(src.Input)
+	copyUsage.Output = cloneCounterSnapshot(src.Output)
+	copyUsage.Total = cloneCounterSnapshot(src.Total)
+	copyUsage.CacheRead = cloneCounterSnapshot(src.CacheRead)
+	copyUsage.CacheCreation = cloneCounterSnapshot(src.CacheCreation)
+	if len(src.Details) > 0 {
+		copyUsage.Details = maps.Clone(src.Details)
+	}
+	return &copyUsage
+}
+
 func nativeSameRequestClientOutput(a, b *ClientOutput) bool {
 	if a == b {
 		return true
@@ -811,10 +851,12 @@ func nativeSameRequestClientOutput(a, b *ClientOutput) bool {
 		return false
 	}
 	if ac.ResponsesStorage != nil && bc.ResponsesStorage != nil {
-		if ac.ResponsesStorage.SourceCodec != bc.ResponsesStorage.SourceCodec ||
-			ac.ResponsesStorage.Raw != bc.ResponsesStorage.Raw ||
-			ac.ResponsesStorage.Requested != bc.ResponsesStorage.Requested ||
-			ac.ResponsesStorage.RequestedUnknown != bc.ResponsesStorage.RequestedUnknown {
+		as, bs := ac.ResponsesStorage, bc.ResponsesStorage
+		// Clearing EffectiveUnknown (true -> false) while Effective stays unchanged is
+		// performed by same-protocol conversion and does not alter wire output.
+		if as.SourceCodec != bs.SourceCodec || as.Raw != bs.Raw ||
+			as.Requested != bs.Requested || as.RequestedUnknown != bs.RequestedUnknown ||
+			as.Effective != bs.Effective || (as.EffectiveUnknown && !bs.EffectiveUnknown) {
 			return false
 		}
 	}
@@ -1205,6 +1247,10 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 		ClientOutput:  clientOut,
 	}
 
+	// Snapshot parameters & ClientOutput BEFORE ResolveRequestScope so mutating
+	// callbacks cannot corrupt the baseline proof.
+	origParamCopy := maps.Clone(params)
+	origClientCopy := cloneClientOutputSnapshot(req.ClientOutput)
 	// Resolve request scope if provided (matching finishDecodedRequest)
 	sourceContext := &NativeRequestContext{Scope: options.Scope, Values: maps.Clone(options.Values), InterleavedThinking: options.InterleavedThinking}
 	if options.ResolveRequestScope != nil {
@@ -1236,66 +1282,60 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 		}
 	}
 
-	// Snapshot parameters for splice verification
-	var origParamCopy Object
-	if len(params) > 0 {
-		origParamCopy = make(Object, len(params))
-		for k, v := range params {
-			origParamCopy[k] = v
-		}
-	}
-	// Check if request satisfies clean same-protocol conversion invariants
-	// (no tools, non-empty alternating system/developer/user/assistant text messages, not ending on assistant).
-	cleanConv := len(tools) == 0 && len(content) > 0
-	if cleanConv {
-		seenNonSys := false
-		var prevRole string
-		for i := range content {
-			m := &content[i]
-			r := m.Role.raw
-			if len(m.Children) != 1 || m.Children[0].Kind != TextNode || len(m.Children[0].Payload.raw) <= 2 ||
-				len(m.Cache) != 0 || len(m.Resources) != 0 || len(m.Metadata) != 0 || len(m.ReasoningContent) != 0 {
-				cleanConv = false
-				break
-			}
-			if r == `"system"` || r == `"developer"` {
-				if seenNonSys {
+	if options.ResolveRequestScope == nil || options.readOnlyScopeResolver {
+		// Check if request satisfies clean same-protocol conversion invariants
+		// (no tools, non-empty alternating system/developer/user/assistant text messages, not ending on assistant).
+		cleanConv := len(tools) == 0 && len(content) > 0
+		if cleanConv {
+			seenNonSys := false
+			var prevRole string
+			for i := range content {
+				m := &content[i]
+				r := m.Role.raw
+				if len(m.Children) != 1 || m.Children[0].Kind != TextNode || len(m.Children[0].Payload.raw) <= 2 ||
+					len(m.Cache) != 0 || len(m.Resources) != 0 || len(m.Metadata) != 0 || len(m.ReasoningContent) != 0 {
 					cleanConv = false
 					break
 				}
-			} else if r == `"user"` || r == `"assistant"` {
-				seenNonSys = true
-				if r == prevRole {
+				if r == `"system"` || r == `"developer"` {
+					if seenNonSys {
+						cleanConv = false
+						break
+					}
+				} else if r == `"user"` || r == `"assistant"` {
+					seenNonSys = true
+					if r == prevRole {
+						cleanConv = false
+						break
+					}
+					prevRole = r
+				} else {
 					cleanConv = false
 					break
 				}
-				prevRole = r
-			} else {
+			}
+			if cleanConv && content[len(content)-1].Role.raw == `"assistant"` {
 				cleanConv = false
-				break
 			}
 		}
-		if cleanConv && content[len(content)-1].Role.raw == `"assistant"` {
-			cleanConv = false
+		req.nativeProof = &nativeRequestProof{
+			sourceHash:         compiled.hash,
+			limits:             limits,
+			origRaw:            spanIdentity(raw),
+			origModel:          modelVal,
+			origStream:         streamVal,
+			modelSpan:          modelSpan,
+			streamSpan:         streamSpan,
+			hasStream:          hasStream,
+			hasMaxTokens:       hasMaxTokens || hasMaxCompTokens,
+			noUnknown:          true,
+			cleanSameProtoConv: cleanConv,
+			origContent:        req.Content,
+			origTools:          req.Tools,
+			origParams:         len(params),
+			origParamMap:       origParamCopy,
+			origClient:         origClientCopy,
 		}
-	}
-	req.nativeProof = &nativeRequestProof{
-		sourceHash:         compiled.hash,
-		limits:             limits,
-		origRaw:            spanIdentity(raw),
-		origModel:          modelVal,
-		origStream:         streamVal,
-		modelSpan:          modelSpan,
-		streamSpan:         streamSpan,
-		hasStream:          hasStream,
-		hasMaxTokens:       hasMaxTokens || hasMaxCompTokens,
-		noUnknown:          true,
-		cleanSameProtoConv: cleanConv,
-		origContent:        req.Content,
-		origTools:          req.Tools,
-		origParams:         len(params),
-		origParamMap:       origParamCopy,
-		origClient:         req.ClientOutput,
 	}
 
 	stampNativeWireProof(ctx, compiled, DecodeRequest, "generate", input, limits, options)
@@ -1818,7 +1858,7 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 		noUnknown:          true,
 		cleanSameProtoConv: cleanRespConv,
 		origContent:        resp.Content,
-		origUsage:          resp.Usage,
+		origUsage:          cloneUsageSnapshot(resp.Usage),
 		origAttrs:          attrsCopy,
 	}
 	stampNativeWireProof(ctx, compiled, DecodeResponse, "", input, limits, options)
@@ -2115,6 +2155,8 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 		},
 	}
 
+	origParamCopy := maps.Clone(params)
+	origClientCopy := cloneClientOutputSnapshot(req.ClientOutput)
 	sourceContext := &NativeRequestContext{Scope: options.Scope, Values: maps.Clone(options.Values), InterleavedThinking: options.InterleavedThinking}
 	if options.ResolveRequestScope != nil {
 		scope, err := options.ResolveRequestScope(req)
@@ -2131,74 +2173,69 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 		}
 		stampNativeNodeScope(req.Content, options.Scope)
 	}
-	var origParamCopy Object
-	if len(params) > 0 {
-		origParamCopy = make(Object, len(params))
-		for k, v := range params {
-			origParamCopy[k] = v
-		}
-	}
-	// Check clean same-protocol Anthropic conversion invariants (e.g. image2):
-	// hasMaxTokens, non-empty alternating user/assistant messages (optional leading system),
-	// ending on user, no empty text/cache/resources/metadata.
-	cleanAntConv := hasMaxTokens && len(req.Content) > 0
-	if cleanAntConv {
-		seenNonSys := false
-		var prevRole string
-		for i := range req.Content {
-			m := &req.Content[i]
-			r := m.Role.raw
-			if len(m.Children) == 0 || len(m.Cache) != 0 || len(m.Resources) != 0 || len(m.Metadata) != 0 || len(m.ReasoningContent) != 0 {
+	if options.ResolveRequestScope == nil || options.readOnlyScopeResolver {
+		// Check clean same-protocol Anthropic conversion invariants (e.g. image2):
+		// hasMaxTokens, non-empty alternating user/assistant messages (optional leading system),
+		// ending on user, no empty text/cache/resources/metadata.
+		cleanAntConv := hasMaxTokens && len(req.Content) > 0
+		if cleanAntConv {
+			seenNonSys := false
+			var prevRole string
+			for i := range req.Content {
+				m := &req.Content[i]
+				r := m.Role.raw
+				if len(m.Children) == 0 || len(m.Cache) != 0 || len(m.Resources) != 0 || len(m.Metadata) != 0 || len(m.ReasoningContent) != 0 {
+					cleanAntConv = false
+					break
+				}
+				for j := range m.Children {
+					ch := &m.Children[j]
+					if ch.Kind == TextNode && len(ch.Payload.raw) <= 2 {
+						cleanAntConv = false
+						break
+					}
+				}
+				if !cleanAntConv {
+					break
+				}
+				if r == `"system"` {
+					if seenNonSys {
+						cleanAntConv = false
+						break
+					}
+				} else if r == `"user"` || r == `"assistant"` {
+					seenNonSys = true
+					if r == prevRole {
+						cleanAntConv = false
+						break
+					}
+					prevRole = r
+				} else {
+					cleanAntConv = false
+					break
+				}
+			}
+			if cleanAntConv && req.Content[len(req.Content)-1].Role.raw != `"user"` {
 				cleanAntConv = false
-				break
-			}
-			for j := range m.Children {
-				ch := &m.Children[j]
-				if ch.Kind == TextNode && len(ch.Payload.raw) <= 2 {
-					cleanAntConv = false
-					break
-				}
-			}
-			if !cleanAntConv {
-				break
-			}
-			if r == `"system"` {
-				if seenNonSys {
-					cleanAntConv = false
-					break
-				}
-			} else if r == `"user"` || r == `"assistant"` {
-				seenNonSys = true
-				if r == prevRole {
-					cleanAntConv = false
-					break
-				}
-				prevRole = r
-			} else {
-				cleanAntConv = false
-				break
 			}
 		}
-		if cleanAntConv && req.Content[len(req.Content)-1].Role.raw != `"user"` {
-			cleanAntConv = false
+		req.nativeProof = &nativeRequestProof{
+			sourceHash:         compiled.hash,
+			limits:             limits,
+			origRaw:            spanIdentity(raw),
+			origModel:          modelVal,
+			origStream:         streamVal,
+			modelSpan:          modelSpan,
+			streamSpan:         streamSpan,
+			hasStream:          hasStream,
+			hasMaxTokens:       hasMaxTokens,
+			noUnknown:          true,
+			cleanSameProtoConv: cleanAntConv,
+			origContent:        req.Content,
+			origParams:         len(params),
+			origParamMap:       origParamCopy,
+			origClient:         origClientCopy,
 		}
-	}
-	req.nativeProof = &nativeRequestProof{
-		sourceHash:         compiled.hash,
-		limits:             limits,
-		origRaw:            spanIdentity(raw),
-		origModel:          modelVal,
-		origStream:         streamVal,
-		modelSpan:          modelSpan,
-		streamSpan:         streamSpan,
-		hasStream:          hasStream,
-		hasMaxTokens:       hasMaxTokens,
-		noUnknown:          true,
-		cleanSameProtoConv: cleanAntConv,
-		origContent:        req.Content,
-		origParams:         len(params),
-		origParamMap:       origParamCopy,
-		origClient:         req.ClientOutput,
 	}
 	opName := ""
 	if hasMaxTokens {
@@ -3024,7 +3061,7 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 		noUnknown:          true,
 		cleanSameProtoConv: cleanAntRespConv,
 		origContent:        resp.Content,
-		origUsage:          resp.Usage,
+		origUsage:          cloneUsageSnapshot(resp.Usage),
 		origAttrs:          attrsCopy,
 	}
 	stampNativeWireProof(ctx, compiled, DecodeResponse, "", input, limits, options)

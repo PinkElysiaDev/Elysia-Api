@@ -877,3 +877,117 @@ func TestNativeAnthropicRequestToolLinkParity(t *testing.T) {
 		}
 	})
 }
+
+func TestSameProtocolFastPathRespectsCustomPolicyAndProofSnapshots(t *testing.T) {
+	ctx := t.Context()
+	oai := compileBuiltinForTest(t, "openai-chat-completions")
+
+	t.Run("custom_policy_disables_same_protocol_fast_path", func(t *testing.T) {
+		def := p.DefaultConversionPolicy(oai, oai)
+		var baseRule p.ConversionRule
+		found := false
+		for _, r := range def.Rules {
+			if r.Phase == p.ConversionRequest && r.Action == "core_controls" {
+				baseRule = r
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatal("missing default core_controls rule")
+		}
+		baseRule.ID = "operator-custom-core-controls"
+		baseRule.Order++
+		customLayer := p.ConversionPolicy{
+			SchemaVersion: p.ConversionPolicySchemaVersion,
+			ID:            "operator-override",
+			Name:          "Operator Override",
+			Mode:          "compatible",
+			Rules:         []p.ConversionRule{baseRule},
+		}
+		conv, err := p.ResolveConversionForPair(oai, oai, def, customLayer)
+		if err != nil {
+			t.Fatalf("ResolveConversionForPair: %v", err)
+		}
+		if reqFast, _, _ := conv.SameProtocolFastPaths(); reqFast {
+			t.Fatal("custom operator core_controls rule must disable same-protocol request fast path")
+		}
+	})
+
+	t.Run("default_include_usage_mutation_not_dropped_by_splice", func(t *testing.T) {
+		body := `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}`
+		req, err := oai.DecodeRequestValue(ctx, mustVal(t, body), p.EvaluationContext{})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		includeTrue := true
+		req.ClientOutput.CollectUsage = true
+		req.ClientOutput.IncludeUsage = &includeTrue
+		req.Model = p.StringValue("gpt-4o-upstream")
+
+		out, err := oai.EncodeRequestValue(ctx, req, p.EvaluationContext{ClientOutput: req.ClientOutput})
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if !strings.Contains(out.JSONString(), `"include_usage":true`) {
+			t.Fatalf("IncludeUsage mutation was dropped by native splice: %s", out.JSONString())
+		}
+	})
+
+	t.Run("responses_storage_effective_mutation_invalidates_splice", func(t *testing.T) {
+		body := `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false}`
+		req, err := oai.DecodeRequestValue(ctx, mustVal(t, body), p.EvaluationContext{})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		req.ClientOutput.ResponsesStorage.Effective = true
+		req.Model = p.StringValue("gpt-4o-upstream")
+
+		_, handled, err := p.NativeEncodeOpenAIChatRequest(ctx, oai, req, p.EvaluationContext{}, p.NativeRequestCodecConfig{ProtocolID: "openai-chat-completions"})
+		if err != nil {
+			t.Fatalf("encode err: %v", err)
+		}
+		if handled {
+			t.Fatal("ResponsesStorage.Effective mutation must invalidate native request splice")
+		}
+	})
+
+	t.Run("usage_counter_mutation_invalidates_response_splice", func(t *testing.T) {
+		body := `{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`
+		resp, err := oai.DecodeResponseValue(ctx, mustVal(t, body), p.EvaluationContext{})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		resp.Usage.Input.Count = 999
+		resp.Model = p.StringValue("client-alias")
+
+		out, err := oai.EncodeResponseValue(ctx, resp, p.EvaluationContext{})
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if !strings.Contains(out.JSONString(), `"prompt_tokens":999`) {
+			t.Fatalf("in-place Usage.Input.Count mutation was lost by native splice: %s", out.JSONString())
+		}
+	})
+
+	t.Run("mutating_resolve_request_scope_not_dropped_by_splice", func(t *testing.T) {
+		body := `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false}`
+		req, err := oai.DecodeRequestValue(ctx, mustVal(t, body), p.EvaluationContext{
+			ResolveRequestScope: func(r *p.Request) (p.Scope, error) {
+				r.Content[0].Children[0].Payload = p.StringValue("rewritten")
+				return p.Scope{Account: "acct-1"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		req.Model = p.StringValue("gpt-4o-upstream")
+		out, err := oai.EncodeRequestValue(ctx, req, p.EvaluationContext{Scope: p.Scope{Account: "acct-1"}})
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if !strings.Contains(out.JSONString(), `"content":"rewritten"`) {
+			t.Fatalf("ResolveRequestScope content rewrite was dropped by native splice: %s", out.JSONString())
+		}
+	})
+}

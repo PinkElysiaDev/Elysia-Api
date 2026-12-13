@@ -1755,6 +1755,7 @@ func resolveConversion(ingress, upstream *Compiled, layers []ConversionPolicy) (
 	}
 	c.Origins = origins
 	c.RuleRevisions = revisions
+	c.analyzeSameProtocolNativeFastPath(ingress, upstream)
 	return c, nil
 }
 
@@ -1960,20 +1961,45 @@ func compileConversion(p ConversionPolicy, ingress, upstream *Compiled) (*Compil
 		}
 	}
 	compiler.releaseGraph()
-	c.analyzeSameProtocolNativeFastPath(ingress, upstream)
 	return c, nil
+}
+
+const defaultConversionPolicyID = "engine-default"
+
+func buildDefaultRuleValueMap(ingress, upstream *Compiled) map[string]Value {
+	def := DefaultConversionPolicy(ingress, upstream)
+	out := make(map[string]Value, len(def.Rules))
+	for _, rule := range def.Rules {
+		if encoded, err := EncodeValue(rule); err == nil {
+			out[rule.ID] = encoded
+		}
+	}
+	return out
+}
+
+func isBuiltinDefaultRule(rule ConversionRule, origin string, defaultRules map[string]Value) bool {
+	if origin != defaultConversionPolicyID {
+		return false
+	}
+	expected, exists := defaultRules[rule.ID]
+	if !exists {
+		return false
+	}
+	actual, err := EncodeValue(rule)
+	return err == nil && actual.raw == expected.raw
 }
 
 // analyzeSameProtocolNativeFastPath marks the phases whose rules are known to
 // leave a clean native-decoded document of the same protocol unchanged. The
-// packages' codecs vouch for their own default rules; the rules themselves must
-// be of kinds that cannot touch such a document.
+// packages' codecs vouch for their own default rules; custom operator rules or
+// overridden defaults always run through the full conversion engine.
 func (c *CompiledConversion) analyzeSameProtocolNativeFastPath(ingress, upstream *Compiled) {
 	if c.Policy.Mode != "compatible" || !ingress.NativePassthrough() || !upstream.NativePassthrough() {
 		return
 	}
+	defaultRules := buildDefaultRuleValueMap(ingress, upstream)
 	isCleanMatch := func(m ConversionMatch) bool {
-		return m.SourceID == "" && m.SourceFamily == "" && m.TargetFamily == "" &&
+		return m.SourceID == "" && m.TargetID == "" && m.SourceFamily == "" && m.TargetFamily == "" &&
 			m.SourceWire == "" && m.TargetWire == "" && m.Model == "" &&
 			m.Operation == "" && m.Transport == "" && m.NodeKind == "" &&
 			m.Path == "" && m.Present == nil
@@ -1991,7 +2017,7 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath(ingress, upstream
 		okReq := true
 		var modelPol *compiledModelPolicy
 		for _, rule := range c.phases[ConversionRequest] {
-			if !isCleanMatch(rule.Match) {
+			if !isCleanMatch(rule.Match) || !isBuiltinDefaultRule(rule, c.Origins[rule.ID], defaultRules) {
 				okReq = false
 				break
 			}
@@ -2003,7 +2029,7 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath(ingress, upstream
 				}
 			case "model_controls":
 				opt, err := readConversionOption[modelControlOptions](c, rule)
-				if err != nil || opt.CoreVersion != ProtocolCoreVersion || !setTarget(opt.Target) || opt.plan == nil {
+				if err != nil || opt.CoreVersion != ProtocolCoreVersion || !setTarget(opt.Target) || opt.plan == nil || modelPol != nil {
 					okReq = false
 				} else {
 					modelPol = opt.plan
@@ -2030,7 +2056,7 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath(ingress, upstream
 	}
 	// Analyze ConversionResponse
 	isCleanRespMatch := func(m ConversionMatch) bool {
-		return m.SourceID == "" && m.SourceFamily == "" && m.TargetFamily == "" &&
+		return m.SourceID == "" && m.TargetID == "" && m.SourceFamily == "" && m.TargetFamily == "" &&
 			m.SourceWire == "" && m.TargetWire == "" && m.Model == "" &&
 			m.Operation == "" && (m.Transport == "" || m.Transport == HTTPJSON) &&
 			m.NodeKind == "" && m.Path == "" && m.Present == nil
@@ -2046,7 +2072,7 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath(ingress, upstream
 			return respTarget == id
 		}
 		for _, rule := range c.phases[ConversionResponse] {
-			if !isCleanRespMatch(rule.Match) {
+			if !isCleanRespMatch(rule.Match) || !isBuiltinDefaultRule(rule, c.Origins[rule.ID], defaultRules) {
 				okResp = false
 				break
 			}
@@ -2081,7 +2107,7 @@ func (c *CompiledConversion) analyzeSameProtocolNativeFastPath(ingress, upstream
 			return evTarget == id
 		}
 		for _, rule := range c.phases[ConversionEvent] {
-			if !isCleanMatch(rule.Match) {
+			if !isCleanMatch(rule.Match) || !isBuiltinDefaultRule(rule, c.Origins[rule.ID], defaultRules) {
 				okEv = false
 				break
 			}
