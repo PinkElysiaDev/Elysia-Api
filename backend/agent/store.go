@@ -81,7 +81,8 @@ type Settings struct {
 	ModelSourceID string `json:"modelSourceId"`
 	ModelName     string `json:"modelName"`
 	// ThinkingEnabled 为 nil 时不指定思考：请求不带推理意图，由协议映射取模型的默认档位。
-	ThinkingEnabled *bool  `json:"thinkingEnabled,omitempty"`
+	// 不使用 omitempty，确保 JSON 响应显式输出 null 而非省略字段。
+	ThinkingEnabled *bool  `json:"thinkingEnabled"`
 	ThinkingEffort  string `json:"thinkingEffort,omitempty"` // ''|low|medium|high|xhigh|max|adaptive
 	PlanMode        bool   `json:"planMode,omitempty"`       // 计划模式：先出方案，用户确认后才允许修改/出站
 	AllowLiveTest   string `json:"allowLiveTest,omitempty"`  // ask|always|never

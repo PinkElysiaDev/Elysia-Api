@@ -88,3 +88,43 @@ test('failed reconcile save stays silent and retries after the save succeeds', a
   await expect(page.getByTitle('思考开关与推理强度')).toContainText('高')
   expect(patches).toBeGreaterThanOrEqual(2)
 })
+
+// 显式 null 与省略 thinkingEnabled 都必须显示「跟随模型」、菜单高亮正确，
+// 且在不可关闭思考的模型上不得误发 PATCH 或弹出自动改档提示。
+for (const variant of [
+  { name: 'explicit null', settings: { modelSourceId: 's', modelName: 'always-think', thinkingEnabled: null } },
+  { name: 'omitted field', settings: { modelSourceId: 's', modelName: 'always-think' } },
+]) {
+  test(`unset thinkingEnabled (${variant.name}) shows follow-model without reconcile PATCH`, async ({ page }) => {
+    let settings: Record<string, unknown> = { ...variant.settings }
+    const patches: unknown[] = []
+    const session = () => ({ id: 'unset', title: '默认会话', status: 'idle', mode: 'create', settings, createdAt: date, updatedAt: date })
+    await page.route('**/api/admin/**', async (route) => {
+      const path = new URL(route.request().url()).pathname
+      const patching = route.request().method() === 'PATCH'
+      let data: unknown = { items: [], seq: 1 }
+      if (path.endsWith('/agent/models')) {
+        data = { items: [{ sourceId: 's', modelId: 'm', modelName: 'always-think', available: true, modelTools: true, bindingTools: true, canRepair: false, capabilitySource: 'manual', protocolId: 'p', revision: 'r', reasoning: { kind: 'level', disable: false, levels: ['low', 'high'], defaultEffort: 'high', efforts: ['low', 'high'] } }] }
+      } else if (path.endsWith('/models')) data = { items: [{ id: 'm', sourceId: 's', name: 'always-think', enabled: true, type: 'llm' }] }
+      else if (path.endsWith('/model-sources')) data = { items: [{ id: 's', name: '上游', enabled: true }] }
+      else if (path.endsWith('/agent/sessions')) data = { items: [session()] }
+      else if (path.endsWith('/agent/sessions/unset')) {
+        if (patching) {
+          const body = route.request().postDataJSON() as { settings?: Record<string, unknown> }
+          patches.push(body)
+          settings = { ...settings, ...body.settings }
+        }
+        data = patching ? session() : { session: session(), messages: [] }
+      }
+      await route.fulfill({ json: { ok: true, data } })
+    })
+    await page.goto('/#/agent')
+    await page.getByRole('button', { name: /^默认会话/ }).click({ position: { x: 15, y: 15 } })
+    const trigger = page.getByTitle('思考开关与推理强度')
+    await expect(trigger).toContainText('跟随模型')
+    await expect(page.getByText(/已按 always-think 的思考能力/)).toHaveCount(0)
+    await trigger.click()
+    await expect(page.getByRole('menuitemradio', { name: '跟随模型' })).toHaveAttribute('aria-checked', 'true')
+    expect(patches).toHaveLength(0)
+  })
+}

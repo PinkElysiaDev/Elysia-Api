@@ -24,21 +24,35 @@ export type ThinkingOption =
 const isEffort = (value: string): value is AgentThinkingEffort =>
   (ALL_EFFORTS as string[]).includes(value)
 
-/** 存量「开启 + 空档位」按 medium 看待，与各协议的映射一致。 */
+/**
+ * 判断思考开关是否处于“未指定（跟随模型）”状态。
+ * 同时兼容显式 `null` 与旧响应省略该字段时的 `undefined`。
+ */
+export function isThinkingUnset(enabled: boolean | null | undefined): boolean {
+  return enabled === null || enabled === undefined
+}
+
+/**
+ * 返回当前设置对应的推理强度档位；存量「开启 + 空档位」按 `medium` 兜底，
+ * 与各协议的映射约定保持一致。
+ */
 export function currentEffort(settings: AgentSettings): AgentThinkingEffort {
   return settings.thinkingEffort && isEffort(settings.thinkingEffort)
     ? settings.thinkingEffort
     : 'medium'
 }
 
+/** 返回思考按钮展示的当前文案（跟随模型 / 关闭思考 / 具体档位）。 */
 export function thinkingLabel(settings: AgentSettings): string {
-  if (settings.thinkingEnabled === null) return THINKING_UNSET_LABEL
+  if (isThinkingUnset(settings.thinkingEnabled)) return THINKING_UNSET_LABEL
   if (!settings.thinkingEnabled) return THINKING_OFF_LABEL
   return THINKING_EFFORT_LABELS[currentEffort(settings)]
 }
 
-/** 菜单可选项：跟随模型常驻；关闭思考只在模型能关闭时出现；档位只列模型支持的。
- * 能力未知（未选模型或后端未给出）时回退到全部档位。 */
+/**
+ * 按模型思考能力生成菜单可选项：跟随模型常驻，关闭思考仅在模型允许关闭时出现，
+ * 档位按模型支持列表过滤；能力未知时回退展示全部档位。
+ */
 export function thinkingOptions(reasoning?: AgentReasoningCapability): ThinkingOption[] {
   const canDisable =
     !reasoning || reasoning.kind === 'none' || reasoning.kind === 'unknown' || reasoning.disable
@@ -54,13 +68,15 @@ export interface ThinkingReconcile {
   to: string
 }
 
-/** 会话的思考设置不被模型支持时给出替代值：关闭 → 跟随模型；
- * 档位 → 最接近的可用档位，模型没有档位 → 跟随模型。 */
+/**
+ * 当会话的思考设置不被目标模型支持时计算替代设置：
+ * 关闭 → 跟随模型；档位 → 最接近的可用档位，无可用档位则回退跟随模型。
+ */
 export function reconcileThinkingSetting(
   settings: AgentSettings,
   reasoning?: AgentReasoningCapability,
 ): ThinkingReconcile | undefined {
-  if (!reasoning || settings.thinkingEnabled === null) return undefined
+  if (!reasoning || isThinkingUnset(settings.thinkingEnabled)) return undefined
   const options = thinkingOptions(reasoning)
   const from = thinkingLabel(settings)
   const follow = { settings: { thinkingEnabled: null }, from, to: THINKING_UNSET_LABEL }
@@ -81,6 +97,7 @@ export function reconcileThinkingSetting(
     : follow
 }
 
+/** 生成思考设置自动改档后的提示文案。 */
 export function thinkingReconcileNotice(modelName: string, change: ThinkingReconcile): string {
   return `已按 ${modelName} 的思考能力把设置从「${change.from}」改为「${change.to}」`
 }

@@ -537,3 +537,19 @@ func TestAgentSessionMaxModelCalls(t *testing.T) {
 		t.Fatalf("reset = %d err=%v, want 0", updated.Settings.MaxModelCalls, err)
 	}
 }
+
+func TestAgentSettingsSerializesExplicitNullThinkingEnabled(t *testing.T) {
+	store := newAgentTestStore(t)
+	ctx := t.Context()
+	created, err := store.CreateAgentSession(ctx, AgentSessionUpsert{Title: "默认思考"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	raw, err := json.Marshal(created.Settings)
+	if err != nil {
+		t.Fatalf("marshal settings: %v", err)
+	}
+	if !strings.Contains(string(raw), `"thinkingEnabled":null`) {
+		t.Fatalf("expected explicit null thinkingEnabled in JSON, got %s", string(raw))
+	}
+}

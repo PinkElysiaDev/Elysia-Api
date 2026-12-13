@@ -137,6 +137,15 @@ export function ChatPanel({
   // 重试资格（换设置/重开会话即可再试）。attemptedKeyRef 挡住同一 key 的
   // 立即重试：保存失败后的会话刷新会换 settings 引用重跑本 effect，不挡
   // 会变成失败↔刷新的死循环。
+  const buildReconcileKey = (
+    sessionId: string,
+    targetSettings: Pick<
+      AgentSettings,
+      "modelSourceId" | "modelName" | "thinkingEnabled" | "thinkingEffort"
+    >,
+  ) =>
+    `${sessionId}|${targetSettings.modelSourceId}|${targetSettings.modelName}|${String(targetSettings.thinkingEnabled ?? null)}|${targetSettings.thinkingEffort ?? ""}`;
+
   const reconciledKeyRef = useRef("");
   const attemptedKeyRef = useRef("");
   const reconcileInFlightRef = useRef(false);
@@ -146,7 +155,7 @@ export function ChatPanel({
     if (turnPending || !reasoning) return;
     const reconcile = reconcileThinkingSetting(settings, reasoning);
     if (!reconcile) return;
-    const key = `${session.id}|${settings.modelSourceId}|${settings.modelName}|${String(settings.thinkingEnabled)}|${settings.thinkingEffort ?? ""}`;
+    const key = buildReconcileKey(session.id, settings);
     if (reconciledKeyRef.current === key || attemptedKeyRef.current === key || reconcileInFlightRef.current) return;
     attemptedKeyRef.current = key;
     reconcileInFlightRef.current = true;
@@ -265,7 +274,18 @@ export function ChatPanel({
       (item) => item.sourceId === source.id && item.modelId === model.id,
     )?.reasoning;
     const reconcile = reconcileThinkingSetting(settings, target);
-    // 与思考自动改档一致：提示等保存真正成功后再弹。
+    const pendingKey = reconcile
+      ? buildReconcileKey(session.id, {
+          ...settings,
+          modelSourceId: source.id,
+          modelName: model.name,
+        })
+      : "";
+    if (pendingKey) {
+      attemptedKeyRef.current = pendingKey;
+      reconcileInFlightRef.current = true;
+    }
+    // 与思考自动改档一致：提示等保存真正成功后再弹，并同步登记防重键避免副作用二次发 PATCH。
     void Promise.resolve(
       onSettingsChange({
         settings: {
@@ -274,10 +294,16 @@ export function ChatPanel({
           ...reconcile?.settings,
         },
       }),
-    ).then((saved) => {
-      if (saved === false || !reconcile) return;
-      notify(thinkingReconcileNotice(model.name, reconcile));
-    });
+    )
+      .then((saved) => {
+        if (saved === false || !reconcile) return;
+        reconciledKeyRef.current = pendingKey;
+        notify(thinkingReconcileNotice(model.name, reconcile));
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (pendingKey) reconcileInFlightRef.current = false;
+      });
   };
 
   const handleSubmit = () => {

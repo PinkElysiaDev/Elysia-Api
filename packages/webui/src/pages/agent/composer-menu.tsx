@@ -3,6 +3,7 @@ import { type ReactNode, useRef, useState } from "react";
 import type { AgentReasoningCapability } from "@/lib/agent/model-readiness";
 import {
   currentEffort,
+  isThinkingUnset,
   THINKING_EFFORT_LABELS,
   THINKING_OFF_LABEL,
   THINKING_UNSET_LABEL,
@@ -277,7 +278,7 @@ export function ThinkingMenu({
               disabled={disabled}
               selected={
                 option.kind === "unset"
-                  ? settings.thinkingEnabled === null
+                  ? isThinkingUnset(settings.thinkingEnabled)
                   : option.kind === "off"
                     ? settings.thinkingEnabled === false
                     : enabled && effort === option.effort
