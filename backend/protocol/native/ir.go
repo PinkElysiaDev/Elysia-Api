@@ -37,6 +37,7 @@ type RequestFieldSpec struct {
 // compiled DSL 3 package's DecodeRequest/EncodeRequest AST and generate schema.
 type RequestIR struct {
 	Supported      bool
+	EncodeDisabled bool
 	ModelKey       string
 	StreamKey      string
 	PromptKey      string
@@ -56,6 +57,7 @@ type RequestIR struct {
 // a compiled DSL 3 package's DecodeResponse/EncodeResponse AST.
 type ResponseIR struct {
 	Supported      bool
+	EncodeDisabled bool
 	IDKey          string
 	ModelKey       string
 	TextKey        string

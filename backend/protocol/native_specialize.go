@@ -52,13 +52,14 @@ func analyzeNativeIR(compiled *Compiled, document ProtocolPackage) *native.Compi
 	// Bind hardcoded Chat/Anthropic kernels only when both structural shape and
 	// full semantic content digest match the vouched preset (and every required
 	// stream slot/index/namespace/entity exists).
-	if isStructurallyOpenAIChat(compiled, meta, ir.Request) && canVouchPresetKernel(native.KernelOpenAIChat, document) {
+	modelKey := extractRootModelKey(compiled)
+	if isStructurallyOpenAIChat(compiled, meta, modelKey) && canVouchPresetKernel(native.KernelOpenAIChat, document) {
 		if cfg, ok := lookupOpenAIChatStreamConfig(meta); ok {
 			ir.Kernel = native.KernelOpenAIChat
 			ir.SameProtocolPassthrough = true
 			ir.OpenAIChatStream = cfg
 		}
-	} else if isStructurallyAnthropic(compiled, meta, ir.Request) && canVouchPresetKernel(native.KernelAnthropic, document) {
+	} else if isStructurallyAnthropic(compiled, meta, modelKey) && canVouchPresetKernel(native.KernelAnthropic, document) {
 		if cfg, ok := lookupAnthropicStreamConfig(meta); ok {
 			ir.Kernel = native.KernelAnthropic
 			ir.SameProtocolPassthrough = true
@@ -66,6 +67,15 @@ func analyzeNativeIR(compiled *Compiled, document ProtocolPackage) *native.Compi
 		}
 	}
 	return ir
+}
+
+func extractRootModelKey(compiled *Compiled) string {
+	decPlan := compiled.mappings[DecodeRequest].outputPlan
+	modelField := findPlanField(decPlan, "model")
+	if ptr, ok := extractStrictRootRead(modelField); ok && len(ptr) == 1 {
+		return ptr[0]
+	}
+	return ""
 }
 
 func lookupOptionalStreamEntity(entities map[string]int, name string) int {
@@ -177,8 +187,8 @@ func extractContinuationMarker(compiled *Compiled) string {
 	return ""
 }
 
-func isStructurallyOpenAIChat(compiled *Compiled, meta native.PackageMetadata, reqIR native.RequestIR) bool {
-	if meta.RequiresMaxTokens || reqIR.ModelKey != "model" {
+func isStructurallyOpenAIChat(compiled *Compiled, meta native.PackageMetadata, modelKey string) bool {
+	if meta.RequiresMaxTokens || modelKey != "model" {
 		return false
 	}
 	if _, ok := meta.EncodeStreamNS["choice_content"]; !ok {
@@ -211,8 +221,8 @@ func isStructurallyOpenAIChat(compiled *Compiled, meta native.PackageMetadata, r
 		compiled.mappings[EncodeResponse].outputPlan != nil
 }
 
-func isStructurallyAnthropic(compiled *Compiled, meta native.PackageMetadata, reqIR native.RequestIR) bool {
-	if !meta.RequiresMaxTokens || reqIR.ModelKey != "model" {
+func isStructurallyAnthropic(compiled *Compiled, meta native.PackageMetadata, modelKey string) bool {
+	if !meta.RequiresMaxTokens || modelKey != "model" {
 		return false
 	}
 	if _, ok := meta.DecodeStreamNS["content_block"]; !ok {
@@ -243,27 +253,16 @@ func findPlanField(plan *compiledOutputPlan, key string) *compiledOutputPlan {
 	return nil
 }
 
-// unwrapReadPointer extracts a single-segment root wire pointer `/foo` from
-// either a direct `read` or `coalesce(read(/foo), ...)` / `if(..., read(/foo), ...)`.
-func unwrapReadPointer(plan *compiledOutputPlan) ([]string, bool) {
+// extractStrictRootRead returns the input pointer only when plan is a direct
+// root read expression without conditional or fallback combinators.
+func extractStrictRootRead(plan *compiledOutputPlan) ([]string, bool) {
 	if plan == nil || plan.expression == nil {
 		return nil, false
 	}
-	op := plan.expression.op
-	if op == "read" && (plan.expression.from == "" || plan.expression.from == "input") && len(plan.expression.pointer) > 0 {
-		return plan.expression.pointer, true
+	if plan.expression.op != "read" || (plan.expression.from != "" && plan.expression.from != "input") || len(plan.expression.pointer) == 0 {
+		return nil, false
 	}
-	if op == "if" && plan.then != nil {
-		if ptr, ok := unwrapReadPointer(plan.then); ok {
-			return ptr, true
-		}
-	}
-	if (op == "coalesce" || op == "first") && len(plan.items) > 0 {
-		if ptr, ok := unwrapReadPointer(plan.items[0]); ok {
-			return ptr, true
-		}
-	}
-	return nil, false
+	return plan.expression.pointer, true
 }
 
 func wireSchemaFieldType(s *wireSchemaPlan) native.FieldType {
@@ -288,42 +287,263 @@ func wireSchemaFieldType(s *wireSchemaPlan) native.FieldType {
 	}
 }
 
+func isSafeFlatEmitEffect(direction Direction, effect compiledSemanticEffect) bool {
+	if effect.kind != "emit" || effect.scope != "" {
+		return false
+	}
+	targetPointer := effect.corePointer
+	if isPackageDecodeDirection(direction) {
+		targetPointer = effect.wirePointer
+	}
+	if len(targetPointer) == 0 || effect.when == nil || effect.when.expression == nil {
+		return false
+	}
+	// An emit effect is a guaranteed no-op on the fast path only when its guard
+	// directly verifies the exact same input pointer is present.
+	op := effect.when.expression.op
+	if op != "exists" && op != "present" {
+		return false
+	}
+	ptr, ok := extractStrictRootRead(effect.when.source)
+	return ok && slices.Equal(ptr, targetPointer)
+}
+
+func hasUnsupportedDirectionFeatures(compiled *Compiled, direction Direction) bool {
+	if validator, ok := compiled.wireContracts[direction].contextValidator.(*specWireValidator); ok && validator != nil && len(validator.assertions) > 0 {
+		return true
+	}
+	finalContract := compiled.selectFinalWireContract(direction)
+	if validator, ok := finalContract.contextValidator.(*specWireValidator); ok && validator != nil && len(validator.assertions) > 0 {
+		return true
+	}
+	if compiled.mappings[direction].finalCheck.isBound() {
+		return true
+	}
+	if compiled.packagePlan == nil {
+		return false
+	}
+	if _, hasSeparateFinal := compiled.packagePlan.finalContracts[direction]; hasSeparateFinal {
+		return true
+	}
+	if compiled.packagePlan.continuation != nil {
+		return true
+	}
+	if direction == EncodeRequest && (compiled.packagePlan.hasCacheProjection || compiled.packagePlan.hasFieldProjection) {
+		return true
+	}
+	for _, effect := range compiled.packagePlan.effects[direction] {
+		if !isSafeFlatEmitEffect(direction, effect) {
+			return true
+		}
+	}
+	return false
+}
+
+type flatSchemaConstraints struct {
+	types        map[string]native.FieldType
+	required     map[string]bool
+	allowUnknown bool
+	hasSchema    bool
+	msgItemOK    map[string]*wireSchemaPlan
+}
+
+func collectFlatSchemaConstraints(compiled *Compiled, directions ...Direction) (flatSchemaConstraints, bool) {
+	out := flatSchemaConstraints{
+		types:        map[string]native.FieldType{},
+		required:     map[string]bool{},
+		allowUnknown: true,
+		msgItemOK:    map[string]*wireSchemaPlan{},
+	}
+	var plans []*wireSchemaPlan
+	for _, dir := range directions {
+		if v, ok := compiled.wireContracts[dir].contextValidator.(*specWireValidator); ok && v != nil && v.schema != nil {
+			plans = append(plans, v.schema)
+		}
+		if dir == DecodeRequest || dir == EncodeRequest {
+			if opSchema := compiled.operationSchemas["generate"]; opSchema != nil {
+				plans = append(plans, opSchema)
+			}
+		}
+	}
+	for _, schema := range plans {
+		out.hasSchema = true
+		if schema.kind != ObjectType || schema.nullable || len(schema.enum) > 0 {
+			return flatSchemaConstraints{}, false
+		}
+		if !schema.allowUnknown {
+			out.allowUnknown = false
+		}
+		for _, reqKey := range schema.required {
+			out.required[reqKey] = true
+		}
+		for _, prop := range schema.properties {
+			if prop.shape == nil || prop.shape.nullable || len(prop.shape.enum) > 0 {
+				return flatSchemaConstraints{}, false
+			}
+			ft := wireSchemaFieldType(prop.shape)
+			if existing, seen := out.types[prop.name]; seen && existing != ft {
+				return flatSchemaConstraints{}, false
+			}
+			if prop.shape.kind == ObjectType && (len(prop.shape.properties) > 0 || len(prop.shape.required) > 0 || !prop.shape.allowUnknown) {
+				return flatSchemaConstraints{}, false
+			}
+			if prop.shape.kind == ArrayType && prop.shape.items != nil {
+				out.msgItemOK[prop.name] = prop.shape.items
+			}
+			out.types[prop.name] = ft
+		}
+	}
+	return out, true
+}
+
+func isSimpleMessagesItemSchema(item *wireSchemaPlan, roleKey, textKey string) bool {
+	if item == nil {
+		return true
+	}
+	if item.kind != ObjectType || item.nullable || len(item.enum) > 0 {
+		return false
+	}
+	for _, reqKey := range item.required {
+		if reqKey != roleKey && reqKey != textKey {
+			return false
+		}
+	}
+	for _, prop := range item.properties {
+		if prop.shape == nil || prop.shape.nullable || len(prop.shape.enum) > 0 {
+			return false
+		}
+		if prop.name != roleKey && prop.name != textKey {
+			continue
+		}
+		if prop.shape.kind != StringType {
+			return false
+		}
+	}
+	return true
+}
+
+func isLiteralString(plan *compiledOutputPlan, wantRaw string) bool {
+	return plan != nil && plan.expression != nil && plan.expression.op == "literal" && plan.expression.value.raw == wantRaw
+}
+
+func hasExactObjectFields(plan *compiledOutputPlan, allowed ...string) bool {
+	if plan == nil || plan.collections == nil {
+		return false
+	}
+	for _, field := range plan.collections.fields {
+		if !slices.Contains(allowed, field.key) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSymmetricFlatRequestEncodePlan(encPlan *compiledOutputPlan, ir *native.RequestIR, fieldMap map[string]native.RequestFieldSpec) bool {
+	if encPlan == nil || encPlan.expression == nil || encPlan.expression.op != "object" || encPlan.collections == nil {
+		return false
+	}
+	covered := make(map[string]bool, len(fieldMap))
+	for _, ef := range encPlan.collections.fields {
+		if ef.expression == nil || ef.expression.expression == nil {
+			return false
+		}
+		if ef.expression.expression.op == "literal" && !ef.expression.expression.value.IsZero() {
+			if ir.StaticLiterals == nil {
+				ir.StaticLiterals = map[string]string{}
+			}
+			ir.StaticLiterals[ef.key] = ef.expression.expression.value.raw
+			continue
+		}
+		spec, exists := fieldMap[ef.key]
+		if !exists {
+			return false
+		}
+		switch spec.TargetSlot {
+		case "model":
+			ptr, ok := extractStrictRootRead(ef.expression)
+			if !ok || !slices.Equal(ptr, []string{"model"}) {
+				return false
+			}
+		case "prompt":
+			ptr, ok := extractStrictRootRead(ef.expression)
+			if !ok || !slices.Equal(ptr, []string{"content", "0", "children", "0", "payload"}) {
+				return false
+			}
+		case "param":
+			ptr, ok := extractStrictRootRead(ef.expression)
+			if !ok || !slices.Equal(ptr, []string{"parameters", spec.ParamName}) {
+				return false
+			}
+		case "messages":
+			if !isSymmetricMessagesEncodeField(ef.expression, ir.MsgRoleKey, ir.MsgTextKey) {
+				return false
+			}
+		default:
+			return false
+		}
+		covered[ef.key] = true
+	}
+	return len(covered) == len(fieldMap)
+}
+
+func isSymmetricMessagesEncodeField(plan *compiledOutputPlan, roleKey, textKey string) bool {
+	if plan.expression.op != "map" || plan.source == nil || plan.body == nil {
+		return false
+	}
+	srcPtr, ok := extractStrictRootRead(plan.source)
+	if !ok || !slices.Equal(srcPtr, []string{"content"}) || !hasExactObjectFields(plan.body, roleKey, textKey) {
+		return false
+	}
+	roleF := findPlanField(plan.body, roleKey)
+	textF := findPlanField(plan.body, textKey)
+	if roleF == nil || roleF.expression == nil || roleF.expression.op != "read" || roleF.expression.from != "item" || !slices.Equal(roleF.expression.pointer, []string{"role"}) {
+		return false
+	}
+	if textF == nil || textF.expression == nil || textF.expression.op != "read" || textF.expression.from != "item" || !slices.Equal(textF.expression.pointer, []string{"children", "0", "payload"}) {
+		return false
+	}
+	return true
+}
+
 func analyzeGenericRequestIR(compiled *Compiled) native.RequestIR {
 	ir := native.RequestIR{
 		PreserveNative: compiled.native.Preserve,
 	}
+	if hasUnsupportedDirectionFeatures(compiled, DecodeRequest) {
+		return ir
+	}
 	decPlan := compiled.mappings[DecodeRequest].outputPlan
 	encPlan := compiled.mappings[EncodeRequest].outputPlan
-	if decPlan == nil || decPlan.expression == nil || decPlan.expression.op != "object" {
+	if decPlan == nil || decPlan.expression == nil || decPlan.expression.op != "object" || decPlan.collections == nil || !compiled.mappings[DecodeRequest].hasCoreOutputPlan {
 		return ir
 	}
-	if !compiled.mappings[DecodeRequest].hasCoreOutputPlan {
+	if !hasExactObjectFields(decPlan, "schemaVersion", "model", "content", "parameters") {
 		return ir
 	}
-	// Extract top-level wire key read into Core2 /model
-	if modelField := findPlanField(decPlan, "model"); modelField != nil {
-		if ptr, ok := unwrapReadPointer(modelField); ok && len(ptr) == 1 {
-			ir.ModelKey = ptr[0]
-		}
-	}
-	if ir.ModelKey == "" {
+	if verField := findPlanField(decPlan, "schemaVersion"); verField != nil && !isLiteralString(verField, "2") {
 		return ir
 	}
 
-	// Inspect generate operation wire schema if present
-	opSchema := compiled.operationSchemas["generate"]
-	schemaTypes := map[string]native.FieldType{}
-	requiredSet := map[string]bool{}
-	if opSchema != nil {
-		ir.AllowUnknown = opSchema.allowUnknown
-		ir.RequiredKeys = append([]string(nil), opSchema.required...)
+	modelPtr, ok := extractStrictRootRead(findPlanField(decPlan, "model"))
+	if !ok || len(modelPtr) != 1 {
+		return ir
+	}
+	ir.ModelKey = modelPtr[0]
+
+	schema, schemaOK := collectFlatSchemaConstraints(compiled, DecodeRequest, EncodeRequest)
+	if !schemaOK {
+		return ir
+	}
+	if schema.hasSchema {
+		ir.AllowUnknown = schema.allowUnknown
+		ir.RequiredKeys = make([]string, 0, len(schema.required))
+		for reqKey := range schema.required {
+			ir.RequiredKeys = append(ir.RequiredKeys, reqKey)
+		}
 		slices.Sort(ir.RequiredKeys)
-		for _, r := range opSchema.required {
-			requiredSet[r] = true
-		}
-		for _, p := range opSchema.properties {
-			schemaTypes[p.name] = wireSchemaFieldType(p.shape)
-		}
+	}
+	if modelType, hasModelType := schema.types[ir.ModelKey]; hasModelType && modelType != native.FieldString {
+		return ir
 	}
 
 	fieldMap := map[string]native.RequestFieldSpec{
@@ -335,116 +555,29 @@ func analyzeGenericRequestIR(compiled *Compiled) native.RequestIR {
 		},
 	}
 
-	// Inspect /content: detect single flat prompt (`[{"kind":"message","role":"user","children":[{"kind":"text","payload": read(/prompt)}]}]`)
-	if contentField := findPlanField(decPlan, "content"); contentField != nil && contentField.expression != nil {
-		if contentField.expression.op == "array" && len(contentField.items) == 1 {
-			msg := contentField.items[0]
-			if kindF := findPlanField(msg, "kind"); kindF != nil && kindF.expression.op == "literal" && kindF.expression.value.raw == `"message"` {
-				roleF := findPlanField(msg, "role")
-				childrenF := findPlanField(msg, "children")
-				if roleF != nil && roleF.expression.op == "literal" && childrenF != nil && childrenF.expression.op == "array" && len(childrenF.items) == 1 {
-					child := childrenF.items[0]
-					ck := findPlanField(child, "kind")
-					cp := findPlanField(child, "payload")
-					if ck != nil && ck.expression.op == "literal" && ck.expression.value.raw == `"text"` && cp != nil {
-						if ptr, ok := unwrapReadPointer(cp); ok && len(ptr) == 1 {
-							ir.PromptKey = ptr[0]
-							ir.PromptRole = roleF.expression.value.raw
-							ft := schemaTypes[ir.PromptKey]
-							if ft == native.FieldAny {
-								ft = native.FieldString
-							}
-							fieldMap[ir.PromptKey] = native.RequestFieldSpec{
-								WireKey:    ir.PromptKey,
-								Type:       ft,
-								Required:   requiredSet[ir.PromptKey] || cp.expression.isRequired,
-								TargetSlot: "prompt",
-							}
-						}
-					}
-				}
-			}
-		} else if contentField.expression.op == "map" && contentField.source != nil && contentField.body != nil {
-			if srcPtr, ok := unwrapReadPointer(contentField.source); ok && len(srcPtr) == 1 {
-				body := contentField.body
-				if kindF := findPlanField(body, "kind"); kindF != nil && kindF.expression.op == "literal" && kindF.expression.value.raw == `"message"` {
-					roleF := findPlanField(body, "role")
-					childrenF := findPlanField(body, "children")
-					if roleF != nil && roleF.expression.op == "read" && roleF.expression.from == "item" && len(roleF.expression.pointer) == 1 &&
-						childrenF != nil && childrenF.expression.op == "array" && len(childrenF.items) == 1 {
-						child := childrenF.items[0]
-						ck := findPlanField(child, "kind")
-						cp := findPlanField(child, "payload")
-						if ck != nil && ck.expression.op == "literal" && ck.expression.value.raw == `"text"` &&
-							cp != nil && cp.expression.op == "read" && cp.expression.from == "item" && len(cp.expression.pointer) == 1 {
-							ir.MessagesKey = srcPtr[0]
-							ir.MsgRoleKey = roleF.expression.pointer[0]
-							ir.MsgTextKey = cp.expression.pointer[0]
-							fieldMap[ir.MessagesKey] = native.RequestFieldSpec{
-								WireKey:    ir.MessagesKey,
-								Type:       native.FieldArray,
-								Required:   requiredSet[ir.MessagesKey] || contentField.source.expression.isRequired,
-								TargetSlot: "messages",
-							}
-						}
-					}
-				}
-			}
-		}
+	if !extractFlatRequestContent(findPlanField(decPlan, "content"), schema, fieldMap, &ir) {
+		return ir
+	}
+	if !extractFlatRequestParams(findPlanField(decPlan, "parameters"), schema, fieldMap, &ir) {
+		return ir
 	}
 
-	// Inspect /parameters: any simple top-level scalar wire key -> Core2 /parameters/<name>
-	if paramsField := findPlanField(decPlan, "parameters"); paramsField != nil && paramsField.expression != nil && paramsField.expression.op == "object" && paramsField.collections != nil {
-		for _, pf := range paramsField.collections.fields {
-			if ptr, ok := unwrapReadPointer(pf.expression); ok && len(ptr) == 1 {
-				wireKey := ptr[0]
-				if _, exists := fieldMap[wireKey]; exists {
-					continue
-				}
-				ft := schemaTypes[wireKey]
-				if ft == native.FieldAny {
-					if pf.key == "stream" {
-						ft = native.FieldBool
-					}
-				}
-				if pf.key == "stream" {
-					ir.StreamKey = wireKey
-				}
-				fieldMap[wireKey] = native.RequestFieldSpec{
-					WireKey:    wireKey,
-					Type:       ft,
-					Required:   requiredSet[wireKey] || pf.expression.expression.isRequired,
-					TargetSlot: "param",
-					ParamName:  pf.key,
-				}
+	// Ensure no schema-constrained array property is left unvalidated on a param slot.
+	for wireKey, itemSchema := range schema.msgItemOK {
+		if wireKey == ir.MessagesKey {
+			if !isSimpleMessagesItemSchema(itemSchema, ir.MsgRoleKey, ir.MsgTextKey) {
+				return ir
 			}
+			continue
+		}
+		if _, mapped := fieldMap[wireKey]; mapped {
+			return ir
 		}
 	}
-
-	// Check if DecodeRequest has only simple top-level Core2 fields we model cleanly
-	// (no complex tools/cache/resources/reasoning/clientOutput projections in DecodeRequest).
-	simpleDecode := true
-	for _, f := range decPlan.collections.fields {
-		switch f.key {
-		case "schemaVersion", "model", "content", "parameters":
-		default:
-			simpleDecode = false
-		}
-	}
-	// Check EncodeRequest symmetry: verify it writes ModelKey from /model and check static literals.
-	encWritesModel := false
-	if encPlan != nil && encPlan.expression != nil && encPlan.expression.op == "object" && encPlan.collections != nil {
-		for _, ef := range encPlan.collections.fields {
-			if ef.key == ir.ModelKey {
-				if ptr, ok := unwrapReadPointer(ef.expression); ok && len(ptr) == 1 && ptr[0] == "model" {
-					encWritesModel = true
-				}
-			} else if ef.expression != nil && ef.expression.expression != nil && ef.expression.expression.op == "literal" && !ef.expression.expression.value.IsZero() {
-				if ir.StaticLiterals == nil {
-					ir.StaticLiterals = map[string]string{}
-				}
-				ir.StaticLiterals[ef.key] = ef.expression.expression.value.raw
-			}
+	// Every schema-required key must be mapped so flat decode never drops required fields.
+	for _, reqKey := range ir.RequiredKeys {
+		if _, mapped := fieldMap[reqKey]; !mapped {
+			return ir
 		}
 	}
 
@@ -457,72 +590,250 @@ func analyzeGenericRequestIR(compiled *Compiled) native.RequestIR {
 		ir.Fields = append(ir.Fields, fieldMap[k])
 	}
 
-	if simpleDecode && (ir.PromptKey != "" || ir.MessagesKey != "") {
-		ir.Supported = true
-		ir.CanSpliceModel = ir.PreserveNative && encWritesModel
-	}
+	encSymmetric := !hasUnsupportedDirectionFeatures(compiled, EncodeRequest) && isSymmetricFlatRequestEncodePlan(encPlan, &ir, fieldMap)
+	ir.Supported = true
+	ir.EncodeDisabled = !encSymmetric
+	ir.CanSpliceModel = ir.PreserveNative && encSymmetric
 	return ir
+}
+
+func extractFlatRequestContent(contentField *compiledOutputPlan, schema flatSchemaConstraints, fieldMap map[string]native.RequestFieldSpec, ir *native.RequestIR) bool {
+	if contentField == nil || contentField.expression == nil {
+		return false
+	}
+	if contentField.expression.op == "array" && len(contentField.items) == 1 {
+		msg := contentField.items[0]
+		if !hasExactObjectFields(msg, "kind", "role", "children") || !isLiteralString(findPlanField(msg, "kind"), `"message"`) {
+			return false
+		}
+		roleF := findPlanField(msg, "role")
+		childrenF := findPlanField(msg, "children")
+		if roleF == nil || roleF.expression == nil || roleF.expression.op != "literal" || childrenF == nil || childrenF.expression == nil || childrenF.expression.op != "array" || len(childrenF.items) != 1 {
+			return false
+		}
+		child := childrenF.items[0]
+		if !hasExactObjectFields(child, "kind", "payload") || !isLiteralString(findPlanField(child, "kind"), `"text"`) {
+			return false
+		}
+		cp := findPlanField(child, "payload")
+		ptr, ok := extractStrictRootRead(cp)
+		if !ok || len(ptr) != 1 {
+			return false
+		}
+		if _, exists := fieldMap[ptr[0]]; exists {
+			return false
+		}
+		ft := schema.types[ptr[0]]
+		if ft == native.FieldAny {
+			ft = native.FieldString
+		} else if ft != native.FieldString {
+			return false
+		}
+		ir.PromptKey = ptr[0]
+		ir.PromptRole = roleF.expression.value.raw
+		fieldMap[ir.PromptKey] = native.RequestFieldSpec{
+			WireKey:    ir.PromptKey,
+			Type:       ft,
+			Required:   schema.required[ir.PromptKey] || cp.expression.isRequired,
+			TargetSlot: "prompt",
+		}
+		return true
+	}
+	if contentField.expression.op == "map" && contentField.source != nil && contentField.body != nil {
+		srcPtr, ok := extractStrictRootRead(contentField.source)
+		if !ok || len(srcPtr) != 1 {
+			return false
+		}
+		if _, exists := fieldMap[srcPtr[0]]; exists {
+			return false
+		}
+		body := contentField.body
+		if !hasExactObjectFields(body, "kind", "role", "children") || !isLiteralString(findPlanField(body, "kind"), `"message"`) {
+			return false
+		}
+		roleF := findPlanField(body, "role")
+		childrenF := findPlanField(body, "children")
+		if roleF == nil || roleF.expression == nil || roleF.expression.op != "read" || roleF.expression.from != "item" || len(roleF.expression.pointer) != 1 ||
+			childrenF == nil || childrenF.expression == nil || childrenF.expression.op != "array" || len(childrenF.items) != 1 {
+			return false
+		}
+		child := childrenF.items[0]
+		if !hasExactObjectFields(child, "kind", "payload") || !isLiteralString(findPlanField(child, "kind"), `"text"`) {
+			return false
+		}
+		cp := findPlanField(child, "payload")
+		if cp == nil || cp.expression == nil || cp.expression.op != "read" || cp.expression.from != "item" || len(cp.expression.pointer) != 1 {
+			return false
+		}
+		ir.MessagesKey = srcPtr[0]
+		ir.MsgRoleKey = roleF.expression.pointer[0]
+		ir.MsgTextKey = cp.expression.pointer[0]
+		fieldMap[ir.MessagesKey] = native.RequestFieldSpec{
+			WireKey:    ir.MessagesKey,
+			Type:       native.FieldArray,
+			Required:   schema.required[ir.MessagesKey] || contentField.source.expression.isRequired,
+			TargetSlot: "messages",
+		}
+		return true
+	}
+	return false
+}
+
+func extractFlatRequestParams(paramsField *compiledOutputPlan, schema flatSchemaConstraints, fieldMap map[string]native.RequestFieldSpec, ir *native.RequestIR) bool {
+	if paramsField == nil {
+		return true
+	}
+	if paramsField.expression == nil || paramsField.expression.op != "object" || paramsField.collections == nil {
+		return false
+	}
+	for _, pf := range paramsField.collections.fields {
+		ptr, ok := extractStrictRootRead(pf.expression)
+		if !ok || len(ptr) != 1 {
+			return false
+		}
+		wireKey := ptr[0]
+		if _, exists := fieldMap[wireKey]; exists {
+			return false
+		}
+		ft := schema.types[wireKey]
+		if ft == native.FieldAny && pf.key == "stream" {
+			ft = native.FieldBool
+		}
+		if pf.key == "stream" {
+			ir.StreamKey = wireKey
+		}
+		fieldMap[wireKey] = native.RequestFieldSpec{
+			WireKey:    wireKey,
+			Type:       ft,
+			Required:   schema.required[wireKey] || pf.expression.expression.isRequired,
+			TargetSlot: "param",
+			ParamName:  pf.key,
+		}
+	}
+	return true
+}
+
+func isSymmetricFlatResponseEncodePlan(encPlan *compiledOutputPlan, ir *native.ResponseIR) bool {
+	if encPlan == nil || encPlan.expression == nil || encPlan.expression.op != "object" || encPlan.collections == nil {
+		return false
+	}
+	expectedCount := 1 // TextKey
+	if ir.IDKey != "" {
+		expectedCount++
+	}
+	if ir.ModelKey != "" {
+		expectedCount++
+	}
+	covered := make(map[string]bool, expectedCount)
+	for _, ef := range encPlan.collections.fields {
+		if ef.expression == nil || ef.expression.expression == nil {
+			return false
+		}
+		if ef.expression.expression.op == "literal" && !ef.expression.expression.value.IsZero() {
+			if ir.StaticLiterals == nil {
+				ir.StaticLiterals = map[string]string{}
+			}
+			ir.StaticLiterals[ef.key] = ef.expression.expression.value.raw
+			continue
+		}
+		ptr, ok := extractStrictRootRead(ef.expression)
+		if !ok {
+			return false
+		}
+		switch {
+		case ir.IDKey != "" && ef.key == ir.IDKey && slices.Equal(ptr, []string{"id"}):
+			covered[ef.key] = true
+		case ir.ModelKey != "" && ef.key == ir.ModelKey && slices.Equal(ptr, []string{"model"}):
+			covered[ef.key] = true
+		case ef.key == ir.TextKey && slices.Equal(ptr, []string{"content", "0", "payload"}):
+			covered[ef.key] = true
+		default:
+			return false
+		}
+	}
+	return len(covered) == expectedCount
 }
 
 func analyzeGenericResponseIR(compiled *Compiled) native.ResponseIR {
 	ir := native.ResponseIR{
 		PreserveNative: compiled.native.Preserve,
 	}
+	if hasUnsupportedDirectionFeatures(compiled, DecodeResponse) {
+		return ir
+	}
 	decPlan := compiled.mappings[DecodeResponse].outputPlan
 	encPlan := compiled.mappings[EncodeResponse].outputPlan
-	if decPlan == nil || decPlan.expression == nil || decPlan.expression.op != "object" || !compiled.mappings[DecodeResponse].hasCoreOutputPlan {
+	if decPlan == nil || decPlan.expression == nil || decPlan.expression.op != "object" || decPlan.collections == nil || !compiled.mappings[DecodeResponse].hasCoreOutputPlan {
+		return ir
+	}
+	if !hasExactObjectFields(decPlan, "schemaVersion", "id", "model", "status", "content") {
+		return ir
+	}
+	if verField := findPlanField(decPlan, "schemaVersion"); verField != nil && !isLiteralString(verField, "2") {
 		return ir
 	}
 	if idF := findPlanField(decPlan, "id"); idF != nil {
-		if ptr, ok := unwrapReadPointer(idF); ok && len(ptr) == 1 {
-			ir.IDKey = ptr[0]
+		ptr, ok := extractStrictRootRead(idF)
+		if !ok || len(ptr) != 1 {
+			return ir
 		}
+		ir.IDKey = ptr[0]
 	}
 	if modelF := findPlanField(decPlan, "model"); modelF != nil {
-		if ptr, ok := unwrapReadPointer(modelF); ok && len(ptr) == 1 {
-			ir.ModelKey = ptr[0]
+		ptr, ok := extractStrictRootRead(modelF)
+		if !ok || len(ptr) != 1 {
+			return ir
 		}
+		ir.ModelKey = ptr[0]
 	}
-	if statusF := findPlanField(decPlan, "status"); statusF != nil && statusF.expression.op == "literal" {
-		ir.StatusStatic = statusF.expression.value.raw
+	statusF := findPlanField(decPlan, "status")
+	if statusF == nil || statusF.expression == nil || statusF.expression.op != "literal" || statusF.expression.value.IsZero() {
+		return ir
 	}
-	if contentF := findPlanField(decPlan, "content"); contentF != nil && contentF.expression != nil && contentF.expression.op == "array" && len(contentF.items) == 1 {
-		item := contentF.items[0]
-		if kf := findPlanField(item, "kind"); kf != nil && kf.expression.op == "literal" && kf.expression.value.raw == `"text"` {
-			if pf := findPlanField(item, "payload"); pf != nil {
-				if ptr, ok := unwrapReadPointer(pf); ok && len(ptr) == 1 {
-					ir.TextKey = ptr[0]
-				}
+	ir.StatusStatic = statusF.expression.value.raw
+
+	contentF := findPlanField(decPlan, "content")
+	if contentF == nil || contentF.expression == nil || contentF.expression.op != "array" || len(contentF.items) != 1 {
+		return ir
+	}
+	item := contentF.items[0]
+	if !hasExactObjectFields(item, "kind", "payload") || !isLiteralString(findPlanField(item, "kind"), `"text"`) {
+		return ir
+	}
+	textPtr, ok := extractStrictRootRead(findPlanField(item, "payload"))
+	if !ok || len(textPtr) != 1 {
+		return ir
+	}
+	ir.TextKey = textPtr[0]
+
+	schema, schemaOK := collectFlatSchemaConstraints(compiled, DecodeResponse, EncodeResponse)
+	if !schemaOK {
+		return ir
+	}
+	if schema.hasSchema {
+		ir.AllowUnknown = schema.allowUnknown
+		ir.RequiredKeys = make([]string, 0, len(schema.required))
+		for reqKey := range schema.required {
+			if reqKey != ir.IDKey && reqKey != ir.ModelKey && reqKey != ir.TextKey {
+				return ir
+			}
+			ir.RequiredKeys = append(ir.RequiredKeys, reqKey)
+		}
+		slices.Sort(ir.RequiredKeys)
+		for _, wireKey := range []string{ir.IDKey, ir.ModelKey, ir.TextKey} {
+			if wireKey == "" {
+				continue
+			}
+			if ft, has := schema.types[wireKey]; has && ft != native.FieldString {
+				return ir
 			}
 		}
 	}
-	simpleDecode := true
-	for _, f := range decPlan.collections.fields {
-		switch f.key {
-		case "schemaVersion", "id", "model", "status", "content":
-		default:
-			simpleDecode = false
-		}
-	}
-	encWritesModel := false
-	if encPlan != nil && encPlan.expression != nil && encPlan.expression.op == "object" && encPlan.collections != nil {
-		for _, ef := range encPlan.collections.fields {
-			if ir.ModelKey != "" && ef.key == ir.ModelKey {
-				if ptr, ok := unwrapReadPointer(ef.expression); ok && len(ptr) == 1 && ptr[0] == "model" {
-					encWritesModel = true
-				}
-			} else if ef.expression != nil && ef.expression.expression != nil && ef.expression.expression.op == "literal" && !ef.expression.expression.value.IsZero() {
-				if ir.StaticLiterals == nil {
-					ir.StaticLiterals = map[string]string{}
-				}
-				ir.StaticLiterals[ef.key] = ef.expression.expression.value.raw
-			}
-		}
-	}
-	if simpleDecode && ir.TextKey != "" && ir.StatusStatic != "" {
-		ir.Supported = true
-		ir.CanSpliceModel = ir.PreserveNative && ir.ModelKey != "" && encWritesModel
-	}
+
+	encSymmetric := !hasUnsupportedDirectionFeatures(compiled, EncodeResponse) && isSymmetricFlatResponseEncodePlan(encPlan, &ir)
+	ir.Supported = true
+	ir.EncodeDisabled = !encSymmetric
+	ir.CanSpliceModel = ir.PreserveNative && ir.ModelKey != "" && encSymmetric
 	return ir
 }
 
@@ -753,24 +1064,20 @@ func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
 			for _, f := range reqIR.Fields {
 				reqDispatch[f.WireKey] = f
 			}
-			if !hasWireAssertions(compiled, DecodeRequest) {
-				codec.DecodeRequest = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
-					return NativeDecodeGenericRequest(ctx, c, input, options, reqIR, reqDispatch)
-				}
+			codec.DecodeRequest = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
+				return NativeDecodeGenericRequest(ctx, c, input, options, reqIR, reqDispatch)
 			}
-			if !hasWireAssertions(compiled, EncodeRequest) {
+			if !reqIR.EncodeDisabled {
 				codec.EncodeRequest = func(ctx context.Context, c *Compiled, req *Request, options EvaluationContext) (Value, bool, error) {
 					return NativeEncodeGenericRequest(ctx, c, req, options, reqIR)
 				}
 			}
 		}
 		if respIR.Supported {
-			if !hasWireAssertions(compiled, DecodeResponse) {
-				codec.DecodeResponse = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Response, bool, error) {
-					return NativeDecodeGenericResponse(ctx, c, input, options, respIR)
-				}
+			codec.DecodeResponse = func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Response, bool, error) {
+				return NativeDecodeGenericResponse(ctx, c, input, options, respIR)
 			}
-			if !hasWireAssertions(compiled, EncodeResponse) {
+			if !respIR.EncodeDisabled {
 				codec.EncodeResponse = func(ctx context.Context, c *Compiled, resp *Response, options EvaluationContext) (Value, bool, error) {
 					return NativeEncodeGenericResponse(ctx, c, resp, options, respIR)
 				}
@@ -778,13 +1085,6 @@ func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
 		}
 		return codec
 	}
-}
-
-func hasWireAssertions(compiled *Compiled, direction Direction) bool {
-	if validator, ok := compiled.wireContracts[direction].contextValidator.(*specWireValidator); ok && validator != nil {
-		return len(validator.assertions) > 0
-	}
-	return false
 }
 
 // ============================================================================
@@ -876,6 +1176,11 @@ func NativeDecodeGenericRequest(ctx context.Context, compiled *Compiled, input V
 	}
 	for _, rk := range ir.RequiredKeys {
 		if !seen[rk] {
+			return nil, false, nil
+		}
+	}
+	for _, field := range ir.Fields {
+		if field.Required && !seen[field.WireKey] {
 			return nil, false, nil
 		}
 	}
@@ -1061,11 +1366,39 @@ func nativeDecodeGenericMessages(raw string, start, end int, roleKey, textKey st
 	}
 }
 
+func appendQuotedJSONKey(buf []byte, key string) []byte {
+	if wire.PlainJSONString(key) {
+		buf = append(buf, '"')
+		buf = append(buf, key...)
+		return append(buf, '"')
+	}
+	quoted, err := json.Marshal(key)
+	if err != nil {
+		return buf
+	}
+	return append(buf, quoted...)
+}
+
+func hasExtraFlatNodeMeta(node Node, isMessage bool) bool {
+	if !node.ID.IsZero() || !node.Status.IsZero() || !node.Name.IsZero() || !node.CallID.IsZero() ||
+		node.Input != nil || len(node.Cache) != 0 || len(node.Resources) != 0 ||
+		len(node.Attributes) != 0 || len(node.Metadata) != 0 || len(node.ReasoningContent) != 0 {
+		return true
+	}
+	if !isMessage && (!node.Role.IsZero() || len(node.Children) != 0) {
+		return true
+	}
+	if isMessage && !node.Payload.IsZero() {
+		return true
+	}
+	return false
+}
+
 // NativeEncodeGenericRequest executes O(1) same-protocol model splice for any
 // custom protocol matching ir, or directly encodes flat prompt/message requests
 // to a linear []byte buffer without vmTape or intermediate AST nodes.
 func NativeEncodeGenericRequest(ctx context.Context, compiled *Compiled, request *Request, options EvaluationContext, ir native.RequestIR) (Value, bool, error) {
-	if !NativeCanFastPath(ctx, options) || !ir.Supported {
+	if !NativeCanFastPath(ctx, options) || !ir.Supported || ir.EncodeDisabled {
 		return Value{}, false, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -1087,65 +1420,76 @@ func NativeEncodeGenericRequest(ctx context.Context, compiled *Compiled, request
 	}
 	// Fast Path 2: Cross-protocol linear []byte direct encoder for flat custom
 	// prompt requests (no VM tape, no intermediate AST).
-	if ir.PromptKey != "" && len(ir.StaticLiterals) == 0 && request != nil && !request.Model.IsZero() &&
-		len(request.Tools) == 0 && request.ToolChoice.IsZero() && request.Reasoning == nil &&
-		len(request.Cache) == 0 && len(request.Resources) == 0 && request.ClientOutput == nil &&
-		len(request.Content) == 1 && request.Content[0].Kind == MessageNode &&
-		len(request.Content[0].Children) == 1 && request.Content[0].Children[0].Kind == TextNode &&
-		!request.Content[0].Children[0].Payload.IsZero() && len(request.Content[0].Attributes) == 0 &&
-		len(request.Content[0].Children[0].Attributes) == 0 {
-		// Verify every present Core2 parameter is mapped directly in ir.Fields.
-		type kv struct{ k, v string }
-		fields := make([]kv, 0, len(ir.Fields))
-		fields = append(fields, kv{ir.ModelKey, request.Model.raw})
-		fields = append(fields, kv{ir.PromptKey, request.Content[0].Children[0].Payload.raw})
-		matchedParams := 0
-		for _, f := range ir.Fields {
-			if f.TargetSlot != "param" {
-				continue
-			}
-			val, ok := request.Parameters[f.ParamName]
-			if !ok || val.IsZero() {
-				if f.Required {
-					return Value{}, false, nil
-				}
-				continue
-			}
-			fields = append(fields, kv{f.WireKey, val.raw})
-			matchedParams++
+	if ir.PromptKey == "" || len(ir.StaticLiterals) != 0 || request == nil ||
+		request.SchemaVersion != ProtocolCoreVersion || request.OutputLimitDefault ||
+		!request.Model.IsStringValue() || len(request.Tools) != 0 || !request.ToolChoice.IsZero() ||
+		request.Reasoning != nil || len(request.Cache) != 0 || len(request.Resources) != 0 ||
+		request.ClientOutput != nil || len(request.Content) != 1 {
+		return Value{}, false, nil
+	}
+	msg := request.Content[0]
+	if msg.Kind != MessageNode || msg.Role.raw != ir.PromptRole || hasExtraFlatNodeMeta(msg, true) || len(msg.Children) != 1 {
+		return Value{}, false, nil
+	}
+	textNode := msg.Children[0]
+	if textNode.Kind != TextNode || !textNode.Payload.IsStringValue() || hasExtraFlatNodeMeta(textNode, false) {
+		return Value{}, false, nil
+	}
+	type kv struct{ k, v string }
+	fields := make([]kv, 0, len(ir.Fields))
+	fields = append(fields, kv{ir.ModelKey, request.Model.raw})
+	fields = append(fields, kv{ir.PromptKey, textNode.Payload.raw})
+	matchedParams := 0
+	nodes := 1
+	for _, f := range ir.Fields {
+		if f.TargetSlot != "param" {
+			continue
 		}
-		if matchedParams == len(request.Parameters) {
-			for i := 1; i < len(fields); i++ {
-				for j := i; j > 0 && fields[j].k < fields[j-1].k; j-- {
-					fields[j], fields[j-1] = fields[j-1], fields[j]
-				}
+		val, ok := request.Parameters[f.ParamName]
+		if !ok || val.IsZero() {
+			if f.Required {
+				return Value{}, false, nil
 			}
-			est := 2 + len(fields)*8
-			for _, f := range fields {
-				est += len(f.k) + len(f.v)
-			}
-			if est <= limits.BufferBytes {
-				buf := make([]byte, 0, est)
-				buf = append(buf, '{')
-				for i, f := range fields {
-					if i > 0 {
-						buf = append(buf, ',')
-					}
-					buf = append(buf, '"')
-					buf = append(buf, f.k...)
-					buf = append(buf, '"', ':')
-					buf = append(buf, f.v...)
-				}
-				buf = append(buf, '}')
-				if len(buf) <= limits.BufferBytes {
-					out := Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}
-					stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", out, limits, options)
-					return out, true, nil
-				}
-			}
+			continue
+		}
+		if !nativeValidateTypedScalar(val.raw, 0, len(val.raw), f.Type, limits, &nodes) {
+			return Value{}, false, nil
+		}
+		fields = append(fields, kv{f.WireKey, val.raw})
+		matchedParams++
+	}
+	if matchedParams != len(request.Parameters) {
+		return Value{}, false, nil
+	}
+	for i := 1; i < len(fields); i++ {
+		for j := i; j > 0 && fields[j].k < fields[j-1].k; j-- {
+			fields[j], fields[j-1] = fields[j-1], fields[j]
 		}
 	}
-	return Value{}, false, nil
+	est := 2 + len(fields)*8
+	for _, f := range fields {
+		est += len(f.k) + len(f.v)
+	}
+	if est > limits.BufferBytes {
+		return Value{}, false, nil
+	}
+	buf := make([]byte, 0, est)
+	buf = append(buf, '{')
+	for i, f := range fields {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		buf = appendQuotedJSONKey(buf, f.k)
+		buf = append(buf, ':')
+		buf = append(buf, f.v...)
+	}
+	buf = append(buf, '}')
+	if len(buf) > limits.BufferBytes {
+		return Value{}, false, nil
+	}
+	out := Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}
+	stampNativeWireProof(ctx, compiled, EncodeRequest, "generate", out, limits, options)
+	return out, true, nil
 }
 
 // NativeDecodeGenericResponse decodes flat custom protocol responses in a
@@ -1254,7 +1598,7 @@ func NativeDecodeGenericResponse(ctx context.Context, compiled *Compiled, input 
 // NativeEncodeGenericResponse executes O(1) same-protocol model splice or
 // linear []byte emission for flat custom protocol responses.
 func NativeEncodeGenericResponse(ctx context.Context, compiled *Compiled, response *Response, options EvaluationContext, ir native.ResponseIR) (Value, bool, error) {
-	if !NativeCanFastPath(ctx, options) || !ir.Supported || response == nil {
+	if !NativeCanFastPath(ctx, options) || !ir.Supported || ir.EncodeDisabled || response == nil {
 		return Value{}, false, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -1273,60 +1617,62 @@ func NativeEncodeGenericResponse(ctx context.Context, compiled *Compiled, respon
 	if response.Native != nil && CanPreserveNative(response.Native.Source, compiled.target(EncodeResponse, options)) {
 		return Value{}, false, nil
 	}
-	// Linear []byte direct encoder for single-text-node flat custom response!
-	if len(response.Content) == 1 && response.Content[0].Kind == TextNode &&
-		!response.Content[0].Payload.IsZero() && response.Error.IsZero() && len(response.Metadata) == 0 && len(response.Attributes) == 0 &&
-		len(ir.StaticLiterals) == 0 && response.Usage == nil {
-		if ir.IDKey != "" && response.ID.IsZero() {
-			return Value{}, false, nil
-		}
-		if ir.ModelKey != "" && response.Model.IsZero() {
-			return Value{}, false, nil
-		}
-		type kv struct{ k, v string }
-		var fields [3]kv
-		n := 0
-		if ir.IDKey != "" {
-			fields[n] = kv{ir.IDKey, response.ID.raw}
-			n++
-		}
-		if ir.ModelKey != "" {
-			fields[n] = kv{ir.ModelKey, response.Model.raw}
-			n++
-		}
-		fields[n] = kv{ir.TextKey, response.Content[0].Payload.raw}
-		n++
-		// Sort small fixed slice in canonical alphabetical key order
-		for i := 1; i < n; i++ {
-			for j := i; j > 0 && fields[j].k < fields[j-1].k; j-- {
-				fields[j], fields[j-1] = fields[j-1], fields[j]
-			}
-		}
-		est := 2 + n*8
-		for i := 0; i < n; i++ {
-			est += len(fields[i].k) + len(fields[i].v)
-		}
-		if est > limits.BufferBytes {
-			return Value{}, false, nil
-		}
-		buf := make([]byte, 0, est)
-		buf = append(buf, '{')
-		for i := 0; i < n; i++ {
-			if i > 0 {
-				buf = append(buf, ',')
-			}
-			buf = append(buf, '"')
-			buf = append(buf, fields[i].k...)
-			buf = append(buf, '"', ':')
-			buf = append(buf, fields[i].v...)
-		}
-		buf = append(buf, '}')
-		if len(buf) > limits.BufferBytes {
-			return Value{}, false, nil
-		}
-		out := Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}
-		stampNativeWireProof(ctx, compiled, EncodeResponse, "", out, limits, options)
-		return out, true, nil
+	// Linear []byte direct encoder for single-text-node flat custom response.
+	if response.SchemaVersion != ProtocolCoreVersion || response.Status.raw != ir.StatusStatic ||
+		!response.Error.IsZero() || len(response.Metadata) != 0 || len(response.Attributes) != 0 ||
+		len(ir.StaticLiterals) != 0 || response.Usage != nil || len(response.Content) != 1 {
+		return Value{}, false, nil
 	}
-	return Value{}, false, nil
+	textNode := response.Content[0]
+	if textNode.Kind != TextNode || !textNode.Payload.IsStringValue() || hasExtraFlatNodeMeta(textNode, false) {
+		return Value{}, false, nil
+	}
+	if ir.IDKey != "" && !response.ID.IsStringValue() {
+		return Value{}, false, nil
+	}
+	if ir.ModelKey != "" && !response.Model.IsStringValue() {
+		return Value{}, false, nil
+	}
+	type kv struct{ k, v string }
+	var fields [3]kv
+	n := 0
+	if ir.IDKey != "" {
+		fields[n] = kv{ir.IDKey, response.ID.raw}
+		n++
+	}
+	if ir.ModelKey != "" {
+		fields[n] = kv{ir.ModelKey, response.Model.raw}
+		n++
+	}
+	fields[n] = kv{ir.TextKey, textNode.Payload.raw}
+	n++
+	for i := 1; i < n; i++ {
+		for j := i; j > 0 && fields[j].k < fields[j-1].k; j-- {
+			fields[j], fields[j-1] = fields[j-1], fields[j]
+		}
+	}
+	est := 2 + n*8
+	for i := 0; i < n; i++ {
+		est += len(fields[i].k) + len(fields[i].v)
+	}
+	if est > limits.BufferBytes {
+		return Value{}, false, nil
+	}
+	buf := make([]byte, 0, est)
+	buf = append(buf, '{')
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		buf = appendQuotedJSONKey(buf, fields[i].k)
+		buf = append(buf, ':')
+		buf = append(buf, fields[i].v...)
+	}
+	buf = append(buf, '}')
+	if len(buf) > limits.BufferBytes {
+		return Value{}, false, nil
+	}
+	out := Value{raw: unsafe.String(unsafe.SliceData(buf), len(buf))}
+	stampNativeWireProof(ctx, compiled, EncodeResponse, "", out, limits, options)
+	return out, true, nil
 }

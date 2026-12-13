@@ -657,3 +657,173 @@ func TestGenericFlatCodecRespectsWireAssertions(t *testing.T) {
 		t.Fatalf("DecodeResponseValue rejected valid input: %v", err)
 	}
 }
+
+func TestGenericFlatSpecializationSoundness(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("spec_document_enum_and_nullable_fall_back_to_vm", func(t *testing.T) {
+		doc := textProtocolPackage(t)
+		reqDoc := doc.Spec.Documents["request"]
+		prop := reqDoc.Schema.Properties["prompt"]
+		prop.Enum = []Value{StringValue("allowed")}
+		reqDoc.Schema.Properties["prompt"] = prop
+		doc.Spec.Documents["request"] = reqDoc
+		compiled := compilePackageForTest(t, doc)
+		if compiled.InspectNativeIR().Request.Supported {
+			t.Fatal("enum property must disable generic flat RequestIR")
+		}
+		if _, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"forbidden"}`}, EvaluationContext{}); err == nil {
+			t.Fatal("enum violation was not rejected")
+		}
+	})
+
+	t.Run("reject_effect_and_final_check_fall_back_to_vm", func(t *testing.T) {
+		doc := textProtocolPackage(t)
+		dec := doc.Mapping.Directions[DecodeRequest]
+		dec.Effects = append(dec.Effects, ProtocolSemanticEffect{
+			ID:     "deny-bad-prompt",
+			Kind:   "reject",
+			Path:   "/content",
+			Reason: "blocked prompt",
+			When:   &Expression{Op: "equal", Items: []Expression{readExpression("input", "/prompt"), literalExpression("blocked")}},
+		})
+		doc.Mapping.Directions[DecodeRequest] = dec
+		compiled := compilePackageForTest(t, doc)
+		if compiled.InspectNativeIR().Request.Supported {
+			t.Fatal("reject effect must disable generic flat RequestIR")
+		}
+		if _, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"blocked"}`}, EvaluationContext{}); err == nil || !strings.Contains(err.Error(), "blocked prompt") {
+			t.Fatalf("err = %v, want blocked prompt", err)
+		}
+	})
+
+	t.Run("asymmetric_encode_disables_flat_encode_and_splice", func(t *testing.T) {
+		doc := textProtocolPackage(t)
+		doc.Mapping.Native.Preserve = true
+		reqDoc := doc.Spec.Documents["request"]
+		reqDoc.Schema.Properties["tag"] = ValueSchema{Type: StringType}
+		doc.Spec.Documents["request"] = reqDoc
+		dec := doc.Mapping.Directions[DecodeRequest]
+		dec.Effects = []ProtocolSemanticEffect{{
+			ID: "model", Kind: "emit", Path: "/model", Target: "/model",
+			When: expressionPointer(Expression{Op: "exists", Source: expressionPointer(readExpression("input", "/model"))}),
+		}}
+		doc.Mapping.Directions[DecodeRequest] = dec
+		enc := doc.Mapping.Directions[EncodeRequest]
+		enc.Effects = []ProtocolSemanticEffect{{
+			ID: "model", Kind: "emit", Path: "/model", Target: "/model",
+			When: expressionPointer(Expression{Op: "exists", Source: expressionPointer(readExpression("input", "/model"))}),
+		}}
+		enc.Program.Fields["tag"] = Expression{
+			Op:        "if",
+			When:      expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/parameters/tag"))}),
+			Then:      expressionPointer(readExpression("input", "/parameters/tag")),
+			Otherwise: expressionPointer(literalExpression("default-tag")),
+		}
+		doc.Mapping.Directions[EncodeRequest] = enc
+		compiled := compilePackageForTest(t, doc)
+		ir := compiled.InspectNativeIR().Request
+		if !ir.Supported || !ir.EncodeDisabled || ir.CanSpliceModel {
+			t.Fatalf("asymmetric encode must keep flat decode but disable flat encode & splice: %+v", ir)
+		}
+		req, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"hi"}`}, EvaluationContext{})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		req.Native = nil
+		out, err := compiled.EncodeRequestValue(ctx, req, EvaluationContext{})
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if !strings.Contains(out.JSONString(), `"tag":"default-tag"`) {
+			t.Fatalf("asymmetric encode field lost: %s", out.JSONString())
+		}
+	})
+
+	t.Run("conditional_if_in_decode_disables_flat_ir", func(t *testing.T) {
+		doc := textProtocolPackage(t)
+		reqDoc := doc.Spec.Documents["request"]
+		reqDoc.Schema.Properties["temp"] = ValueSchema{Type: NumberType}
+		doc.Spec.Documents["request"] = reqDoc
+		dec := doc.Mapping.Directions[DecodeRequest]
+		dec.Effects = []ProtocolSemanticEffect{{
+			ID: "model", Kind: "emit", Path: "/model", Target: "/model",
+			When: expressionPointer(Expression{Op: "exists", Source: expressionPointer(readExpression("input", "/model"))}),
+		}}
+		dec.Program.Fields["parameters"] = Expression{
+			Op: "object",
+			Fields: map[string]Expression{
+				"temperature": {
+					Op:        "if",
+					When:      expressionPointer(Expression{Op: "present", Source: expressionPointer(readExpression("input", "/temp"))}),
+					Then:      expressionPointer(readExpression("input", "/temp")),
+					Otherwise: expressionPointer(literalExpression(0.7)),
+				},
+			},
+		}
+		doc.Mapping.Directions[DecodeRequest] = dec
+		compiled := compilePackageForTest(t, doc)
+		if compiled.InspectNativeIR().Request.Supported {
+			t.Fatal("conditional if read must not be unwrapped into flat RequestIR")
+		}
+		req, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"hi"}`}, EvaluationContext{})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if got := req.Parameters["temperature"].JSONString(); got != "0.7" {
+			t.Fatalf("temperature default = %q, want 0.7", got)
+		}
+	})
+
+	t.Run("preserve_unknown_native_extension_on_encode", func(t *testing.T) {
+		doc := textProtocolPackage(t)
+		doc.Mapping.Native.Preserve = true
+		reqDoc := doc.Spec.Documents["request"]
+		reqDoc.Schema.AllowUnknown = true
+		doc.Spec.Documents["request"] = reqDoc
+		compiled := compilePackageForTest(t, doc)
+
+		req, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"hi","vendor_ext":42}`}, EvaluationContext{})
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		req.Model = StringValue("m2")
+		out, err := compiled.EncodeRequestValue(ctx, req, EvaluationContext{})
+		if err != nil {
+			t.Fatalf("encode: %v", err)
+		}
+		if !strings.Contains(out.JSONString(), `"vendor_ext":42`) {
+			t.Fatalf("unknown native extension dropped: %s", out.JSONString())
+		}
+	})
+
+	t.Run("missing_required_mapping_field_rejected", func(t *testing.T) {
+		doc := textProtocolPackage(t)
+		reqDoc := doc.Spec.Documents["request"]
+		reqDoc.Schema.Properties["temp"] = ValueSchema{Type: NumberType}
+		doc.Spec.Documents["request"] = reqDoc
+		dec := doc.Mapping.Directions[DecodeRequest]
+		dec.Program.Fields["parameters"] = Expression{
+			Op: "object",
+			Fields: map[string]Expression{
+				"temperature": {Op: "read", Path: "/temp", Required: true},
+			},
+		}
+		doc.Mapping.Directions[DecodeRequest] = dec
+		enc := doc.Mapping.Directions[EncodeRequest]
+		enc.Program.Fields["temp"] = readExpression("input", "/parameters/temperature")
+		doc.Mapping.Directions[EncodeRequest] = enc
+		compiled := compilePackageForTest(t, doc)
+
+		if _, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"hi"}`}, EvaluationContext{}); err == nil {
+			t.Fatal("missing required mapped parameter was accepted")
+		}
+	})
+
+	t.Run("appendQuotedJSONKey_escapes_special_characters", func(t *testing.T) {
+		got := string(appendQuotedJSONKey(nil, `bad"key\name`))
+		if got != `"bad\"key\\name"` {
+			t.Fatalf("appendQuotedJSONKey = %s, want %q", got, `"bad\"key\\name"`)
+		}
+	})
+}

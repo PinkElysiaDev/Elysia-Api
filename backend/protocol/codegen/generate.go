@@ -256,17 +256,21 @@ func GenerateCodecFromIR(ir native.CompiledIR, pkgName string) ([]byte, error) {
 			fmt.Fprintf(&b, "\t\tDecodeRequest: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Request, bool, error) {\n")
 			fmt.Fprintf(&b, "\t\t\treturn p.NativeDecodeGenericRequest(ctx, compiled, input, options, native%sReqIR, native%sReqDispatch)\n", sym, sym)
 			fmt.Fprintf(&b, "\t\t},\n")
-			fmt.Fprintf(&b, "\t\tEncodeRequest: func(ctx context.Context, compiled *p.Compiled, request *p.Request, options p.EvaluationContext) (p.Value, bool, error) {\n")
-			fmt.Fprintf(&b, "\t\t\treturn p.NativeEncodeGenericRequest(ctx, compiled, request, options, native%sReqIR)\n", sym)
-			fmt.Fprintf(&b, "\t\t},\n")
+			if !ir.Request.EncodeDisabled {
+				fmt.Fprintf(&b, "\t\tEncodeRequest: func(ctx context.Context, compiled *p.Compiled, request *p.Request, options p.EvaluationContext) (p.Value, bool, error) {\n")
+				fmt.Fprintf(&b, "\t\t\treturn p.NativeEncodeGenericRequest(ctx, compiled, request, options, native%sReqIR)\n", sym)
+				fmt.Fprintf(&b, "\t\t},\n")
+			}
 		}
 		if ir.Response.Supported {
 			fmt.Fprintf(&b, "\t\tDecodeResponse: func(ctx context.Context, compiled *p.Compiled, input p.Value, options p.EvaluationContext) (*p.Response, bool, error) {\n")
 			fmt.Fprintf(&b, "\t\t\treturn p.NativeDecodeGenericResponse(ctx, compiled, input, options, native%sRespIR)\n", sym)
 			fmt.Fprintf(&b, "\t\t},\n")
-			fmt.Fprintf(&b, "\t\tEncodeResponse: func(ctx context.Context, compiled *p.Compiled, response *p.Response, options p.EvaluationContext) (p.Value, bool, error) {\n")
-			fmt.Fprintf(&b, "\t\t\treturn p.NativeEncodeGenericResponse(ctx, compiled, response, options, native%sRespIR)\n", sym)
-			fmt.Fprintf(&b, "\t\t},\n")
+			if !ir.Response.EncodeDisabled {
+				fmt.Fprintf(&b, "\t\tEncodeResponse: func(ctx context.Context, compiled *p.Compiled, response *p.Response, options p.EvaluationContext) (p.Value, bool, error) {\n")
+				fmt.Fprintf(&b, "\t\t\treturn p.NativeEncodeGenericResponse(ctx, compiled, response, options, native%sRespIR)\n", sym)
+				fmt.Fprintf(&b, "\t\t},\n")
+			}
 		}
 		fmt.Fprintf(&b, "\t})\n")
 		fmt.Fprintf(&b, "}\n")
@@ -274,9 +278,42 @@ func GenerateCodecFromIR(ir native.CompiledIR, pkgName string) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
+func emitStringSliceField(b *bytes.Buffer, name string, values []string) {
+	if len(values) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\t%s: []string{", name)
+	for i, v := range values {
+		if i > 0 {
+			fmt.Fprintf(b, ", ")
+		}
+		fmt.Fprintf(b, "%q", v)
+	}
+	fmt.Fprintf(b, "},\n")
+}
+
+func emitStaticLiteralsField(b *bytes.Buffer, literals map[string]string) {
+	if len(literals) == 0 {
+		return
+	}
+	keys := make([]string, 0, len(literals))
+	for k := range literals {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fmt.Fprintf(b, "\tStaticLiterals: map[string]string{\n")
+	for _, k := range keys {
+		fmt.Fprintf(b, "\t\t%q: %q,\n", k, literals[k])
+	}
+	fmt.Fprintf(b, "\t},\n")
+}
+
 func emitRequestIRVar(b *bytes.Buffer, sym string, req native.RequestIR) {
 	fmt.Fprintf(b, "var native%sReqIR = native.RequestIR{\n", sym)
 	fmt.Fprintf(b, "\tSupported: true,\n")
+	if req.EncodeDisabled {
+		fmt.Fprintf(b, "\tEncodeDisabled: true,\n")
+	}
 	fmt.Fprintf(b, "\tModelKey: %q,\n", req.ModelKey)
 	if req.StreamKey != "" {
 		fmt.Fprintf(b, "\tStreamKey: %q,\n", req.StreamKey)
@@ -290,16 +327,16 @@ func emitRequestIRVar(b *bytes.Buffer, sym string, req native.RequestIR) {
 		fmt.Fprintf(b, "\tMsgRoleKey: %q,\n", req.MsgRoleKey)
 		fmt.Fprintf(b, "\tMsgTextKey: %q,\n", req.MsgTextKey)
 	}
-	if len(req.RequiredKeys) > 0 {
-		fmt.Fprintf(b, "\tRequiredKeys: []string{")
-		for i, k := range req.RequiredKeys {
-			if i > 0 {
-				fmt.Fprintf(b, ", ")
-			}
-			fmt.Fprintf(b, "%q", k)
+	emitStringSliceField(b, "RequiredKeys", req.RequiredKeys)
+	if len(req.Fields) > 0 {
+		fmt.Fprintf(b, "\tFields: []native.RequestFieldSpec{\n")
+		for _, f := range req.Fields {
+			fmt.Fprintf(b, "\t\t{WireKey: %q, Type: %d, Required: %t, TargetSlot: %q, ParamName: %q},\n",
+				f.WireKey, f.Type, f.Required, f.TargetSlot, f.ParamName)
 		}
-		fmt.Fprintf(b, "},\n")
+		fmt.Fprintf(b, "\t},\n")
 	}
+	emitStaticLiteralsField(b, req.StaticLiterals)
 	fmt.Fprintf(b, "\tAllowUnknown: %t,\n", req.AllowUnknown)
 	fmt.Fprintf(b, "\tCanSpliceModel: %t,\n", req.CanSpliceModel)
 	fmt.Fprintf(b, "\tPreserveNative: %t,\n", req.PreserveNative)
@@ -316,6 +353,9 @@ func emitRequestIRVar(b *bytes.Buffer, sym string, req native.RequestIR) {
 func emitResponseIRVar(b *bytes.Buffer, sym string, resp native.ResponseIR) {
 	fmt.Fprintf(b, "var native%sRespIR = native.ResponseIR{\n", sym)
 	fmt.Fprintf(b, "\tSupported: true,\n")
+	if resp.EncodeDisabled {
+		fmt.Fprintf(b, "\tEncodeDisabled: true,\n")
+	}
 	if resp.IDKey != "" {
 		fmt.Fprintf(b, "\tIDKey: %q,\n", resp.IDKey)
 	}
@@ -324,6 +364,9 @@ func emitResponseIRVar(b *bytes.Buffer, sym string, resp native.ResponseIR) {
 	}
 	fmt.Fprintf(b, "\tTextKey: %q,\n", resp.TextKey)
 	fmt.Fprintf(b, "\tStatusStatic: %q,\n", resp.StatusStatic)
+	emitStringSliceField(b, "RequiredKeys", resp.RequiredKeys)
+	emitStaticLiteralsField(b, resp.StaticLiterals)
+	fmt.Fprintf(b, "\tAllowUnknown: %t,\n", resp.AllowUnknown)
 	fmt.Fprintf(b, "\tCanSpliceModel: %t,\n", resp.CanSpliceModel)
 	fmt.Fprintf(b, "\tPreserveNative: %t,\n", resp.PreserveNative)
 	fmt.Fprintf(b, "}\n\n")
