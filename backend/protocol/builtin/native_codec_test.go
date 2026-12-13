@@ -1084,3 +1084,147 @@ func TestSameProtocolFastPathRespectsCustomPolicyAndProofSnapshots(t *testing.T)
 		}
 	})
 }
+
+func TestNativeCodecSpecAndMappingContracts(t *testing.T) {
+	ctx := t.Context()
+	oai := compileBuiltinForTest(t, "openai-chat-completions")
+	ant := compileBuiltinForTest(t, "anthropic-messages")
+	antReqCfg := p.NativeRequestCodecConfig{ProtocolID: "anthropic-messages", RequiresMaxTokens: true}
+	antRespCfg := p.NativeResponseCodecConfig{ProtocolID: "anthropic-messages"}
+	oaiRespCfg := p.NativeResponseCodecConfig{ProtocolID: "openai-chat-completions"}
+
+	t.Run("anthropic_stop_reason_refusal_and_null_match_mapping", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			stopReason string
+			wantRaw    string
+		}{
+			{name: "refusal", stopReason: `"refusal"`, wantRaw: `"refusal"`},
+			{name: "null", stopReason: `null`, wantRaw: `null`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022","content":[{"type":"text","text":"hi"}],"stop_reason":` + tc.stopReason + `,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":5}}`
+				resp, handled, err := p.NativeDecodeAnthropicResponse(ctx, ant, mustVal(t, raw), p.EvaluationContext{}, antRespCfg)
+				if err != nil || !handled {
+					t.Fatalf("handled=%v err=%v", handled, err)
+				}
+				if got := resp.Attributes["finishReason"].JSONString(); got != tc.wantRaw {
+					t.Fatalf("finishReason = %s, want %s", got, tc.wantRaw)
+				}
+				if got := resp.Usage.Details["uncached_input_tokens"]; got.Count != 10 || got.Origin != p.ObservedCount {
+					t.Fatalf("uncached_input_tokens = %+v, want count=10 observed", got)
+				}
+			})
+		}
+	})
+
+	t.Run("anthropic_encode_request_rejects_developer_and_node_metadata", func(t *testing.T) {
+		baseReq := func() *p.Request {
+			return &p.Request{
+				SchemaVersion: p.ProtocolCoreVersion,
+				Model:         p.StringValue("claude-3-5-sonnet-20241022"),
+				Parameters:    p.Object{"max_output_tokens": mustVal(t, "64")},
+				Content: []p.Node{
+					{Kind: p.MessageNode, Role: p.StringValue("system"), Children: []p.Node{{Kind: p.TextNode, Payload: p.StringValue("be concise")}}},
+					{Kind: p.MessageNode, Role: p.StringValue("user"), Children: []p.Node{{Kind: p.TextNode, Payload: p.StringValue("hello")}}},
+				},
+			}
+		}
+
+		// Baseline plain request hits fast path.
+		if _, handled, err := p.NativeEncodeAnthropicRequest(ctx, ant, baseReq(), p.EvaluationContext{}, antReqCfg); err != nil || !handled {
+			t.Fatalf("baseline handled=%v err=%v, want true/nil", handled, err)
+		}
+
+		// developer role must fall back to VM.
+		devReq := baseReq()
+		devReq.Content[0].Role = p.StringValue("developer")
+		if _, handled, err := p.NativeEncodeAnthropicRequest(ctx, ant, devReq, p.EvaluationContext{}, antReqCfg); err != nil || handled {
+			t.Fatalf("developer role handled=%v err=%v, want false/nil", handled, err)
+		}
+
+		// Message or child metadata (ID, Status, Cache, Attributes) must fall back to VM.
+		mutations := []struct {
+			name   string
+			mutate func(*p.Request)
+		}{
+			{"empty_model", func(r *p.Request) { r.Model = p.StringValue("") }},
+			{"system_id", func(r *p.Request) { r.Content[0].ID = p.StringValue("msg_sys") }},
+			{"system_child_cache", func(r *p.Request) {
+				r.Content[0].Children[0].Cache = []p.CacheIntent{{Kind: "breakpoint", Value: mustVal(t, `{"type":"ephemeral"}`)}}
+			}},
+			{"user_status", func(r *p.Request) { r.Content[1].Status = p.StringValue("completed") }},
+			{"user_child_id", func(r *p.Request) { r.Content[1].Children[0].ID = p.StringValue("txt_1") }},
+			{"user_child_attrs", func(r *p.Request) { r.Content[1].Children[0].Attributes = p.Object{"wire:claude": mustVal(t, `{}`)} }},
+		}
+		for _, m := range mutations {
+			t.Run(m.name, func(t *testing.T) {
+				r := baseReq()
+				m.mutate(r)
+				if _, handled, err := p.NativeEncodeAnthropicRequest(ctx, ant, r, p.EvaluationContext{}, antReqCfg); err != nil || handled {
+					t.Fatalf("%s: handled=%v err=%v, want false/nil", m.name, handled, err)
+				}
+			})
+		}
+	})
+
+	t.Run("required_nonempty_fields_overflow_and_duplicate_null_keys", func(t *testing.T) {
+		chatRejected := []struct {
+			name string
+			raw  string
+		}{
+			{"empty_id", `{"id":"","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`},
+			{"empty_model", `{"id":"c1","object":"chat.completion","created":1,"model":"","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`},
+			{"missing_created", `{"id":"c1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`},
+			{"negative_created", `{"id":"c1","object":"chat.completion","created":-1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`},
+			{"usage_overflow", `{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":9223372036854775807,"completion_tokens":1,"total_tokens":1}}`},
+			{"dup_null_logprobs", `{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"logprobs":null,"logprobs":null,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`},
+			{"dup_null_refusal", `{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok","refusal":null,"refusal":null},"finish_reason":"stop"}]}`},
+		}
+		for _, tc := range chatRejected {
+			t.Run("chat_"+tc.name, func(t *testing.T) {
+				if _, handled, err := p.NativeDecodeOpenAIChatResponse(ctx, oai, mustVal(t, tc.raw), p.EvaluationContext{}, oaiRespCfg); err != nil || handled {
+					t.Fatalf("chat %s: handled=%v err=%v, want false/nil", tc.name, handled, err)
+				}
+			})
+		}
+
+		antRejected := []struct {
+			name string
+			raw  string
+		}{
+			{"empty_id", `{"id":"","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`},
+			{"empty_model", `{"id":"m1","type":"message","role":"assistant","model":"","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`},
+			{"missing_usage", `{"id":"m1","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn"}`},
+			{"partial_usage", `{"id":"m1","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":1}}`},
+			{"usage_overflow", `{"id":"m1","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":9223372036854775807,"output_tokens":1}}`},
+			{"dup_null_stop_sequence", `{"id":"m1","type":"message","role":"assistant","model":"claude-3-5-sonnet-20241022","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","stop_sequence":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":1}}`},
+		}
+		for _, tc := range antRejected {
+			t.Run("anthropic_"+tc.name, func(t *testing.T) {
+				if _, handled, err := p.NativeDecodeAnthropicResponse(ctx, ant, mustVal(t, tc.raw), p.EvaluationContext{}, antRespCfg); err != nil || handled {
+					t.Fatalf("anthropic %s: handled=%v err=%v, want false/nil", tc.name, handled, err)
+				}
+			})
+		}
+	})
+
+	t.Run("chat_response_message_native_and_source_path", func(t *testing.T) {
+		raw := `{"id":"c1","object":"chat.completion","created":1,"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`
+		resp, handled, err := p.NativeDecodeOpenAIChatResponse(ctx, oai, mustVal(t, raw), p.EvaluationContext{}, oaiRespCfg)
+		if err != nil || !handled {
+			t.Fatalf("handled=%v err=%v", handled, err)
+		}
+		msg := resp.Content[0]
+		if msg.Source == nil || msg.Source.Path != "/choices/0/message" {
+			t.Fatalf("msg.Source = %+v, want /choices/0/message", msg.Source)
+		}
+		if msg.Native == nil || msg.Native.Source.Path != "/choices/0/message" || msg.Native.Value.JSONString() != `{"role":"assistant","content":"ok"}` {
+			t.Fatalf("msg.Native = %+v, want message object at /choices/0/message", msg.Native)
+		}
+		if resp.Usage == nil || resp.Usage.Total == nil || resp.Usage.Total.Count != 7 || resp.Usage.Total.Origin != p.InferredCount {
+			t.Fatalf("inferred total = %+v, want 7 inferred", resp.Usage)
+		}
+	})
+}

@@ -718,6 +718,25 @@ func planArrayMutation(current Value, path []string, mutation Mutation, reader *
 
 // --- native_codec_requests.go ---
 
+func isNonEmptyPlainString(raw string) bool {
+	s, ok := NativeUnwrapPlainString(raw)
+	return ok && s != ""
+}
+
+func safeAddNonNegativeInt64(a, b int64) (int64, bool) {
+	if a < 0 || b < 0 || a > math.MaxInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+func hasUnsupportedAnthropicNodeMeta(n Node) bool {
+	return !n.ID.IsZero() || !n.Status.IsZero() ||
+		len(n.Cache) != 0 || len(n.Resources) != 0 || len(n.Attributes) != 0 ||
+		len(n.Metadata) != 0 || len(n.ReasoningContent) != 0 || n.ReasoningForm != "" ||
+		n.Input != nil || !n.CallID.IsZero() || !n.Name.IsZero()
+}
+
 func canReplayNativeDocument(native *Native, compiled *Compiled, direction Direction, options EvaluationContext) bool {
 	if !compiled.native.Preserve || native == nil || native.Source.Path != "" {
 		return false
@@ -749,10 +768,7 @@ func canSpliceRequestBase(req *Request, compiled *Compiled, limits Limits, optio
 	if limits.BufferBytes < proof.limits.BufferBytes || limits.Nodes < proof.limits.Nodes || limits.Depth < proof.limits.Depth {
 		return nil, false
 	}
-	if req.Model.IsZero() || !req.Model.IsStringValue() {
-		return nil, false
-	}
-	if _, ok := NativeUnwrapPlainString(req.Model.raw); !ok {
+	if req.Model.IsZero() || !isNonEmptyPlainString(req.Model.raw) {
 		return nil, false
 	}
 	if req.SchemaVersion != ProtocolCoreVersion || req.OutputLimitDefault ||
@@ -953,10 +969,7 @@ func nativeCanSpliceResponse(resp *Response, compiled *Compiled, limits Limits, 
 	if limits.BufferBytes < proof.limits.BufferBytes || limits.Nodes < proof.limits.Nodes || limits.Depth < proof.limits.Depth {
 		return [2]int{}, Value{}, false
 	}
-	if resp.Model.IsZero() || !resp.Model.IsStringValue() {
-		return [2]int{}, Value{}, false
-	}
-	if _, ok := NativeUnwrapPlainString(resp.Model.raw); !ok {
+	if resp.Model.IsZero() || !isNonEmptyPlainString(resp.Model.raw) {
 		return [2]int{}, Value{}, false
 	}
 	if resp.SchemaVersion != ProtocolCoreVersion || resp.ID != proof.origID || resp.Status != proof.origStatus ||
@@ -1030,13 +1043,10 @@ func NativeDecodeOpenAIChatRequest(ctx context.Context, compiled *Compiled, inpu
 		vraw := raw[vs:ve]
 		switch key {
 		case "model":
-			if seenMask&bitModel != 0 {
+			if seenMask&bitModel != 0 || !isNonEmptyPlainString(vraw) {
 				return false
 			}
 			seenMask |= bitModel
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
-				return false
-			}
 			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
@@ -1660,11 +1670,12 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 	}
 	nodes := 1
 	var (
-		idVal, modelVal, createdVal, finishReasonVal, textVal Value
-		modelSpan                                             [2]int
-		hasID, hasModel, hasObject, hasChoices, hasUsage      bool
-		inTok, outTok, totTok                                 int64
-		hasInTok, hasOutTok, hasTotTok                        bool
+		idVal, modelVal, createdVal, finishReasonVal, textVal        Value
+		modelSpan                                                    [2]int
+		hasID, hasModel, hasObject, hasCreated, hasChoices, hasUsage bool
+		inTok, outTok, totTok                                        int64
+		hasInTok, hasOutTok, hasTotTok                               bool
+		msgRaw                                                       string
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
 		nodes++
@@ -1674,20 +1685,14 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 		vraw := raw[vs:ve]
 		switch key {
 		case "id":
-			if hasID {
-				return false
-			}
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
+			if hasID || !isNonEmptyPlainString(vraw) {
 				return false
 			}
 			nodes++
 			idVal = Value{raw: vraw}
 			hasID = true
 		case "model":
-			if hasModel {
-				return false
-			}
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
+			if hasModel || !isNonEmptyPlainString(vraw) {
 				return false
 			}
 			nodes++
@@ -1701,14 +1706,15 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 			nodes++
 			hasObject = true
 		case "created":
-			if !createdVal.IsZero() {
+			if hasCreated {
 				return false
 			}
-			if _, ok := NativeParseInt64(vraw); !ok {
+			if v, ok := NativeParseInt64(vraw); !ok || v < 0 {
 				return false
 			}
 			nodes++
 			createdVal = Value{raw: vraw}
+			hasCreated = true
 		case "choices":
 			if hasChoices || raw[vs] != '[' {
 				return false
@@ -1719,7 +1725,7 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 				return false
 			}
 			nodes++ // choice[0]
-			var hasIndex, hasMsg, hasFR bool
+			var hasIndex, hasMsg, hasFR, hasLogprobs bool
 			cEnd, cOk := nativeScanObjectFields(raw, ci, func(ck string, cvs, cve int) bool {
 				nodes++
 				cv := raw[cvs:cve]
@@ -1741,16 +1747,17 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 					finishReasonVal = Value{raw: cv}
 					hasFR = true
 				case "logprobs":
-					if cv != "null" {
+					if hasLogprobs || cv != "null" {
 						return false
 					}
 					nodes++
+					hasLogprobs = true
 				case "message":
 					if hasMsg || raw[cvs] != '{' {
 						return false
 					}
 					nodes++
-					var hasMRole, hasMContent bool
+					var hasMRole, hasMContent, hasRefusal bool
 					mEnd, mOk := nativeScanObjectFields(raw, cvs, func(mk string, mvs, mve int) bool {
 						nodes++
 						mv := raw[mvs:mve]
@@ -1772,10 +1779,11 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 							textVal = Value{raw: mv}
 							hasMContent = true
 						case "refusal":
-							if mv != "null" {
+							if hasRefusal || mv != "null" {
 								return false
 							}
 							nodes++
+							hasRefusal = true
 						default:
 							return false
 						}
@@ -1784,6 +1792,7 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 					if !mOk || mEnd != cve || !hasMRole || !hasMContent {
 						return false
 					}
+					msgRaw = raw[cvs:mEnd]
 					hasMsg = true
 				default:
 					return false
@@ -1841,12 +1850,22 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 		}
 		return true
 	})
-	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasID || !hasModel || !hasObject || !hasChoices {
+	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasID || !hasModel || !hasObject || !hasCreated || !hasChoices {
 		return nil, false, nil
 	}
 
-	var usage *Usage
+	var (
+		usage    *Usage
+		inOutSum int64
+	)
 	if hasUsage {
+		if hasInTok && hasOutTok {
+			var sumOK bool
+			inOutSum, sumOK = safeAddNonNegativeInt64(inTok, outTok)
+			if !sumOK {
+				return nil, false, nil
+			}
+		}
 		usage = &Usage{}
 		if hasInTok {
 			usage.Input = &Counter{Count: inTok, Origin: ObservedCount}
@@ -1856,26 +1875,32 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 		}
 		if hasTotTok {
 			usage.Total = &Counter{Count: totTok, Origin: ObservedCount}
+		} else if hasInTok && hasOutTok {
+			usage.Total = &Counter{Count: inOutSum, Origin: InferredCount}
 		}
 	}
-	attrs := Object{"finishReason": finishReasonVal}
-	if !createdVal.IsZero() {
-		attrs["created_at"] = createdVal
+	attrs := Object{
+		"finishReason": finishReasonVal,
+		"created_at":   createdVal,
 	}
-	choiceProv := Provenance{Protocol: compiled.identity, Direction: DecodeResponse, Path: "/choices/0", Scope: options.Scope}
-	content := []Node{{
+	msgNode := Node{
 		Kind:     MessageNode,
 		Role:     StringValue("assistant"),
 		Children: []Node{{Kind: TextNode, Payload: textVal}},
-		Source:   &choiceProv,
-	}}
+	}
+	if compiled.native.Preserve {
+		msgProv := Provenance{Protocol: compiled.identity, Direction: DecodeResponse, Path: "/choices/0/message", Scope: options.Scope}
+		msgNode.Native = &Native{Source: msgProv, Value: Value{raw: msgRaw}}
+		src := msgProv
+		msgNode.Source = &src
+	}
 	resp := &Response{
 		SchemaVersion: ProtocolCoreVersion,
 		Source:        compiled.identity,
 		ID:            idVal,
 		Model:         modelVal,
 		Status:        StringValue("completed"),
-		Content:       content,
+		Content:       []Node{msgNode},
 		Usage:         usage,
 		Attributes:    attrs,
 	}
@@ -1890,7 +1915,7 @@ func NativeDecodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, inp
 		attrsCopy[k] = v
 	}
 	cleanRespConv := finishReasonVal.raw == `"stop"` &&
-		(!hasUsage || (hasInTok && hasOutTok && hasTotTok && totTok == inTok+outTok))
+		(!hasUsage || (hasInTok && hasOutTok && hasTotTok && totTok == inOutSum))
 	resp.nativeProof = &nativeResponseProof{
 		sourceHash:         compiled.hash,
 		limits:             limits,
@@ -1928,19 +1953,18 @@ func NativeEncodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, res
 	}
 	// Fast Path 2: Cross-protocol direct-to-[]byte response encoding (e.g. chat-anthropic)
 	if response == nil || response.SchemaVersion != ProtocolCoreVersion || !response.Error.IsZero() ||
-		len(response.Metadata) != 0 || len(response.Content) != 1 || response.Model.IsZero() {
+		len(response.Metadata) != 0 || len(response.Content) != 1 || !response.Model.IsStringValue() || response.Model.raw == `""` {
 		return Value{}, false, nil
 	}
 	if response.Native != nil && CanPreserveNative(response.Native.Source, compiled.target(EncodeResponse, options)) {
 		return Value{}, false, nil
 	}
 	msg := &response.Content[0]
-	if msg.Kind != MessageNode || msg.Role.raw != `"assistant"` || len(msg.Children) != 1 ||
-		len(msg.Metadata) != 0 || len(msg.Cache) != 0 || len(msg.Resources) != 0 || len(msg.Attributes) != 0 || len(msg.ReasoningContent) != 0 {
+	if msg.Kind != MessageNode || msg.Role.raw != `"assistant"` || len(msg.Children) != 1 || hasUnsupportedAnthropicNodeMeta(*msg) {
 		return Value{}, false, nil
 	}
 	child := &msg.Children[0]
-	if child.Kind != TextNode || !child.Payload.IsStringValue() || len(child.Metadata) != 0 || len(child.Cache) != 0 || len(child.Resources) != 0 || len(child.Attributes) != 0 {
+	if child.Kind != TextNode || !child.Payload.IsStringValue() || hasUnsupportedAnthropicNodeMeta(*child) {
 		return Value{}, false, nil
 	}
 	// Check attributes only contain standard finishReason / created_at
@@ -1966,6 +1990,9 @@ func NativeEncodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, res
 		}
 		createdAt = options.operation.startedAt
 	}
+	if createdInt, ok := NativeParseInt64(createdAt.raw); !ok || createdInt < 0 {
+		return Value{}, false, nil
+	}
 	idVal := response.ID
 	if idVal.IsZero() {
 		if options.operation == nil {
@@ -1973,11 +2000,22 @@ func NativeEncodeOpenAIChatResponse(ctx context.Context, compiled *Compiled, res
 		}
 		idVal = options.operation.id
 	}
-	// Usage check: only simple input/output/total without details/cache/attribution
+	if !idVal.IsStringValue() || idVal.raw == `""` {
+		return Value{}, false, nil
+	}
+	// Usage check: only simple non-negative input/output/total without details/cache/attribution
 	if u := response.Usage; u != nil {
 		if len(u.Details) != 0 || u.CacheRead != nil || u.CacheCreation != nil ||
 			!u.ExecutionSpeed.IsZero() || !u.Executions.IsZero() || !u.Attribution.IsZero() || !u.CacheBilling.IsZero() {
 			return Value{}, false, nil
+		}
+		if (u.Input != nil && u.Input.Count < 0) || (u.Output != nil && u.Output.Count < 0) || (u.Total != nil && u.Total.Count < 0) {
+			return Value{}, false, nil
+		}
+		if u.Input != nil && u.Output != nil {
+			if _, ok := safeAddNonNegativeInt64(u.Input.Count, u.Output.Count); !ok {
+				return Value{}, false, nil
+			}
 		}
 	}
 	// Serialize in exact sorted key order matching encode-generated-response:
@@ -2073,13 +2111,10 @@ func NativeDecodeAnthropicRequest(ctx context.Context, compiled *Compiled, input
 		vraw := raw[vs:ve]
 		switch key {
 		case "model":
-			if seenMask&aBitModel != 0 {
+			if seenMask&aBitModel != 0 || !isNonEmptyPlainString(vraw) {
 				return false
 			}
 			seenMask |= aBitModel
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
-				return false
-			}
 			nodes++
 			modelVal = Value{raw: vraw}
 			modelSpan = [2]int{vs, ve}
@@ -2718,7 +2753,7 @@ func NativeEncodeAnthropicRequest(ctx context.Context, compiled *Compiled, reque
 		}
 	}
 	// Fast Path 2: Cross-protocol direct-to-[]byte serializer (e.g. chat-anthropic)
-	if request == nil || request.SchemaVersion != ProtocolCoreVersion || request.Model.IsZero() ||
+	if request == nil || request.SchemaVersion != ProtocolCoreVersion || !request.Model.IsStringValue() || request.Model.raw == `""` ||
 		len(request.Tools) != 0 || !request.ToolChoice.IsZero() || request.Reasoning != nil ||
 		len(request.Cache) != 0 || len(request.Resources) != 0 || len(request.Content) == 0 {
 		return Value{}, false, nil
@@ -2761,16 +2796,18 @@ func NativeEncodeAnthropicRequest(ctx context.Context, compiled *Compiled, reque
 	if cfg.RequiresMaxTokens && maxTok.IsZero() {
 		return Value{}, false, nil
 	}
-	// Separate optional leading system messages from user/assistant text messages
+	// Separate optional leading system messages from user/assistant text messages.
+	// Anthropic's request-system-layout-valid only accepts canonical "system" role
+	// here; "developer" must fall through to the VM so conversion/layout rules apply.
 	var systemParts []Value
 	msgStart := 0
 	for msgStart < len(request.Content) {
 		n := &request.Content[msgStart]
-		if n.Kind != MessageNode || (n.Role.raw != `"system"` && n.Role.raw != `"developer"`) {
+		if n.Kind != MessageNode || n.Role.raw != `"system"` {
 			break
 		}
 		if len(n.Children) != 1 || n.Children[0].Kind != TextNode || !n.Children[0].Payload.IsStringValue() ||
-			len(n.Cache) != 0 || len(n.Resources) != 0 || len(n.Attributes) != 0 || len(n.Metadata) != 0 {
+			hasUnsupportedAnthropicNodeMeta(*n) || hasUnsupportedAnthropicNodeMeta(n.Children[0]) {
 			return Value{}, false, nil
 		}
 		systemParts = append(systemParts, n.Children[0].Payload)
@@ -2785,7 +2822,7 @@ func NativeEncodeAnthropicRequest(ctx context.Context, compiled *Compiled, reque
 		n := &request.Content[i]
 		if n.Kind != MessageNode || (n.Role.raw != `"user"` && n.Role.raw != `"assistant"`) ||
 			len(n.Children) != 1 || n.Children[0].Kind != TextNode || !n.Children[0].Payload.IsStringValue() ||
-			len(n.Cache) != 0 || len(n.Resources) != 0 || len(n.Attributes) != 0 || len(n.Metadata) != 0 || len(n.ReasoningContent) != 0 {
+			hasUnsupportedAnthropicNodeMeta(*n) || hasUnsupportedAnthropicNodeMeta(n.Children[0]) {
 			return Value{}, false, nil
 		}
 		estBytes += 48 + len(n.Children[0].Payload.raw)
@@ -2873,12 +2910,12 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 	}
 	nodes := 1
 	var (
-		idVal, modelVal, stopReasonVal, textVal                 Value
-		modelSpan                                               [2]int
-		hasID, hasModel, hasType, hasRole, hasContent, hasUsage bool
-		inTok, outTok                                           int64
-		hasInTok, hasOutTok                                     bool
-		textBlockRaw                                            string
+		idVal, modelVal, stopReasonVal, textVal                             Value
+		modelSpan                                                           [2]int
+		hasID, hasModel, hasType, hasRole, hasStopSeq, hasContent, hasUsage bool
+		inTok, outTok                                                       int64
+		hasInTok, hasOutTok                                                 bool
+		textBlockRaw                                                        string
 	)
 	endPos, ok := nativeScanObjectFields(raw, 0, func(key string, vs, ve int) bool {
 		nodes++
@@ -2888,20 +2925,14 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 		vraw := raw[vs:ve]
 		switch key {
 		case "id":
-			if hasID {
-				return false
-			}
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
+			if hasID || !isNonEmptyPlainString(vraw) {
 				return false
 			}
 			nodes++
 			idVal = Value{raw: vraw}
 			hasID = true
 		case "model":
-			if hasModel {
-				return false
-			}
-			if _, ok := NativeUnwrapPlainString(vraw); !ok {
+			if hasModel || !isNonEmptyPlainString(vraw) {
 				return false
 			}
 			nodes++
@@ -2932,10 +2963,11 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 			nodes++
 			stopReasonVal = Value{raw: vraw}
 		case "stop_sequence":
-			if vraw != "null" {
+			if hasStopSeq || vraw != "null" {
 				return false
 			}
 			nodes++
+			hasStopSeq = true
 		case "content":
 			if hasContent || raw[vs] != '[' {
 				return false
@@ -3020,39 +3052,30 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 		}
 		return true
 	})
-	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasID || !hasModel || !hasType || !hasRole || !hasContent {
+	if !ok || skipJSONSpace(raw, endPos) != len(raw) || !hasID || !hasModel || !hasType || !hasRole || !hasContent || !hasUsage || !hasInTok || !hasOutTok {
 		return nil, false, nil
 	}
 
-	var usage *Usage
-	if hasUsage && (hasInTok || hasOutTok) {
-		usage = &Usage{}
-		if hasInTok {
-			usage.Input = &Counter{Count: inTok, Origin: ObservedCount}
-		}
-		if hasOutTok {
-			usage.Output = &Counter{Count: outTok, Origin: ObservedCount}
-		}
-		if hasInTok && hasOutTok {
-			usage.Total = &Counter{Count: inTok + outTok, Origin: InferredCount}
-		}
+	totalTok, sumOK := safeAddNonNegativeInt64(inTok, outTok)
+	if !sumOK {
+		return nil, false, nil
+	}
+	usage := &Usage{
+		Input:   &Counter{Count: inTok, Origin: ObservedCount},
+		Output:  &Counter{Count: outTok, Origin: ObservedCount},
+		Total:   &Counter{Count: totalTok, Origin: InferredCount},
+		Details: map[string]Counter{"uncached_input_tokens": {Count: inTok, Origin: ObservedCount}},
 	}
 	var attrs Object
-	if !stopReasonVal.IsZero() && stopReasonVal.raw != "null" {
+	if !stopReasonVal.IsZero() {
 		mapped := stopReasonVal
 		switch stopReasonVal.raw {
-		case `"end_turn"`:
+		case `"end_turn"`, `"stop_sequence"`:
 			mapped = StringValue("stop")
 		case `"max_tokens"`:
 			mapped = StringValue("length")
 		case `"tool_use"`:
 			mapped = StringValue("tool_calls")
-		case `"stop_sequence"`:
-			mapped = StringValue("stop")
-		case `"refusal"`:
-			mapped = StringValue("content_filter")
-		default:
-			return nil, false, nil
 		}
 		attrs = Object{"finishReason": mapped}
 	}
@@ -3093,7 +3116,7 @@ func NativeDecodeAnthropicResponse(ctx context.Context, compiled *Compiled, inpu
 			attrsCopy[k] = v
 		}
 	}
-	cleanAntRespConv := stopReasonVal.raw == `"end_turn"` && (!hasUsage || (hasInTok && hasOutTok))
+	cleanAntRespConv := stopReasonVal.raw == `"end_turn"`
 	resp.nativeProof = &nativeResponseProof{
 		sourceHash:         compiled.hash,
 		limits:             limits,
@@ -3384,7 +3407,7 @@ func nativeScanOpenAIChatTextDeltaWire(raw string) bool {
 			if ci >= ve || raw[ci] != '{' {
 				return false
 			}
-			var hasIdx, hasDelta bool
+			var hasIdx, hasFR, hasDelta bool
 			cEnd, cOk := nativeScanObjectFields(raw, ci, func(ck string, cvs, cve int) bool {
 				cv := raw[cvs:cve]
 				switch ck {
@@ -3394,9 +3417,10 @@ func nativeScanOpenAIChatTextDeltaWire(raw string) bool {
 					}
 					hasIdx = true
 				case "finish_reason":
-					if cv != "null" {
+					if hasFR || cv != "null" {
 						return false
 					}
+					hasFR = true
 				case "delta":
 					if hasDelta || raw[cvs] != '{' {
 						return false
@@ -4024,7 +4048,7 @@ func NativeEncodeAnthropicStreamEvent(ctx context.Context, compiled *Compiled, e
 		receiptKind = NativeReceiptAnthropicTextDelta
 		deliveryPath = anthropicTextDeltaPath
 	case nativeHasStringField(record.raw, "kind", "reasoning"):
-		if !event.CallID.IsZero() || nativeHasBoolField(record.raw, "isRedacted", true) || cfg.EncodeEntThinkingBlock < 0 {
+		if !event.CallID.IsZero() || cfg.EncodeEntThinkingBlock < 0 {
 			return nil, false, nil
 		}
 		prefix = `{"delta":{"thinking":`
@@ -4320,7 +4344,7 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 			if ci >= ve || raw[ci] != '{' {
 				return false
 			}
-			var hasIdx, hasDelta bool
+			var hasIdx, hasFR, hasDelta bool
 			cEnd, cOk := nativeScanObjectFields(raw, ci, func(ck string, cvs, cve int) bool {
 				cv := raw[cvs:cve]
 				switch ck {
@@ -4330,9 +4354,10 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 					}
 					hasIdx = true
 				case "finish_reason":
-					if cv != "null" {
+					if hasFR || cv != "null" {
 						return false
 					}
+					hasFR = true
 				case "delta":
 					if hasDelta || raw[cvs] != '{' {
 						return false
