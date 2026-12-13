@@ -153,3 +153,59 @@ test('agent stream coalesces bursty deltas per animation frame and flushes clean
   })
   await expect(page.getByText('Hello rAF coalesced world!')).toBeVisible()
 })
+
+test('agent session polling and overview minute tick pause while tab is hidden and refresh on return', async ({ page }) => {
+  let detailCalls = 0
+  const session = {
+    id: 'poll-1',
+    title: '隐藏页停轮询测试',
+    mode: 'create',
+    status: 'idle',
+    createdAt: '2026-12-04T08:00:00Z',
+    updatedAt: '2026-12-04T08:00:00Z',
+    settings: { modelSourceId: 'test', modelName: 'test-model' },
+  }
+  await page.addInitScript(() => {
+    localStorage.setItem('elysia-webui.panel-token', 'test-only-token')
+    localStorage.setItem('elysia-webui.theme', 'light')
+    let state: DocumentVisibilityState = 'visible'
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => state,
+    })
+    ;(window as Window & { setMockVisibility?: (next: DocumentVisibilityState) => void }).setMockVisibility = (next) => {
+      state = next
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+  })
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/sessions/poll-1')) {
+      detailCalls += 1
+      await route.fulfill({ json: { ok: true, data: { session, messages: [] } } })
+      return
+    }
+    const data = path.endsWith('/seq') ? { seq: 1 }
+      : path.endsWith('/agent/sessions') ? { items: [session] }
+        : path.endsWith('/agent/models') ? { items: [] }
+          : { items: [], total: 0 }
+    await route.fulfill({ json: { ok: true, data } })
+  })
+
+  await page.clock.install({ time: new Date('2026-12-04T08:00:00Z') })
+  await page.goto('/#/agent')
+  await page.locator('[role="button"]').filter({ has: page.getByText(session.title, { exact: true }) }).press('Enter')
+  await expect.poll(() => detailCalls).toBeGreaterThanOrEqual(1)
+
+  await page.evaluate(() => {
+    (window as Window & { setMockVisibility?: (next: DocumentVisibilityState) => void }).setMockVisibility?.('hidden')
+  })
+  const callsWhileHiddenStart = detailCalls
+  await page.clock.fastForward(45_000)
+  expect(detailCalls).toBe(callsWhileHiddenStart)
+
+  await page.evaluate(() => {
+    (window as Window & { setMockVisibility?: (next: DocumentVisibilityState) => void }).setMockVisibility?.('visible')
+  })
+  await expect.poll(() => detailCalls).toBeGreaterThan(callsWhileHiddenStart)
+})

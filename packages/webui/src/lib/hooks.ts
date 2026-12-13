@@ -34,20 +34,58 @@ export const defaultConfig: SWRConfiguration = {
   dedupingInterval: 2000,
 }
 
+const MINUTE_TICK_INTERVAL_MS = 15_000
+const MILLIS_PER_MINUTE = 60_000
+
+function currentMinuteTick(): number {
+  return Math.floor(Date.now() / MILLIS_PER_MINUTE)
+}
+
+/**
+ * 订阅页面可见性（Page Visibility API）。
+ * 标签页隐藏时返回 `false`，用于暂停后台轮询；从隐藏恢复可见时触发可选的 `onVisible` 回调。
+ */
+export function useIsPageVisible(onVisible?: () => void): boolean {
+  const [isVisible, setIsVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+  )
+  const onVisibleRef = useRef(onVisible)
+  onVisibleRef.current = onVisible
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const handleVisibilityChange = () => {
+      const nextVisible = document.visibilityState !== 'hidden'
+      setIsVisible(nextVisible)
+      if (nextVisible) onVisibleRef.current?.()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }, [])
+
+  return isVisible
+}
+
 /**
  * 每分钟推进一次的计数器。usage 查询窗口的 `to` 若只放在 useMemo 里，
  * SWR 刷新时会重放同一个闭包，窗口永远冻结在挂载（或上次改过滤器）那一刻。
- * 把该计数器加进 useMemo 依赖，查询 key 每分钟更新一次，窗口随时间前进。
+ * 把该计数器加进 useMemo 依赖，查询 key 每分钟更新一次，窗口随时间前进；
+ * 标签页隐藏时暂停推进，切回可见时立即对齐当前分钟。
  */
 export function useMinuteTick(): number {
-  const [tick, setTick] = useState(() => Math.floor(Date.now() / 60_000))
+  const [tick, setTick] = useState(currentMinuteTick)
+  const isVisible = useIsPageVisible(() => {
+    const next = currentMinuteTick()
+    setTick((prev) => (prev === next ? prev : next))
+  })
   useEffect(() => {
+    if (!isVisible) return
     const id = setInterval(() => {
-      const next = Math.floor(Date.now() / 60_000)
+      const next = currentMinuteTick()
       setTick((prev) => (prev === next ? prev : next))
-    }, 15_000)
+    }, MINUTE_TICK_INTERVAL_MS)
     return () => clearInterval(id)
-  }, [])
+  }, [isVisible])
   return tick
 }
 
@@ -132,24 +170,14 @@ const usageConfig: SWRConfiguration = {
 /** 登录后探测 usage 序号：原子计数，无 SQL。序号变化才重拉 KPI/日志/图表。
  *  标签页隐藏时暂停 2 s 轮询，切回可见时立即补刷一次。 */
 export function useUsageLive() {
-  const [visible, setVisible] = useState(
-    () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
-  )
+  const mutateRef = useRef<(() => Promise<unknown>) | undefined>()
+  const isVisible = useIsPageVisible(() => void mutateRef.current?.())
   const { data, mutate } = useSWR('usage-seq', () => api.usageSeq(), {
     ...defaultConfig,
-    refreshInterval: visible ? POLL.SEQ : 0,
+    refreshInterval: isVisible ? POLL.SEQ : 0,
     dedupingInterval: 1_000,
   })
-  useEffect(() => {
-    if (typeof document === 'undefined') return
-    const onVisibilityChange = () => {
-      const nextVisible = document.visibilityState !== 'hidden'
-      setVisible(nextVisible)
-      if (nextVisible) void mutate()
-    }
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
-  }, [mutate])
+  mutateRef.current = mutate
   const seq = data?.seq
   const prev = useRef<number | undefined>()
   useEffect(() => {

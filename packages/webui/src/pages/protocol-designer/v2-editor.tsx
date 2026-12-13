@@ -93,6 +93,12 @@ export function ProtocolV2Editor({
     initialSource ?? draft?.definition ?? EMPTY_DEFINITION,
   )
   const [draftHash, setDraftHash] = useState(draft?.hash ?? '')
+  useEffect(() => {
+    // Sync draft hash when the listing resolves asynchronously after mounting from Agent handoff.
+    if (draft?.hash && draftHash === '') {
+      setDraftHash(draft.hash)
+    }
+  }, [draft?.hash, draftHash])
   const [tab, setTab] = useState('basic')
   const [isBusy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -405,7 +411,7 @@ export function ProtocolV2Editor({
       >
         <fieldset disabled={isBusy} className="min-w-0 space-y-5 pt-1">
           {tab === 'basic' && (
-            <div className="space-y-5">
+            <fieldset disabled={isLegacy} className="min-w-0 space-y-5">
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {[
                   ['id', '协议 ID'],
@@ -461,7 +467,7 @@ export function ProtocolV2Editor({
                   每个方向只连接本协议与大自在天核心。映射与样例必须证明所声明的能力，新增能力后重新验证才能启用。
                 </p>
               </fieldset>
-            </div>
+            </fieldset>
           )}
 
           {sectionNames.map(
@@ -471,7 +477,7 @@ export function ProtocolV2Editor({
                   <div className="flex flex-wrap items-end gap-3">
                     <label className="space-y-1 text-xs font-medium text-foreground">
                       <span className="block">导入 {key}.json</span>
-                      <Input type="file" accept=".json,application/json" aria-label={`导入 ${key}.json`}
+                      <Input type="file" accept=".json,application/json" aria-label={`导入 ${key}.json`} disabled={isLegacy}
                         onChange={(event) => {
                           const file = event.target.files?.[0]
                           event.target.value = ''
@@ -529,6 +535,7 @@ export function ProtocolV2Editor({
                       aria-label={`${label} JSON`}
                       rows={16}
                       className="font-mono text-xs leading-relaxed"
+                      disabled={isLegacy}
                       value={sectionSource(key)}
                       onChange={(event) => editSection(key, event.target.value)}
                     />
@@ -555,7 +562,7 @@ export function ProtocolV2Editor({
           )}
 
           {tab === 'json' && (
-            <div className="space-y-2">
+            <fieldset disabled={isLegacy} className="min-w-0 space-y-2">
               <label className="block text-xs font-medium text-foreground">
                 导入完整协议 JSON
                 <Input type="file" accept=".json,application/json" aria-label="导入完整协议 JSON"
@@ -587,7 +594,7 @@ export function ProtocolV2Editor({
               {focusPath && (
                 <p className="font-mono text-xs text-muted-foreground">定位：{focusPath}</p>
               )}
-            </div>
+            </fieldset>
           )}
 
           <ProtocolPreview source={source} schema={schema} isActive={tab === 'preview'}

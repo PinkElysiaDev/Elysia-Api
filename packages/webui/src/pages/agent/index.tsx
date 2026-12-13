@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useConfirm } from "@/components/ui/confirm-dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { PageHeader } from "@/components/page-header";
-import { POLL } from "@/lib/hooks";
+import { POLL, useIsPageVisible } from "@/lib/hooks";
 import useSWR from "swr";
 import {
   clearAgentMessages,
@@ -144,25 +144,32 @@ export function AgentPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** 会话列表轻轮询：运行中状态可感知（断连后回来能看到轮次结束）。 */
+  const isPageVisible = useIsPageVisible(() => {
+    if (live.running) {
+      void mutateSessions();
+    } else if (activeId && !isSavingSettings) {
+      void refreshSession(activeId);
+    }
+  });
+
+  /** 会话列表轻轮询：运行中状态可感知（断连后回来能看到轮次结束）；标签页隐藏时暂停。 */
   useEffect(() => {
-    if (!live.running) return;
+    if (!live.running || !isPageVisible) return;
     const timer = window.setInterval(
       () => void mutateSessions(),
       POLL.AGENT_SESSION_FAST,
     );
     return () => window.clearInterval(timer);
-  }, [live.running, mutateSessions]);
+  }, [live.running, isPageVisible, mutateSessions]);
 
   /** 外部更新轮询：MCP/A2A/插件等远程面驱动的轮次不经过本页的 SSE，
    *  消息与待批动作只落库不推送——打开中的会话定时拉取详情感知它们
    *  （refreshSession 会顺带触发审批卡回灌）。自己的轮次走 SSE，跳过
    *  轮询以免全量替换与流式 append 竞争；远程在跑（会话 running）时
-   *  加速到快档。依赖布尔而非原始 status：会话详情从「加载中」落到
-   *  'idle' 时布尔不变，定时器不会因此被拆掉重排（15s 档永不触发）。 */
+   *  加速到快档；标签页隐藏时暂停，切回可见立即补刷。 */
   const isSessionRunning = session?.status === "running";
   useEffect(() => {
-    if (!activeId || live.running || isSavingSettings) return;
+    if (!activeId || live.running || isSavingSettings || !isPageVisible) return;
     const interval = isSessionRunning
       ? POLL.AGENT_SESSION_FAST
       : POLL.AGENT_SESSION_IDLE;
@@ -170,7 +177,7 @@ export function AgentPage() {
       void refreshSession(activeId);
     }, interval);
     return () => window.clearInterval(timer);
-  }, [activeId, live.running, isSavingSettings, isSessionRunning, refreshSession]);
+  }, [activeId, live.running, isSavingSettings, isSessionRunning, isPageVisible, refreshSession]);
 
   /** 切换会话：收起任务资料，重置轮次定位。 */
   useEffect(() => {

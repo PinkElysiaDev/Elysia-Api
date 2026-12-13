@@ -5,6 +5,7 @@ import { PageHeader } from '@/components/page-header'
 import { RoleWatermark } from '@/components/role-watermark'
 import { EmptyState, LoadingState } from '@/components/ui/states'
 import { Button } from '@/components/ui/button'
+import { useToast } from '@/components/ui/use-toast'
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { protocolAPI, parseProtocolPackage, type EnabledProtocol, type ProtocolDraft, type ProtocolListing, type ProtocolSchema } from '@/lib/protocol-v2'
 import { protocolLabel } from '@/lib/protocol'
@@ -61,6 +62,7 @@ function MigratedPill({ show }: { show: boolean }) {
 export function ProtocolDesignerPage() {
   const navigate = useNavigate()
   const location = useLocation()
+  const toast = useToast()
   const { data: protocols = [], mutate: refreshProtocols } = useEnabledProtocols()
   const [schema, setSchema] = useState<ProtocolSchema>()
   const [listing, setListing] = useState<ProtocolListing>()
@@ -86,23 +88,30 @@ export function ProtocolDesignerPage() {
   /** 预置只读：复制为派生 ID 的可编辑草稿（名称加副本后缀）。 */
   const copyPreset = useCallback(
     async (id: string) => {
-      const revisions = await protocolAPI.revisions(id)
-      const latest = revisions.find(
-        (revision) =>
-          revision.hash === listing?.active.find((entry) => entry.protocolId === id)?.revisionHash,
-      )
-      if (!latest) return
-      const document = parseProtocolPackage(latest.definition)
-      const taken = new Set(listing?.drafts.map((draft) => draft.protocolId) ?? [])
-      let candidate = `${id}-copy`
-      for (let index = 1; taken.has(candidate); index += 1) candidate = `${id}-copy-${index}`
-      const source = new ProtocolDocument(document.set('/spec/id', JSON.stringify(candidate))).set(
-        '/spec/name',
-        JSON.stringify(`${JSON.parse(document.read('/spec/name')!)}（副本）`),
-      )
-      setSelection({ source })
+      try {
+        const revisions = await protocolAPI.revisions(id)
+        const latest = revisions.find(
+          (revision) =>
+            revision.hash === listing?.active.find((entry) => entry.protocolId === id)?.revisionHash,
+        )
+        if (!latest) return
+        const document = parseProtocolPackage(latest.definition)
+        const taken = new Set(listing?.drafts.map((draft) => draft.protocolId) ?? [])
+        let candidate = `${id}-copy`
+        for (let index = 1; taken.has(candidate); index += 1) candidate = `${id}-copy-${index}`
+        const source = new ProtocolDocument(document.set('/spec/id', JSON.stringify(candidate))).set(
+          '/spec/name',
+          JSON.stringify(`${JSON.parse(document.read('/spec/name')!)}（副本）`),
+        )
+        setError('')
+        setSelection({ source })
+      } catch (failure) {
+        const message = failure instanceof Error ? failure.message : String(failure)
+        setError(message)
+        toast.error('复制预置失败', message)
+      }
     },
-    [listing],
+    [listing, toast],
   )
 
   useEffect(() => {

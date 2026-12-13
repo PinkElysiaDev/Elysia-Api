@@ -276,6 +276,13 @@ test('legacy import is refused and a skipped legacy draft stays read-only', asyn
   await expect(page.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '检查定义', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '离线验证', exact: true })).toBeDisabled()
+  await expect(page.getByLabel('名称', { exact: true })).toBeDisabled()
+  await page.getByRole('tab', { name: '核心映射 mapping.json', exact: true }).click()
+  await expect(page.getByLabel('导入 mapping.json', { exact: true })).toBeDisabled()
+  await expect(page.getByRole('textbox', { name: '核心映射 mapping.json JSON', exact: true })).toBeDisabled()
+  await page.getByRole('tab', { name: '完整 JSON', exact: true }).click()
+  await expect(page.getByLabel('导入完整协议 JSON', { exact: true })).toBeDisabled()
+  await expect(page.getByRole('textbox', { name: '完整协议 JSON', exact: true })).toBeDisabled()
   await page.getByRole('tab', { name: '转换预览', exact: true }).click()
   await expect(page.getByRole('button', { name: '运行转换预览', exact: true })).toBeDisabled()
   await expect(page.getByRole('button', { name: '验证协议组合', exact: true })).toBeDisabled()
@@ -294,6 +301,65 @@ test('legacy import is refused and a skipped legacy draft stays read-only', asyn
   ])
   expect(writes).toBe(0)
   expect(migrations).toBe(0)
+})
+
+test('async matched draft hash syncs into ProtocolV2Editor so saving sends real If-Match', async ({ page }) => {
+  const id = 'handoff-proto'
+  const existingHash = 'e'.repeat(64)
+  const definition = JSON.stringify({
+    schemaVersion: 5,
+    spec: { id, name: 'Handoff', version: '1', family: 'synthetic', wireVersion: '1', documents: {}, operations: {} },
+    mapping: { coreVersion: 2, dslVersion: 3, capabilities: {}, directions: {}, operations: {}, native: { preserve: false }, samples: [] },
+  })
+  const agentSession = {
+    id: 'handoff-session',
+    title: 'Agent 草稿跳转测试',
+    mode: 'create',
+    status: 'idle',
+    draftConfig: definition,
+    createdAt: '2026-12-04T08:00:00Z',
+    updatedAt: '2026-12-04T08:00:00Z',
+    settings: { modelSourceId: 'test', modelName: 'test-model' },
+  }
+  let capturedIfMatch: string | undefined
+  await page.addInitScript(() => localStorage.setItem('elysia-webui.panel-token', 'test-only'))
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/agent/sessions')) {
+      await route.fulfill({ json: { ok: true, data: { items: [agentSession] } } })
+      return
+    }
+    if (path.endsWith('/agent/sessions/handoff-session')) {
+      await route.fulfill({ json: { ok: true, data: { session: agentSession, messages: [] } } })
+      return
+    }
+    if (path.endsWith('/protocols/schema')) {
+      await route.fulfill({ json: { ok: true, data: { compilerVersion: '3.0.0', packageVersion: 5, dslVersion: 3, directions: [], capabilities: [], mappingOperations: [] } } })
+      return
+    }
+    if (path.endsWith('/protocols')) {
+      const draft = `{"protocolId":"${id}","hash":"${existingHash}","definition":${definition},"updatedAt":"2026-12-04T08:00:00Z"}`
+      await route.fulfill({ contentType: 'application/json', body: `{"ok":true,"data":{"drafts":[${draft}],"active":[],"loaded":{},"presets":[],"runtimeReady":true}}` })
+      return
+    }
+    if (path.endsWith(`/${id}/draft`) && route.request().method() === 'PUT') {
+      capturedIfMatch = route.request().headers()['if-match']
+      const nextHash = 'f'.repeat(64)
+      const body = route.request().postData() ?? definition
+      await route.fulfill({ contentType: 'application/json', body: `{"ok":true,"data":{"draft":{"protocolId":"${id}","hash":"${nextHash}","definition":${body},"updatedAt":"2026-12-04T08:01:00Z"},"issues":[]}}` })
+      return
+    }
+    await route.fulfill({ json: { ok: true, data: { items: [], seq: 1 } } })
+  })
+
+  await page.goto('/#/agent')
+  await page.locator('[role="button"]').filter({ has: page.getByText(agentSession.title, { exact: true }) }).press('Enter')
+  await page.getByRole('button', { name: '协议草稿', exact: true }).click()
+  await page.getByRole('button', { name: '在协议设计器中打开' }).click()
+  await expect(page.getByRole('heading', { name: id, exact: true })).toBeVisible()
+  await expect(page.getByText('草稿已保存')).toBeVisible()
+  await page.getByRole('button', { name: '保存草稿', exact: true }).click()
+  await expect.poll(() => capturedIfMatch).toBe(existingHash)
 })
 
 test('browser creates, verifies, previews, activates and rolls back through the real protocol service', async ({ page, request }) => {

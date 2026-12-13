@@ -183,10 +183,10 @@ function reduce(
         ...state,
         running: false,
         statusText: "",
-        // 出错路径引擎会把部分终稿落库（turn_done 随后触发刷新），live 文本
-        // 同样让位给落库行，避免双份。
+        // 出错路径引擎会把部分终稿落库，live 文本与工具卡片统一让位给落库行，避免残留或双份。
         text: "",
         reasoning: "",
+        toolCards: [],
         error: {
           text: event.text ?? "未知错误",
           retryable: event.retryable ?? false,
@@ -308,6 +308,7 @@ export function useAgentStream(
           }, 50);
         }
       };
+      let hasSeenTerminalEvent = false;
       streamAgentEvents(
         `/api/admin/agent/sessions/${sessionId}${path}`,
         body,
@@ -332,9 +333,18 @@ export function useAgentStream(
           // 事件。所有带消息的事件都即时并入时间线，不能等 turn_done 刷新。
           if (event.message) optionsRef.current.onMessage?.(event);
           if (
+            event.type === "turn_done" ||
+            event.type === "error" ||
+            event.type === "approval_required"
+          ) {
+            hasSeenTerminalEvent = true;
+          }
+          if (
             event.type === "draft_updated" ||
             event.type === "plan_updated" ||
-            event.type === "turn_done"
+            event.type === "turn_done" ||
+            event.type === "error" ||
+            event.type === "approval_required"
           ) {
             optionsRef.current.onSessionDirty?.();
           }
@@ -353,6 +363,7 @@ export function useAgentStream(
       ).catch((err: unknown) => {
         if (!isCurrent()) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
+        hasSeenTerminalEvent = true;
         const pending = takePendingDeltas();
         setLive((state) => {
           if (!isCurrent()) return state;
@@ -362,6 +373,7 @@ export function useAgentStream(
                 ...merged,
                 running: false,
                 statusText: "",
+                toolCards: [],
                 error: {
                   text: err instanceof Error ? err.message : "连接中断",
                   retryable: true,
@@ -373,8 +385,8 @@ export function useAgentStream(
       }).then(() => {
         if (!isCurrent()) return;
         const pending = takePendingDeltas();
-        // 兜底：流结束（reader done / 连接断）但没收到 turn_done/error 终态
-        // 时也必须退出 running，否则界面永卡「进行中」。
+        // 兜底：流结束（reader done / 连接断）但没收到 turn_done/error/approval 终态
+        // 时也必须退出 running 并触发会话刷新，避免界面永卡「进行中」或漏同步落库消息。
         setLive((state) => {
           if (!isCurrent()) return state;
           const merged = applyPendingDeltas(state, pending);
@@ -382,6 +394,9 @@ export function useAgentStream(
             ? { ...merged, running: false, statusText: "", toolCards: [] }
             : merged;
         });
+        if (!hasSeenTerminalEvent) {
+          optionsRef.current.onSessionDirty?.();
+        }
       });
     },
     [sessionId, cancelScheduledFlush, takePendingDeltas],
