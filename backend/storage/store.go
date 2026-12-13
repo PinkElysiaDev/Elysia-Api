@@ -58,6 +58,7 @@ func OpenWithLogPath(path, logPath string, key []byte) (*Store, error) {
 		return nil, err
 	}
 	store := &Store{db: db, codec: codec, path: path}
+	store.continuationFlushedAt.Store(time.Now().UnixNano())
 	if err := store.checkSchema(context.Background()); err != nil {
 		db.Close()
 		return nil, err

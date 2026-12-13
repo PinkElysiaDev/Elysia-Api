@@ -265,6 +265,57 @@ func TestPruneLogBatchWithStateRefreshesOnConcurrentWriteAndSharedMedia(t *testi
 	}
 }
 
+func TestPruneLogBatchWithStateRollbackLeavesStateUnchanged(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "prune_rollback.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 6 {
+		ts := base.Add(time.Duration(i) * time.Second)
+		if err := s.SaveUsageRecordJSON(ctx, []byte(`{"ok":true}`), UsageLogItem{RequestID: fmt.Sprintf("r-%d", i), StartedAt: ts}, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var state LogPruneState
+	deleted, err := s.PruneLogBatchWithState(ctx, false, LogPrunePolicy{MaxRecords: 4}, &state)
+	if err != nil || deleted.ByRecords != 2 {
+		t.Fatalf("initial prune: deleted=%+v err=%v", deleted, err)
+	}
+	savedState := state
+	savedSeq := s.LogStore.usageWriteSeq.Load()
+
+	// Force DELETE inside withTx to fail and roll back; state and writeSeq must remain untouched.
+	if _, err := s.LogStore.db.ExecContext(ctx, `CREATE TRIGGER fail_usage_delete BEFORE DELETE ON usage_records BEGIN SELECT RAISE(ABORT, 'simulated delete failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PruneLogBatchWithState(ctx, false, LogPrunePolicy{MaxRecords: 1}, &state); err == nil {
+		t.Fatal("expected prune failure from trigger")
+	}
+	if state != savedState {
+		t.Fatalf("state mutated on rollback: got %+v, want %+v", state, savedState)
+	}
+	if gotSeq := s.LogStore.usageWriteSeq.Load(); gotSeq != savedSeq {
+		t.Fatalf("usageWriteSeq mutated on rollback: got %d, want %d", gotSeq, savedSeq)
+	}
+
+	// Dropping the failing trigger allows the next batch to prune cleanly using the preserved state.
+	if _, err := s.LogStore.db.ExecContext(ctx, `DROP TRIGGER fail_usage_delete`); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err = s.PruneLogBatchWithState(ctx, false, LogPrunePolicy{MaxRecords: 1}, &state)
+	if err != nil || deleted.ByRecords != 3 {
+		t.Fatalf("post-recovery prune: deleted=%+v err=%v", deleted, err)
+	}
+	if gotSeq := s.LogStore.usageWriteSeq.Load(); gotSeq != savedSeq+1 {
+		t.Fatalf("usageWriteSeq after successful prune = %d, want %d", gotSeq, savedSeq+1)
+	}
+}
+
 func BenchmarkPruneLogBatchMultiBatch(b *testing.B) {
 	ctx := context.Background()
 	const totalRows = 3000

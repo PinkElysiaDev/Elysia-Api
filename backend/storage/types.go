@@ -19,7 +19,9 @@ type Store struct {
 	closeOnce  sync.Once
 	closeErr   error
 	// continuationHits and continuationMisses count lookups in memory between
-	// flushes; see FindContinuation.
+	// flushes; continuationFlushMu serializes DB flushes and stats reads so
+	// ContinuationStats never observes a partially flushed window.
+	continuationFlushMu                                         sync.Mutex
 	continuationHits, continuationMisses, continuationFlushedAt atomic.Int64
 }
 

@@ -210,6 +210,9 @@ func (s *Store) ReplaceSourceModels(ctx context.Context, source ModelSource, mod
 		return err
 	}
 	defer tx.Rollback()
+	if err := cascadeRemovedSourceModels(ctx, tx, source.ID, models); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM models WHERE source_id = ?`, source.ID); err != nil {
 		return err
 	}
@@ -231,6 +234,55 @@ func (s *Store) ReplaceSourceModels(ctx context.Context, source ModelSource, mod
 		}
 	}
 	return s.commitConversion(ctx, tx)
+}
+
+func cascadeRemovedSourceModels(ctx context.Context, tx *sql.Tx, sourceID string, replacement []Model) error {
+	kept := make(map[string]struct{}, len(replacement))
+	for _, model := range replacement {
+		kept[model.ID] = struct{}{}
+	}
+	if len(kept) == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM model_group_models WHERE source_id = ?`, sourceID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM protocol_bindings WHERE json_extract(binding, '$.sourceId') = ? AND json_extract(binding, '$.kind') = 'model'`, sourceID)
+		return err
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id FROM models WHERE source_id = ? `+
+			`UNION SELECT model_id FROM model_group_models WHERE source_id = ? `+
+			`UNION SELECT json_extract(binding, '$.modelId') FROM protocol_bindings WHERE json_extract(binding, '$.sourceId') = ? AND json_extract(binding, '$.kind') = 'model'`,
+		sourceID, sourceID, sourceID)
+	if err != nil {
+		return err
+	}
+	var staleIDs []string
+	for rows.Next() {
+		var id sql.NullString
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		if id.Valid && id.String != "" {
+			if _, ok := kept[id.String]; !ok {
+				staleIDs = append(staleIDs, id.String)
+			}
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, id := range staleIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM model_group_models WHERE model_id = ? AND source_id = ?`, id, sourceID); err != nil {
+			return err
+		}
+		if _, err := deleteModelBindings(ctx, tx, sourceID, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // firstEffectiveKey 返回源的首个有效 key（多 key 时取第一个启用项，单 key 即 APIKey），

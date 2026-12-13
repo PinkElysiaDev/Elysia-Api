@@ -392,24 +392,35 @@ func (s *Store) countContinuation(hit bool) {
 	} else {
 		s.continuationMisses.Add(1)
 	}
-	if time.Since(time.Unix(0, s.continuationFlushedAt.Load())) >= continuationFlushInterval {
-		_ = s.FlushContinuationTotals(context.Background())
+	last := s.continuationFlushedAt.Load()
+	now := time.Now().UnixNano()
+	if now-last < int64(continuationFlushInterval) {
+		return
+	}
+	if !s.continuationFlushedAt.CompareAndSwap(last, now) {
+		return
+	}
+	if err := s.FlushContinuationTotals(context.Background()); err != nil {
+		// Restore the previous timestamp on failure so a subsequent lookup retries.
+		s.continuationFlushedAt.CompareAndSwap(now, last)
 	}
 }
 
 // FlushContinuationTotals adds the pending lookup counters to the stored ones.
 func (s *Store) FlushContinuationTotals(ctx context.Context) error {
-	hits, misses := s.continuationHits.Swap(0), s.continuationMisses.Swap(0)
+	s.continuationFlushMu.Lock()
+	defer s.continuationFlushMu.Unlock()
+	hits, misses := s.continuationHits.Load(), s.continuationMisses.Load()
 	if hits == 0 && misses == 0 {
 		return nil
 	}
 	s.continuationFlushedAt.Store(time.Now().UnixNano())
-	_, err := s.db.ExecContext(ctx, "UPDATE continuation_totals SET hits=hits+?,misses=misses+? WHERE id=1", hits, misses)
-	if err != nil {
-		s.continuationHits.Add(hits)
-		s.continuationMisses.Add(misses)
+	if _, err := s.db.ExecContext(ctx, "UPDATE continuation_totals SET hits=hits+?,misses=misses+? WHERE id=1", hits, misses); err != nil {
+		return err
 	}
-	return err
+	s.continuationHits.Add(-hits)
+	s.continuationMisses.Add(-misses)
+	return nil
 }
 
 func (s *Store) ContinuationStats(ctx context.Context) (map[string]int64, error) {
@@ -420,12 +431,14 @@ func (s *Store) ContinuationStats(ctx context.Context) (map[string]int64, error)
 	if err != nil {
 		return out, err
 	}
+	s.continuationFlushMu.Lock()
 	var hits, misses, evicted int64
 	err = s.db.QueryRowContext(ctx, "SELECT hits,misses,evicted FROM continuation_totals WHERE id=1").Scan(&hits, &misses, &evicted)
 	if err == nil {
 		hits += s.continuationHits.Load()
 		misses += s.continuationMisses.Load()
 	}
+	s.continuationFlushMu.Unlock()
 	out["hits"], out["misses"], out["evicted"] = hits, misses, evicted
 	return out, err
 }

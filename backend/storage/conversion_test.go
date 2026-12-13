@@ -4,6 +4,8 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -218,5 +220,132 @@ func TestContinuationLookupTotalsFlushOnClose(t *testing.T) {
 	stats, err = s.ContinuationStats(t.Context())
 	if err != nil || stats["misses"] != 3 {
 		t.Fatalf("misses not flushed on close: %v, %v", stats, err)
+	}
+}
+
+func TestContinuationStatsMonotonicUnderConcurrentFlushes(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "monotonic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Fresh store must initialize continuationFlushedAt so the very first lookup does not flush synchronously.
+	if s.continuationFlushedAt.Load() == 0 {
+		t.Fatal("continuationFlushedAt was not initialized on Open")
+	}
+
+	const totalLookups = 200
+	var done atomic.Bool
+	var dipped atomic.Bool
+	var wg sync.WaitGroup
+
+	// Concurrent stats reader asserting strict monotonicity across live flushes.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var prevHits, prevMisses int64
+		for !done.Load() {
+			stats, err := s.ContinuationStats(t.Context())
+			if err != nil {
+				continue
+			}
+			if stats["hits"] < prevHits || stats["misses"] < prevMisses {
+				dipped.Store(true)
+			}
+			prevHits, prevMisses = stats["hits"], stats["misses"]
+		}
+	}()
+
+	// Concurrent flushers racing with countContinuation.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for !done.Load() {
+			_ = s.FlushContinuationTotals(t.Context())
+		}
+	}()
+
+	for i := range totalLookups {
+		s.countContinuation(i%2 == 0)
+		if i%20 == 0 {
+			_ = s.FlushContinuationTotals(t.Context())
+		}
+	}
+	done.Store(true)
+	wg.Wait()
+
+	if dipped.Load() {
+		t.Fatal("ContinuationStats dipped during concurrent FlushContinuationTotals")
+	}
+	if err := s.FlushContinuationTotals(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := s.ContinuationStats(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats["hits"] != totalLookups/2 || stats["misses"] != totalLookups/2 {
+		t.Fatalf("final stats = %v, want hits=%d misses=%d", stats, totalLookups/2, totalLookups/2)
+	}
+}
+
+func TestReplaceSourceModelsCascadesRemovedGroupRefsAndBindings(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "replace_cascade.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	source := ModelSource{ID: "s1", Name: "src", Enabled: true}
+	if err := s.UpsertSource(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceSourceModels(ctx, source, []Model{
+		{ID: "keep", SourceID: "s1", Name: "keep", Enabled: true},
+		{ID: "drop", SourceID: "s1", Name: "drop", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateGroup(ctx, ModelGroup{ID: "g1", Name: "grp", Enabled: true, Models: []string{"s1:keep", "s1:drop"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []ProtocolBinding{
+		{Kind: "source", SourceID: "s1"},
+		{Kind: "model", SourceID: "s1", ModelID: "keep"},
+		{Kind: "model", SourceID: "s1", ModelID: "drop"},
+	} {
+		if err := s.SaveProtocolBinding(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.ReplaceSourceModels(ctx, source, []Model{
+		{ID: "keep", SourceID: "s1", Name: "keep", Enabled: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	groups, err := s.ListGroups(ctx)
+	if err != nil || len(groups) != 1 {
+		t.Fatalf("ListGroups: %v %+v", err, groups)
+	}
+	if len(groups[0].Models) != 1 || groups[0].Models[0] != "s1:keep" {
+		t.Fatalf("group models after replace = %v, want [s1:keep]", groups[0].Models)
+	}
+	bindings, err := s.ListProtocolBindings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBindings := map[BindingKey]bool{}
+	for _, b := range bindings {
+		gotBindings[b.Key()] = true
+	}
+	if gotBindings[BindingKey{Kind: "model", SourceID: "s1", ModelID: "drop"}] {
+		t.Fatal("removed model binding survived ReplaceSourceModels")
+	}
+	if !gotBindings[BindingKey{Kind: "model", SourceID: "s1", ModelID: "keep"}] || !gotBindings[BindingKey{Kind: "source", SourceID: "s1"}] {
+		t.Fatalf("kept model or source binding was deleted: %v", gotBindings)
 	}
 }

@@ -124,11 +124,12 @@ func (d LogDeleted) Total() int { return d.ByTTL + d.ByRecords + d.ByContent }
 // between batches, subsequent batches skip the full-table count/sum scan while
 // keeping exact byte-level quota decisions.
 type LogPruneState struct {
-	initialized bool
-	writeSeq    uint64
-	count       int64
-	bytes       int64
-	hasMedia    bool
+	initialized     bool
+	writeSeq        uint64
+	count           int64
+	bytes           int64
+	hasMedia        bool
+	trackAssetBytes bool
 }
 
 // PruneLogBatch makes decisions from exact content bytes, not database pages or
@@ -150,11 +151,17 @@ func (s *LogStore) PruneLogBatchWithState(ctx context.Context, system bool, poli
 		table, key, stamp = "system_logs", "id", "created_ms"
 		seqCounter = &s.systemWriteSeq
 	}
+	trackAssetBytes := !system && policy.MaxContentBytes > 0
+	var (
+		nextState LogPruneState
+		curSeq    uint64
+		didDelete bool
+	)
 	err := withTx(ctx, s.db, func(tx *sql.Tx) error {
-		curSeq := seqCounter.Load()
+		curSeq = seqCounter.Load()
 		var count, bytes int64
 		var hasMedia bool
-		if state != nil && state.initialized && state.writeSeq == curSeq {
+		if state != nil && state.initialized && state.writeSeq == curSeq && state.trackAssetBytes == trackAssetBytes {
 			count, bytes, hasMedia = state.count, state.bytes, state.hasMedia
 		} else {
 			if err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(content_bytes),0) FROM `+table).Scan(&count, &bytes); err != nil {
@@ -170,9 +177,7 @@ func (s *LogStore) PruneLogBatchWithState(ctx context.Context, system bool, poli
 			}
 		}
 		if policy.CutoffMS == 0 && (policy.MaxRecords == 0 || count <= policy.MaxRecords) && (policy.MaxContentBytes == 0 || bytes <= policy.MaxContentBytes) {
-			if state != nil {
-				*state = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia}
-			}
+			nextState = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia, trackAssetBytes: trackAssetBytes}
 			return nil
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT `+key+`,content_bytes,`+stamp+` FROM `+table+` ORDER BY `+stamp+`,`+key+` LIMIT ?`, logPruneBatchSize)
@@ -198,9 +203,7 @@ func (s *LogStore) PruneLogBatchWithState(ctx context.Context, system bool, poli
 			return err
 		}
 		if len(batch) == 0 {
-			if state != nil {
-				*state = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia}
-			}
+			nextState = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia, trackAssetBytes: trackAssetBytes}
 			return nil
 		}
 
@@ -210,7 +213,7 @@ func (s *LogStore) PruneLogBatchWithState(ctx context.Context, system bool, poli
 		var refsByReq map[string][]string
 		var assetSize map[string]int64
 		var assetRemRefs map[string]int
-		if !system && hasMedia && policy.MaxContentBytes > 0 {
+		if trackAssetBytes && hasMedia {
 			args := make([]any, len(batch))
 			for i, c := range batch {
 				args[i] = c.id
@@ -278,14 +281,24 @@ func (s *LogStore) PruneLogBatchWithState(ctx context.Context, system bool, poli
 			if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+key+` IN (`+sqlPlaceholders(len(deleteIDs))+`)`, deleteIDs...); err != nil {
 				return err
 			}
+			didDelete = true
 		}
-		if state != nil {
-			*state = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia}
-		}
+		nextState = LogPruneState{initialized: true, writeSeq: curSeq, count: count, bytes: bytes, hasMedia: hasMedia, trackAssetBytes: trackAssetBytes}
 		return nil
 	})
 	if err != nil {
 		return LogDeleted{}, err
+	}
+	if didDelete {
+		if seqCounter.CompareAndSwap(curSeq, curSeq+1) {
+			nextState.writeSeq = curSeq + 1
+		} else {
+			seqCounter.Add(1)
+			nextState.initialized = false
+		}
+	}
+	if state != nil {
+		*state = nextState
 	}
 	return deleted, nil
 }
