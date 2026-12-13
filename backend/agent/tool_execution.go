@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"runtime/debug"
 	"time"
@@ -18,7 +19,11 @@ const (
 	toolProgressInterval    = 5 * time.Second
 	toolResultRecordTimeout = 5 * time.Second
 	// DefaultToolTimeoutMs bounds tools without an explicit execution timeout.
-	DefaultToolTimeoutMs = 120_000
+	DefaultToolTimeoutMs    = 120_000
+	toolErrorTurnCanceled   = "turn_canceled"
+	toolErrorTurnTimedOut   = "turn_timed_out"
+	toolSummaryTurnCanceled = "轮次已取消，未执行此工具调用"
+	toolSummaryTurnTimedOut = "轮次已超时，未执行此工具调用"
 )
 
 // denyKind 区分拒绝语义：unknown 保留参数与专用错误码（模型才能发现拼错
@@ -46,8 +51,11 @@ const (
 func (e *Engine) executeCalls(ctx context.Context, sessionID string, session *Session, conversation *[]conversationTurn, calls []FunctionCall, reason string, approvedIDs map[string]bool, events chan Event) (bool, error) {
 	index := 0
 	for index < len(calls) {
-		// A stopped or timed-out turn must not start the next tool of the batch.
+		// A stopped or timed-out turn must not start the next tool of the batch,
+		// but must still persist synthetic results for remaining calls so the
+		// assistant tool_calls history stays paired for subsequent turns.
 		if err := ctx.Err(); err != nil {
+			e.recordCanceledRemainingCalls(ctx, sessionID, conversation, calls[index:], events)
 			return false, err
 		}
 		call := calls[index]
@@ -88,6 +96,33 @@ func (e *Engine) executeCalls(ctx context.Context, sessionID string, session *Se
 		index = end
 	}
 	return false, nil
+}
+
+// recordCanceledRemainingCalls 为因轮次取消/超时而跳过执行的同批剩余调用
+// 持久化合成失败结果，避免历史里残留未配对的 tool_call 导致后续轮次 400。
+func (e *Engine) recordCanceledRemainingCalls(ctx context.Context, sessionID string, conversation *[]conversationTurn, remaining []FunctionCall, events chan Event) {
+	if len(remaining) == 0 {
+		return
+	}
+	code, summary := toolErrorTurnCanceled, toolSummaryTurnCanceled
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		code, summary = toolErrorTurnTimedOut, toolSummaryTurnTimedOut
+	}
+	recordCtx, stopRecord := context.WithTimeout(context.WithoutCancel(ctx), toolResultRecordTimeout)
+	defer stopRecord()
+	for _, call := range remaining {
+		encoded, _ := sonic.ConfigStd.Marshal(map[string]string{"error": code, "message": summary})
+		info := ToolResultInfo{
+			CallID:  call.ID,
+			Name:    call.Name,
+			Input:   call.Arguments,
+			OK:      false,
+			Summary: summary,
+			Data:    encoded,
+		}
+		stored := e.persistToolResult(recordCtx, sessionID, info, events)
+		e.appendToolOutput(conversation, stored, e.modelLimitFor(call.Name))
+	}
 }
 
 // canRunParallelCall 报告调用能否并入当前并行组：必须存在、非门控且声明

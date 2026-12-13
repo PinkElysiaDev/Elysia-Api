@@ -1460,7 +1460,8 @@ func hasTestToolCall(nodes []protocol.Node) bool {
 	return false
 }
 
-// 轮次被取消后，这一批里剩下的工具不再启动，并把取消原因交给调用方。
+// 轮次被取消后，这一批里剩下的工具不再启动，并为跳过调用落库合成取消结果，
+// 保证会话历史里的 tool_call 配对完整，后续轮次可正常继续。
 func TestExecuteCalls_StopsBeforeNextToolAfterCancel(t *testing.T) {
 	cancelTurn := func() {}
 	first := &fakeTool{name: "first", result: ToolResult{OK: true, Summary: "ok"}, onExecute: func(ToolContext) { cancelTurn() }}
@@ -1484,6 +1485,85 @@ func TestExecuteCalls_StopsBeforeNextToolAfterCancel(t *testing.T) {
 	}
 	if second.executions != 0 {
 		t.Fatalf("a cancelled turn started the next tool %d time(s)", second.executions)
+	}
+	msgs, err := store.ListMessages(context.Background(), "s1")
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	seenResults := map[string]ToolResultInfo{}
+	for _, msg := range msgs {
+		if msg.Role != RoleToolResult {
+			continue
+		}
+		var info ToolResultInfo
+		if err := json.Unmarshal(msg.Content, &info); err != nil {
+			t.Fatalf("unmarshal tool result: %v", err)
+		}
+		seenResults[info.CallID] = info
+	}
+	if len(seenResults) != 2 {
+		t.Fatalf("persisted tool results = %d, want 2 (c1 + synthetic c2)", len(seenResults))
+	}
+	if c2, ok := seenResults["c2"]; !ok || c2.OK || !strings.Contains(string(c2.Data), toolErrorTurnCanceled) {
+		t.Fatalf("unexpected synthetic c2 result: %+v", c2)
+	}
+	if len(conversation) != 2 {
+		t.Fatalf("conversation tool turns = %d, want 2", len(conversation))
+	}
+
+	// Verify a subsequent turn succeeds cleanly with paired history.
+	caller := &fakeCaller{responses: []scriptedResponse{{result: &CallResult{Text: "recovered"}, streamText: []string{"recovered"}}}}
+	store2 := newFakeStore().seed(&Session{ID: "s2", Status: StatusIdle, Settings: Settings{ModelName: "m1"}})
+	_, _ = store2.AppendMessage(context.Background(), "s2", RoleUser, UserContent{Text: "start"}, "", nil)
+	assistantMsg := AssistantContent{
+		ToolCalls: []FunctionCall{toolCall("c1", "first", `{}`), toolCall("c2", "second", `{}`)},
+	}
+	if err := buildAssistantFixture(&assistantMsg); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = store2.AppendMessage(context.Background(), "s2", RoleAssistant, assistantMsg, "", nil)
+	s2, _ := store2.GetSession(context.Background(), "s2")
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	cancelTurn = cancel2
+	conv2 := []conversationTurn{}
+	_, _ = NewEngine(caller, store2, registry, nil, nil, Options{TurnTimeout: 5 * time.Second}).executeCalls(ctx2, "s2", s2, &conv2, []FunctionCall{
+		toolCall("c1", "first", `{}`), toolCall("c2", "second", `{}`),
+	}, "", nil, make(chan Event, 8))
+	followUpEngine := NewEngine(caller, store2, registry, nil, func(*Session) string { return "test prompt" }, Options{TurnTimeout: 5 * time.Second})
+	evCh, err := followUpEngine.RunTurn(context.Background(), "s2", &UserContent{Text: "continue"})
+	if err != nil {
+		t.Fatalf("second turn failed to start: %v", err)
+	}
+	collected := collectEvents(t, evCh)
+	gotText := ""
+	for _, ev := range collected {
+		if ev.Type == EventTextDelta {
+			gotText += ev.Delta
+		}
+		if ev.Type == EventError {
+			t.Fatalf("second turn emitted error: %s", ev.Text)
+		}
+	}
+	if gotText != "recovered" {
+		t.Fatalf("second turn text = %q, want recovered; events=%+v", gotText, collected)
+	}
+	if caller.requestCount() != 1 {
+		t.Fatalf("caller requestCount = %d, want 1", caller.requestCount())
+	}
+	toolResultIDs := map[string]bool{}
+	for _, msg := range caller.lastRequest().Content {
+		if msg.Kind == protocol.ToolResultNode {
+			toolResultIDs[msg.CallID.JSONString()] = true
+		}
+		for _, ch := range msg.Children {
+			if ch.Kind == protocol.ToolResultNode {
+				toolResultIDs[ch.CallID.JSONString()] = true
+			}
+		}
+	}
+	if !toolResultIDs[`"c1"`] || !toolResultIDs[`"c2"`] {
+		t.Fatalf("second turn history missing paired tool results: %v", toolResultIDs)
 	}
 }
 

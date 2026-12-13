@@ -193,6 +193,9 @@ func (e *Engine) resumeApprovalPrefix(ctx context.Context, sessionID string, ses
 		}
 	}
 	if _, err := e.store.AppendMessage(ctx, sessionID, RoleApproval, ApprovalContent{Decision: decisionText, Names: names, Note: decision.Note}, "", nil); err != nil {
+		if ctx.Err() != nil {
+			e.recordCanceledRemainingCalls(ctx, sessionID, &conversation, resume.Calls, events)
+		}
 		return nil, false, fmt.Errorf("写入审批记录失败: %w", err)
 	}
 	if !decision.Approved {
