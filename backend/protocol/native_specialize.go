@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"sync"
@@ -33,7 +35,7 @@ func (compiled *Compiled) HasNativeCodec() bool {
 // analyzeNativeIR walks compiled DSL 3 output plans, operation schemas, and
 // stream entity tables BEFORE releaseDirectionPlans clears the AST, deriving
 // a protocol-agnostic native.CompiledIR with zero ProtocolID hardcoding.
-func analyzeNativeIR(compiled *Compiled) *native.CompiledIR {
+func analyzeNativeIR(compiled *Compiled, document ProtocolPackage) *native.CompiledIR {
 	meta := compiled.InspectNativeMetadata()
 	ir := &native.CompiledIR{
 		Metadata: meta,
@@ -47,57 +49,107 @@ func analyzeNativeIR(compiled *Compiled) *native.CompiledIR {
 	ir.Request = analyzeGenericRequestIR(compiled)
 	ir.Response = analyzeGenericResponseIR(compiled)
 
-	// Structurally detect full-featured multi-turn/streaming kernel families
-	// (no ProtocolID checks — derived strictly from wire schema & stream tables!).
-	if isStructurallyOpenAIChat(compiled, meta, ir.Request) {
-		ir.Kernel = native.KernelOpenAIChat
-		ir.OpenAIChatStream = native.OpenAIChatStreamConfig{
-			DecodeSlotResponse:    meta.DecodeEventSlots["response"],
-			DecodeSlotModel:       meta.DecodeEventSlots["model"],
-			DecodeSlotStarted:     meta.DecodeEventSlots["started"],
-			DecodeSlotCreated:     meta.DecodeEventSlots["created"],
-			DecodeIdxItems:        meta.DecodeEventIndexes["items"],
-			DecodeNSChoiceContent: meta.DecodeStreamNS["choice_content"],
-			DecodeEntContent:      meta.DecodeStreamEntities["content"],
-			EncodeSlotAttributes:  meta.EncodeEventSlots["attributes"],
-			EncodeSlotHasFailed:   meta.EncodeEventSlots["hasFailed"],
-			EncodeSlotHasGlobalM:  meta.EncodeEventSlots["hasGlobalMetadata"],
-			EncodeSlotHasStarted:  meta.EncodeEventSlots["hasStarted"],
-			EncodeSlotModel:       meta.EncodeEventSlots["model"],
-			EncodeSlotResponse:    meta.EncodeEventSlots["response"],
-			EncodeIdxTargetItems:  meta.EncodeEventIndexes["targetItems"],
-			EncodeNSChoiceContent: meta.EncodeStreamNS["choice_content"],
-			EncodeEntContent:      meta.EncodeStreamEntities["content"],
-			EncodeDeliveryChannel: 0,
+	// Bind hardcoded Chat/Anthropic kernels only when both structural shape and
+	// full semantic content digest match the vouched preset (and every required
+	// stream slot/index/namespace/entity exists).
+	if isStructurallyOpenAIChat(compiled, meta, ir.Request) && canVouchPresetKernel(native.KernelOpenAIChat, document) {
+		if cfg, ok := lookupOpenAIChatStreamConfig(meta); ok {
+			ir.Kernel = native.KernelOpenAIChat
+			ir.SameProtocolPassthrough = true
+			ir.OpenAIChatStream = cfg
 		}
-	} else if isStructurallyAnthropic(compiled, meta, ir.Request) {
-		streamEnt := func(entities map[string]int, name string) int {
-			if id, ok := entities[name]; ok {
-				return id
-			}
-			return -1
-		}
-		ir.Kernel = native.KernelAnthropic
-		ir.AnthropicStream = native.AnthropicStreamConfig{
-			DecodeSlotResponse:         meta.DecodeEventSlots["response"],
-			DecodeIdxItems:             meta.DecodeEventIndexes["items"],
-			DecodeNSContentBlk:         meta.DecodeStreamNS["content_block"],
-			DecodeEntTextBlock:         streamEnt(meta.DecodeStreamEntities, "text_block"),
-			DecodeEntThinkingBlock:     streamEnt(meta.DecodeStreamEntities, "thinking_block"),
-			DecodeEntToolUseBlock:      streamEnt(meta.DecodeStreamEntities, "tool_use_block"),
-			EncodeSlotResponse:         meta.EncodeEventSlots["response"],
-			EncodeSlotModel:            meta.EncodeEventSlots["model"],
-			EncodeSlotHasFailed:        meta.EncodeEventSlots["hasFailed"],
-			EncodeSlotTerminal:         meta.EncodeEventSlots["terminal"],
-			EncodeSlotMessageContainer: meta.EncodeEventSlots["messageContainer"],
-			EncodeIdxItems:             meta.EncodeEventIndexes["items"],
-			EncodeNSContentBlk:         meta.EncodeStreamNS["content_block"],
-			EncodeEntTextBlock:         streamEnt(meta.EncodeStreamEntities, "text_block"),
-			EncodeEntThinkingBlock:     streamEnt(meta.EncodeStreamEntities, "thinking_block"),
-			EncodeEntToolUseBlock:      streamEnt(meta.EncodeStreamEntities, "tool_use_block"),
+	} else if isStructurallyAnthropic(compiled, meta, ir.Request) && canVouchPresetKernel(native.KernelAnthropic, document) {
+		if cfg, ok := lookupAnthropicStreamConfig(meta); ok {
+			ir.Kernel = native.KernelAnthropic
+			ir.SameProtocolPassthrough = true
+			ir.AnthropicStream = cfg
 		}
 	}
 	return ir
+}
+
+func lookupOptionalStreamEntity(entities map[string]int, name string) int {
+	if id, ok := entities[name]; ok {
+		return id
+	}
+	return -1
+}
+
+func lookupOpenAIChatStreamConfig(meta native.PackageMetadata) (native.OpenAIChatStreamConfig, bool) {
+	decResp, ok1 := meta.DecodeEventSlots["response"]
+	decModel, ok2 := meta.DecodeEventSlots["model"]
+	decStarted, ok3 := meta.DecodeEventSlots["started"]
+	decCreated, ok4 := meta.DecodeEventSlots["created"]
+	decItems, ok5 := meta.DecodeEventIndexes["items"]
+	decNS, ok6 := meta.DecodeStreamNS["choice_content"]
+	decEnt, ok7 := meta.DecodeStreamEntities["content"]
+	encAttr, ok8 := meta.EncodeEventSlots["attributes"]
+	encFail, ok9 := meta.EncodeEventSlots["hasFailed"]
+	encGlobal, ok10 := meta.EncodeEventSlots["hasGlobalMetadata"]
+	encStarted, ok11 := meta.EncodeEventSlots["hasStarted"]
+	encModel, ok12 := meta.EncodeEventSlots["model"]
+	encResp, ok13 := meta.EncodeEventSlots["response"]
+	encItems, ok14 := meta.EncodeEventIndexes["targetItems"]
+	encNS, ok15 := meta.EncodeStreamNS["choice_content"]
+	encEnt, ok16 := meta.EncodeStreamEntities["content"]
+	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12 && ok13 && ok14 && ok15 && ok16) {
+		return native.OpenAIChatStreamConfig{}, false
+	}
+	return native.OpenAIChatStreamConfig{
+		DecodeSlotResponse:    decResp,
+		DecodeSlotModel:       decModel,
+		DecodeSlotStarted:     decStarted,
+		DecodeSlotCreated:     decCreated,
+		DecodeIdxItems:        decItems,
+		DecodeNSChoiceContent: decNS,
+		DecodeEntContent:      decEnt,
+		EncodeSlotAttributes:  encAttr,
+		EncodeSlotHasFailed:   encFail,
+		EncodeSlotHasGlobalM:  encGlobal,
+		EncodeSlotHasStarted:  encStarted,
+		EncodeSlotModel:       encModel,
+		EncodeSlotResponse:    encResp,
+		EncodeIdxTargetItems:  encItems,
+		EncodeNSChoiceContent: encNS,
+		EncodeEntContent:      encEnt,
+		EncodeDeliveryChannel: 0,
+	}, true
+}
+
+func lookupAnthropicStreamConfig(meta native.PackageMetadata) (native.AnthropicStreamConfig, bool) {
+	decResp, ok1 := meta.DecodeEventSlots["response"]
+	decItems, ok2 := meta.DecodeEventIndexes["items"]
+	decNS, ok3 := meta.DecodeStreamNS["content_block"]
+	decText, ok4 := meta.DecodeStreamEntities["text_block"]
+	encResp, ok5 := meta.EncodeEventSlots["response"]
+	encModel, ok6 := meta.EncodeEventSlots["model"]
+	encFail, ok7 := meta.EncodeEventSlots["hasFailed"]
+	encTerm, ok8 := meta.EncodeEventSlots["terminal"]
+	encMsg, ok9 := meta.EncodeEventSlots["messageContainer"]
+	encItems, ok10 := meta.EncodeEventIndexes["items"]
+	encNS, ok11 := meta.EncodeStreamNS["content_block"]
+	encText, ok12 := meta.EncodeStreamEntities["text_block"]
+	if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9 && ok10 && ok11 && ok12) {
+		return native.AnthropicStreamConfig{}, false
+	}
+	return native.AnthropicStreamConfig{
+		DecodeSlotResponse:         decResp,
+		DecodeIdxItems:             decItems,
+		DecodeNSContentBlk:         decNS,
+		DecodeEntTextBlock:         decText,
+		DecodeEntThinkingBlock:     lookupOptionalStreamEntity(meta.DecodeStreamEntities, "thinking_block"),
+		DecodeEntToolUseBlock:      lookupOptionalStreamEntity(meta.DecodeStreamEntities, "tool_use_block"),
+		EncodeSlotResponse:         encResp,
+		EncodeSlotModel:            encModel,
+		EncodeSlotHasFailed:        encFail,
+		EncodeSlotTerminal:         encTerm,
+		EncodeSlotMessageContainer: encMsg,
+		EncodeIdxItems:             encItems,
+		EncodeNSContentBlk:         encNS,
+		EncodeEntTextBlock:         encText,
+		EncodeEntThinkingBlock:     lookupOptionalStreamEntity(meta.EncodeStreamEntities, "thinking_block"),
+		EncodeEntToolUseBlock:      lookupOptionalStreamEntity(meta.EncodeStreamEntities, "tool_use_block"),
+	}, true
 }
 
 func extractContinuationMarker(compiled *Compiled) string {
@@ -478,22 +530,71 @@ func analyzeGenericResponseIR(compiled *Compiled) native.ResponseIR {
 // Runtime Flat Native Specialization (#2 — Zero External Go Toolchain!)
 // ============================================================================
 
+type passthroughOperationSemantics struct {
+	Kind      string                      `json:"kind"`
+	Transport Transport                   `json:"transport"`
+	Request   string                      `json:"request,omitempty"`
+	Response  string                      `json:"response,omitempty"`
+	Framing   *Framing                    `json:"framing,omitempty"`
+	Input     *ValueSchema                `json:"input,omitempty"`
+	Models    *ProtocolModelDiscoverySpec `json:"models,omitempty"`
+	Task      *ProtocolTaskFlowSpec       `json:"task,omitempty"`
+	Session   *ProtocolSessionSpec        `json:"session,omitempty"`
+}
+
 type passthroughSemanticContent struct {
-	CoreVersion        int                                    `json:"coreVersion"`
-	DSLVersion         int                                    `json:"dslVersion"`
-	Documents          map[string]WireContractSpec            `json:"documents,omitempty"`
-	SpecExpressions    map[string]Expression                  `json:"specExpressions,omitempty"`
-	SpecConstraints    map[string][]WireAssertion             `json:"specConstraints,omitempty"`
-	Capabilities       CapabilitySet                          `json:"capabilities,omitempty"`
-	Native             NativePolicy                           `json:"native"`
-	Limits             *Limits                                `json:"limits,omitempty"`
-	Continuation       *ProtocolContinuationMapping           `json:"continuation,omitempty"`
-	ConversionDefaults []ProtocolConversionDefault            `json:"conversionDefaults,omitempty"`
-	FieldObservations  map[string]ProtocolFieldObservation    `json:"fieldObservations,omitempty"`
-	ModelPolicy        *ProtocolModelPolicy                   `json:"modelPolicy,omitempty"`
-	Operations         map[string]ProtocolOperationMapping    `json:"operations,omitempty"`
-	Directions         map[Direction]ProtocolDirectionMapping `json:"directions,omitempty"`
-	MappingExpressions map[string]Expression                  `json:"mappingExpressions,omitempty"`
+	CoreVersion        int                                      `json:"coreVersion"`
+	DSLVersion         int                                      `json:"dslVersion"`
+	Documents          map[string]WireContractSpec              `json:"documents,omitempty"`
+	SpecExpressions    map[string]Expression                    `json:"specExpressions,omitempty"`
+	SpecConstraints    map[string][]WireAssertion               `json:"specConstraints,omitempty"`
+	SpecOperations     map[string]passthroughOperationSemantics `json:"specOperations,omitempty"`
+	Capabilities       CapabilitySet                            `json:"capabilities,omitempty"`
+	Native             NativePolicy                             `json:"native"`
+	Limits             *Limits                                  `json:"limits,omitempty"`
+	Continuation       *ProtocolContinuationMapping             `json:"continuation,omitempty"`
+	ConversionDefaults []ProtocolConversionDefault              `json:"conversionDefaults,omitempty"`
+	FieldObservations  map[string]ProtocolFieldObservation      `json:"fieldObservations,omitempty"`
+	ModelPolicy        *ProtocolModelPolicy                     `json:"modelPolicy,omitempty"`
+	HeaderControls     *ProtocolHeaderControls                  `json:"headerControls,omitempty"`
+	Operations         map[string]ProtocolOperationMapping      `json:"operations,omitempty"`
+	Directions         map[Direction]ProtocolDirectionMapping   `json:"directions,omitempty"`
+	MappingExpressions map[string]Expression                    `json:"mappingExpressions,omitempty"`
+}
+
+func extractOperationSemantics(operations map[string]ProtocolOperationSpec) map[string]passthroughOperationSemantics {
+	if len(operations) == 0 {
+		return nil
+	}
+	out := make(map[string]passthroughOperationSemantics, len(operations))
+	for name, op := range operations {
+		out[name] = passthroughOperationSemantics{
+			Kind:      op.Kind,
+			Transport: op.Transport,
+			Request:   op.Request,
+			Response:  op.Response,
+			Framing:   op.Framing,
+			Input:     op.Input,
+			Models:    op.Models,
+			Task:      op.Task,
+			Session:   op.Session,
+		}
+	}
+	return out
+}
+
+func canonicalizeDigestJSON(raw []byte) (Value, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var parsed any
+	if err := decoder.Decode(&parsed); err != nil {
+		return Value{}, false
+	}
+	canonical, err := json.Marshal(parsed)
+	if err != nil {
+		return Value{}, false
+	}
+	return Value{raw: string(canonical)}, true
 }
 
 func protocolPassthroughContentDigest(document ProtocolPackage) (string, bool) {
@@ -503,6 +604,7 @@ func protocolPassthroughContentDigest(document ProtocolPackage) (string, bool) {
 		Documents:          document.Spec.Documents,
 		SpecExpressions:    document.Spec.Expressions,
 		SpecConstraints:    document.Spec.Constraints,
+		SpecOperations:     extractOperationSemantics(document.Spec.Operations),
 		Capabilities:       document.Mapping.Capabilities,
 		Native:             document.Mapping.Native,
 		Limits:             document.Mapping.Limits,
@@ -510,6 +612,7 @@ func protocolPassthroughContentDigest(document ProtocolPackage) (string, bool) {
 		ConversionDefaults: document.Mapping.ConversionDefaults,
 		FieldObservations:  document.Mapping.FieldObservations,
 		ModelPolicy:        document.Mapping.ModelPolicy,
+		HeaderControls:     document.Mapping.HeaderControls,
 		Operations:         document.Mapping.Operations,
 		Directions:         document.Mapping.Directions,
 		MappingExpressions: document.Mapping.Expressions,
@@ -517,10 +620,14 @@ func protocolPassthroughContentDigest(document ProtocolPackage) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return hashValue(encoded), true
+	canonical, ok := canonicalizeDigestJSON(encoded.Bytes())
+	if !ok {
+		return "", false
+	}
+	return hashValue(canonical), true
 }
 
-var vouchedPassthroughDigests = sync.OnceValue(func() map[native.KernelKind]string {
+var vouchedPresetDigests = sync.OnceValue(func() map[native.KernelKind]string {
 	digests := make(map[native.KernelKind]string, 2)
 	for _, entry := range []struct {
 		kernel native.KernelKind
@@ -544,8 +651,8 @@ var vouchedPassthroughDigests = sync.OnceValue(func() map[native.KernelKind]stri
 	return digests
 })
 
-func canVouchSameProtocolPassthrough(kernel native.KernelKind, document ProtocolPackage) bool {
-	expected, ok := vouchedPassthroughDigests()[kernel]
+func canVouchPresetKernel(kernel native.KernelKind, document ProtocolPackage) bool {
+	expected, ok := vouchedPresetDigests()[kernel]
 	if !ok || expected == "" {
 		return false
 	}
@@ -556,13 +663,16 @@ func canVouchSameProtocolPassthrough(kernel native.KernelKind, document Protocol
 // compileRuntimeNativeCodec attaches a specialized flat native codec to any
 // compiled DSL 3 package (including arbitrary user-authored custom protocols
 // activated at runtime) when no build-time AOT codec is registered for its hash.
-func compileRuntimeNativeCodec(compiled *Compiled, document ProtocolPackage) *NativeProtocolCodec {
+func compileRuntimeNativeCodec(compiled *Compiled) *NativeProtocolCodec {
 	if compiled == nil || compiled.nativeIR == nil {
 		return nil
 	}
 	ir := compiled.nativeIR
 	switch ir.Kernel {
 	case native.KernelOpenAIChat:
+		if !ir.SameProtocolPassthrough {
+			return nil
+		}
 		reqCfg := NativeRequestCodecConfig{ProtocolID: compiled.identity.DefinitionID, RequiresMaxTokens: ir.Metadata.RequiresMaxTokens}
 		respCfg := NativeResponseCodecConfig{ProtocolID: compiled.identity.DefinitionID}
 		streamCfg := ir.OpenAIChatStream
@@ -570,7 +680,7 @@ func compileRuntimeNativeCodec(compiled *Compiled, document ProtocolPackage) *Na
 			PackageHash:             compiled.hash,
 			ProtocolID:              compiled.identity.DefinitionID,
 			ContinuationMarker:      ir.ContinuationMarker,
-			SameProtocolPassthrough: canVouchSameProtocolPassthrough(native.KernelOpenAIChat, document),
+			SameProtocolPassthrough: true,
 			DecodeRequest: func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
 				return NativeDecodeOpenAIChatRequest(ctx, c, input, options, reqCfg)
 			},
@@ -594,6 +704,9 @@ func compileRuntimeNativeCodec(compiled *Compiled, document ProtocolPackage) *Na
 			},
 		}
 	case native.KernelAnthropic:
+		if !ir.SameProtocolPassthrough {
+			return nil
+		}
 		reqCfg := NativeRequestCodecConfig{ProtocolID: compiled.identity.DefinitionID, RequiresMaxTokens: ir.Metadata.RequiresMaxTokens}
 		respCfg := NativeResponseCodecConfig{ProtocolID: compiled.identity.DefinitionID}
 		streamCfg := ir.AnthropicStream
@@ -601,7 +714,7 @@ func compileRuntimeNativeCodec(compiled *Compiled, document ProtocolPackage) *Na
 			PackageHash:             compiled.hash,
 			ProtocolID:              compiled.identity.DefinitionID,
 			ContinuationMarker:      ir.ContinuationMarker,
-			SameProtocolPassthrough: canVouchSameProtocolPassthrough(native.KernelAnthropic, document),
+			SameProtocolPassthrough: true,
 			DecodeRequest: func(ctx context.Context, c *Compiled, input Value, options EvaluationContext) (*Request, bool, error) {
 				return NativeDecodeAnthropicRequest(ctx, c, input, options, reqCfg)
 			},

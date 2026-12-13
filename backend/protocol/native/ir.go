@@ -71,11 +71,12 @@ type ResponseIR struct {
 // by BOTH build-time AOT codegen (protocol/codegen) and runtime specialization
 // for arbitrary user-authored custom protocols.
 type CompiledIR struct {
-	Metadata           PackageMetadata
-	Kernel             KernelKind
-	ContinuationMarker string
-	Request            RequestIR
-	Response           ResponseIR
-	OpenAIChatStream   OpenAIChatStreamConfig
-	AnthropicStream    AnthropicStreamConfig
+	Metadata                PackageMetadata
+	Kernel                  KernelKind
+	SameProtocolPassthrough bool
+	ContinuationMarker      string
+	Request                 RequestIR
+	Response                ResponseIR
+	OpenAIChatStream        OpenAIChatStreamConfig
+	AnthropicStream         AnthropicStreamConfig
 }

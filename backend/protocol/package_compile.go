@@ -194,9 +194,9 @@ func (compiler *Compiler) finalizePackage(document ProtocolPackage, compiled *Co
 	if issues := compiler.checkPackagePrograms(document, compiled, "/mapping/directions"); len(issues) != 0 {
 		return issues
 	}
-	compiled.nativeIR = analyzeNativeIR(compiled)
+	compiled.nativeIR = analyzeNativeIR(compiled, document)
 	if compiled.nativeCodec == nil {
-		compiled.nativeCodec = compileRuntimeNativeCodec(compiled, document)
+		compiled.nativeCodec = compileRuntimeNativeCodec(compiled)
 	}
 	compiled.releaseDirectionPlans()
 	for _, name := range sortedKeys(compiled.packagePlan.tokenCounts) {

@@ -1,11 +1,14 @@
 package builtin_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	p "github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/protocol/builtin"
+	"github.com/elysia-api/backend/protocol/native"
 )
 
 func compileBuiltinForTest(t *testing.T, id string) *p.Compiled {
@@ -639,4 +642,147 @@ func TestNativeSpliceEnforcesScopeIsolation(t *testing.T) {
 			})
 		})
 	}
+}
+
+func cloneBuiltinPackageJSON(t *testing.T, id string) map[string]any {
+	t.Helper()
+	pkgs, err := builtin.Packages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range pkgs {
+		var doc map[string]any
+		dec := json.NewDecoder(bytes.NewReader(raw.Bytes()))
+		dec.UseNumber()
+		if err := dec.Decode(&doc); err != nil {
+			t.Fatal(err)
+		}
+		if spec, _ := doc["spec"].(map[string]any); spec["id"] == id {
+			return doc
+		}
+	}
+	t.Fatalf("missing builtin package %s", id)
+	return nil
+}
+
+func compileMutatedPackage(t *testing.T, doc map[string]any) *p.Compiled {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler, err := p.NewCompiler(p.DefaultLimits(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, issues := compiler.CompilePackage(raw)
+	if len(issues) != 0 {
+		t.Fatal(p.IssuesError(issues))
+	}
+	return compiled
+}
+
+func TestModifiedPresetCloneFallsBackToVM(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("unmodified_openai_clone_keeps_kernel", func(t *testing.T) {
+		doc := cloneBuiltinPackageJSON(t, "openai-chat-completions")
+		spec := doc["spec"].(map[string]any)
+		spec["id"] = "openai-chat-custom-endpoint"
+		spec["name"] = "OpenAI Chat Custom Endpoint"
+		ops := spec["operations"].(map[string]any)
+		gen := ops["generate"].(map[string]any)
+		gen["path"] = "/custom/v1/chat/completions"
+
+		compiled := compileMutatedPackage(t, doc)
+		ir := compiled.InspectNativeIR()
+		if ir.Kernel != native.KernelOpenAIChat || !ir.SameProtocolPassthrough || !compiled.HasNativeCodec() {
+			t.Fatalf("unmodified clone lost native kernel: kernel=%v passthrough=%v hasCodec=%v", ir.Kernel, ir.SameProtocolPassthrough, compiled.HasNativeCodec())
+		}
+	})
+
+	t.Run("modified_openai_decode_effect_falls_back_to_vm", func(t *testing.T) {
+		doc := cloneBuiltinPackageJSON(t, "openai-chat-completions")
+		doc["spec"].(map[string]any)["id"] = "openai-chat-custom-reject"
+		mapping := doc["mapping"].(map[string]any)
+		decReq := mapping["directions"].(map[string]any)["decode_request"].(map[string]any)
+		effects := decReq["effects"].([]any)
+		effects = append(effects, map[string]any{
+			"id":     "reject-forbidden-model",
+			"kind":   "reject",
+			"path":   "/model",
+			"reason": "forbidden model rejected by custom rule",
+			"when": map[string]any{
+				"op": "equal",
+				"items": []any{
+					map[string]any{"op": "read", "path": "/model"},
+					map[string]any{"op": "literal", "value": "forbidden-model"},
+				},
+			},
+		})
+		decReq["effects"] = effects
+
+		compiled := compileMutatedPackage(t, doc)
+		ir := compiled.InspectNativeIR()
+		if ir.Kernel != native.KernelGeneric || compiled.HasNativeCodec() {
+			t.Fatalf("modified clone must fall back to VM: kernel=%v hasCodec=%v", ir.Kernel, compiled.HasNativeCodec())
+		}
+		_, err := compiled.DecodeRequestValue(ctx, mustVal(t, `{"model":"forbidden-model","messages":[{"role":"user","content":"hi"}]}`), p.EvaluationContext{})
+		if err == nil || !strings.Contains(err.Error(), "forbidden model rejected by custom rule") {
+			t.Fatalf("err = %v, want custom reject effect error", err)
+		}
+	})
+
+	t.Run("modified_openai_header_controls_falls_back_to_vm", func(t *testing.T) {
+		doc := cloneBuiltinPackageJSON(t, "openai-chat-completions")
+		doc["spec"].(map[string]any)["id"] = "openai-chat-custom-headers"
+		mapping := doc["mapping"].(map[string]any)
+		mapping["headerControls"] = map[string]any{
+			"headers": []any{"x-custom-test"},
+			"program": map[string]any{
+				"op": "object",
+				"fields": map[string]any{
+					"interleavedThinking": map[string]any{"op": "literal", "value": true},
+				},
+			},
+		}
+
+		compiled := compileMutatedPackage(t, doc)
+		ir := compiled.InspectNativeIR()
+		if ir.Kernel != native.KernelGeneric || compiled.HasNativeCodec() {
+			t.Fatalf("headerControls clone must fall back to VM: kernel=%v hasCodec=%v", ir.Kernel, compiled.HasNativeCodec())
+		}
+	})
+
+	t.Run("modified_anthropic_decode_effect_falls_back_to_vm", func(t *testing.T) {
+		doc := cloneBuiltinPackageJSON(t, "anthropic-messages")
+		doc["spec"].(map[string]any)["id"] = "anthropic-custom-reject"
+		mapping := doc["mapping"].(map[string]any)
+		decReq := mapping["directions"].(map[string]any)["decode_request"].(map[string]any)
+		effects := decReq["effects"].([]any)
+		effects = append(effects, map[string]any{
+			"id":     "reject-forbidden-claude",
+			"kind":   "reject",
+			"path":   "/model",
+			"reason": "forbidden claude rejected by custom rule",
+			"when": map[string]any{
+				"op": "equal",
+				"items": []any{
+					map[string]any{"op": "read", "path": "/model"},
+					map[string]any{"op": "literal", "value": "forbidden-claude"},
+				},
+			},
+		})
+		decReq["effects"] = effects
+
+		compiled := compileMutatedPackage(t, doc)
+		ir := compiled.InspectNativeIR()
+		if ir.Kernel != native.KernelGeneric || compiled.HasNativeCodec() {
+			t.Fatalf("modified anthropic clone must fall back to VM: kernel=%v hasCodec=%v", ir.Kernel, compiled.HasNativeCodec())
+		}
+		_, err := compiled.DecodeRequestValue(ctx, mustVal(t, `{"model":"forbidden-claude","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`), p.EvaluationContext{})
+		if err == nil || !strings.Contains(err.Error(), "forbidden claude rejected by custom rule") {
+			t.Fatalf("err = %v, want custom reject effect error", err)
+		}
+	})
 }
