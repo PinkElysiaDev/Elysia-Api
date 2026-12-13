@@ -647,3 +647,234 @@ func TestGatewayConversionMemoIsolatesProviderEvidence(t *testing.T) {
 		}
 	}
 }
+
+func parseSSEDataFrames(body string) []string {
+	var frames []string
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		frames = append(frames, payload)
+	}
+	return frames
+}
+
+func enableGatewayTestModelTools(t *testing.T, s *Server) {
+	t.Helper()
+	yes := true
+	updated, err := s.store.UpdateModel(t.Context(), "upstream-model", "gateway-source", storage.ModelPatch{ToolsCapable: &yes})
+	if err != nil || !updated {
+		t.Fatalf("failed to enable tools on test model: updated=%v err=%v", updated, err)
+	}
+	if err := s.store.UpsertGroup(t.Context(), storage.ModelGroup{
+		ID:           "gateway-group",
+		Name:         "group",
+		Enabled:      true,
+		Models:       []string{"gateway-source:upstream-model"},
+		Strategy:     "sequential",
+		ToolsCapable: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateRouteCache()
+}
+
+func TestGeminiIngressResponsesEncryptedReasoningJSONAndSSE(t *testing.T) {
+	t.Parallel()
+	const (
+		jsonEncrypted = "enc_gemini_json_v1"
+		sseEncrypted  = "enc_gemini_sse_v1"
+		turn1ReqBody  = `{"contents":[{"role":"user","parts":[{"text":"Check weather in Tokyo"}]}],"tools":[{"functionDeclarations":[{"name":"get_weather","description":"Get weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}]}`
+	)
+	for _, isStream := range []bool{false, true} {
+		mode := "json"
+		if isStream {
+			mode = "sse"
+		}
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			s, _ := newProtocolAdminTestServer(t)
+			activateDiscoveryPresets(t, s)
+			service, err := s.protocolService()
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream, ok := service.Pin(protocol.PresetResponsesID)
+			if !ok {
+				t.Fatal("missing openai-responses preset")
+			}
+			encryptedToken := jsonEncrypted
+			if isStream {
+				encryptedToken = sseEncrypted
+			}
+			var calls atomic.Int32
+			var capturedTurn2Req string
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := calls.Add(1)
+				raw, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(raw), protocol.ContinuationPrefix) {
+					t.Errorf("gateway continuation carrier leaked upstream on call %d: %s", call, string(raw))
+				}
+				if call == 2 {
+					capturedTurn2Req = string(raw)
+				}
+				if isStream {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if call == 1 {
+						frames := []string{
+							`{"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","status":"in_progress","model":"upstream-model","output":[]}}`,
+							`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`,
+							`{"type":"response.content_part.added","sequence_number":2,"item_id":"rs_1","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":""}}`,
+							`{"type":"response.reasoning_text.delta","sequence_number":3,"item_id":"rs_1","output_index":0,"content_index":0,"delta":"checking Tokyo weather"}`,
+							`{"type":"response.reasoning_text.done","sequence_number":4,"item_id":"rs_1","output_index":0,"content_index":0,"text":"checking Tokyo weather"}`,
+							`{"type":"response.content_part.done","sequence_number":5,"item_id":"rs_1","output_index":0,"content_index":0,"part":{"type":"reasoning_text","text":"checking Tokyo weather"}}`,
+							fmt.Sprintf(`{"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"checking Tokyo weather"}],"encrypted_content":%q}}`, encryptedToken),
+							`{"type":"response.output_item.added","sequence_number":7,"output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"","status":"in_progress"}}`,
+							`{"type":"response.function_call_arguments.delta","sequence_number":8,"item_id":"fc_1","output_index":1,"delta":"{\"city\":\"Tokyo\"}"}`,
+							`{"type":"response.function_call_arguments.done","sequence_number":9,"item_id":"fc_1","output_index":1,"arguments":"{\"city\":\"Tokyo\"}"}`,
+							`{"type":"response.output_item.done","sequence_number":10,"output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}","status":"completed"}}`,
+							fmt.Sprintf(`{"type":"response.completed","sequence_number":11,"response":{"id":"resp_1","object":"response","status":"completed","model":"upstream-model","output":[{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"checking Tokyo weather"}],"encrypted_content":%q},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}","status":"completed"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}`, encryptedToken),
+						}
+						for _, frame := range frames {
+							_, _ = io.WriteString(w, "data: "+frame+"\n\n")
+						}
+						return
+					}
+					frames := []string{
+						`{"type":"response.created","sequence_number":0,"response":{"id":"resp_2","object":"response","status":"in_progress","model":"upstream-model","output":[]}}`,
+						`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_2","role":"assistant","status":"in_progress","content":[]}}`,
+						`{"type":"response.content_part.added","sequence_number":2,"item_id":"msg_2","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}`,
+						`{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_2","output_index":0,"content_index":0,"delta":"Sunny 22C"}`,
+						`{"type":"response.output_text.done","sequence_number":4,"item_id":"msg_2","output_index":0,"content_index":0,"text":"Sunny 22C"}`,
+						`{"type":"response.content_part.done","sequence_number":5,"item_id":"msg_2","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Sunny 22C"}}`,
+						`{"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"message","id":"msg_2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Sunny 22C"}]}}`,
+						`{"type":"response.completed","sequence_number":7,"response":{"id":"resp_2","object":"response","status":"completed","model":"upstream-model","output":[{"type":"message","id":"msg_2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Sunny 22C"}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}}`,
+					}
+					for _, frame := range frames {
+						_, _ = io.WriteString(w, "data: "+frame+"\n\n")
+					}
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if call == 1 {
+					_, _ = io.WriteString(w, fmt.Sprintf(`{"id":"resp_1","object":"response","status":"completed","model":"upstream-model","output":[{"type":"reasoning","id":"rs_1","summary":[],"content":[{"type":"reasoning_text","text":"checking Tokyo weather"}],"encrypted_content":%q},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}","status":"completed"}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}`, encryptedToken))
+					return
+				}
+				_, _ = io.WriteString(w, `{"id":"resp_2","object":"response","status":"completed","model":"upstream-model","output":[{"type":"message","id":"msg_2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Sunny 22C"}]}],"usage":{"input_tokens":12,"output_tokens":4,"total_tokens":16}}`)
+			}))
+			defer provider.Close()
+			setupGatewayModel(t, s, upstream, provider.URL)
+			enableGatewayTestModelTools(t, s)
+
+			endpoint := "/gateway/google-generate-content/v1beta/models/group:generateContent"
+			if isStream {
+				endpoint = "/gateway/google-generate-content/v1beta/models/group:streamGenerateContent?alt=sse"
+			}
+			callGateway := func(body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer gateway-test-token")
+				req.Header.Set("Content-Type", "application/json")
+				// Deliberately omit x-elysia-session-id to assert stateless client-carrier recovery.
+				rec := httptest.NewRecorder()
+				serveTestHTTP(s.engine, rec, req)
+				return rec
+			}
+
+			first := callGateway(turn1ReqBody)
+			if first.Code != http.StatusOK {
+				t.Fatalf("turn 1 HTTP %d: %s", first.Code, first.Body.String())
+			}
+
+			type geminiCandidate struct {
+				Content struct {
+					Role  string            `json:"role"`
+					Parts []json.RawMessage `json:"parts"`
+				} `json:"content"`
+			}
+			type geminiResponse struct {
+				Candidates []geminiCandidate `json:"candidates"`
+			}
+
+			var collectedParts []json.RawMessage
+			if isStream {
+				frames := parseSSEDataFrames(first.Body.String())
+				if len(frames) == 0 {
+					t.Fatalf("expected SSE frames, got: %s", first.Body.String())
+				}
+				type geminiPart struct {
+					Text             *string          `json:"text,omitempty"`
+					Thought          bool             `json:"thought,omitempty"`
+					ThoughtSignature string           `json:"thoughtSignature,omitempty"`
+					FunctionCall     *json.RawMessage `json:"functionCall,omitempty"`
+				}
+				var merged []geminiPart
+				for _, frame := range frames {
+					var chunk geminiResponse
+					if err := sonic.ConfigStd.Unmarshal([]byte(frame), &chunk); err != nil {
+						t.Fatalf("invalid SSE JSON frame %q: %v", frame, err)
+					}
+					if len(chunk.Candidates) == 0 {
+						continue
+					}
+					for _, rawPart := range chunk.Candidates[0].Content.Parts {
+						var part geminiPart
+						if err := sonic.ConfigStd.Unmarshal(rawPart, &part); err != nil {
+							t.Fatal(err)
+						}
+						// Gemini SSE clients merge consecutive text/thought deltas without signatures into one part.
+						if part.Text != nil && part.ThoughtSignature == "" && part.FunctionCall == nil && len(merged) > 0 {
+							last := &merged[len(merged)-1]
+							if last.Text != nil && last.Thought == part.Thought && last.ThoughtSignature == "" && last.FunctionCall == nil {
+								combined := *last.Text + *part.Text
+								last.Text = &combined
+								continue
+							}
+						}
+						merged = append(merged, part)
+					}
+				}
+				for _, part := range merged {
+					rawPart, err := sonic.ConfigStd.Marshal(part)
+					if err != nil {
+						t.Fatal(err)
+					}
+					collectedParts = append(collectedParts, rawPart)
+				}
+			} else {
+				var resp geminiResponse
+				if err := sonic.ConfigStd.Unmarshal(first.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("invalid JSON response %q: %v", first.Body.String(), err)
+				}
+				if len(resp.Candidates) == 0 {
+					t.Fatalf("expected candidate in response: %s", first.Body.String())
+				}
+				collectedParts = resp.Candidates[0].Content.Parts
+			}
+
+			partsRaw, err := sonic.ConfigStd.Marshal(collectedParts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(partsRaw), protocol.ContinuationPrefix) {
+				t.Fatalf("expected Gemini thoughtSignature continuation carrier in parts, got: %s", string(partsRaw))
+			}
+
+			turn2Body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"Check weather in Tokyo"}]},{"role":"model","parts":%s},{"role":"user","parts":[{"functionResponse":{"id":"call_1","name":"get_weather","response":{"temp":"22C"}}}]}],"tools":[{"functionDeclarations":[{"name":"get_weather","description":"Get weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}]}`, string(partsRaw))
+			second := callGateway(turn2Body)
+			if second.Code != http.StatusOK {
+				t.Fatalf("turn 2 HTTP %d: %s", second.Code, second.Body.String())
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("expected 2 upstream calls, got %d", calls.Load())
+			}
+			if !strings.Contains(capturedTurn2Req, fmt.Sprintf(`"encrypted_content":%q`, encryptedToken)) {
+				t.Fatalf("expected restored encrypted_content %q in upstream turn 2 request, got: %s", encryptedToken, capturedTurn2Req)
+			}
+		})
+	}
+}

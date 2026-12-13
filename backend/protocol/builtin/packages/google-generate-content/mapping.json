@@ -5305,8 +5305,22 @@
                     "path": "/parts"
                   },
                   "body": {
-                    "op": "ref",
-                    "ref": "decode-part"
+                    "op": "if",
+                    "when": {
+                      "op": "is_carrier",
+                      "source": {
+                        "op": "read",
+                        "from": "item",
+                        "path": ""
+                      }
+                    },
+                    "then": {
+                      "op": "omit"
+                    },
+                    "otherwise": {
+                      "op": "ref",
+                      "ref": "decode-part"
+                    }
                   }
                 }
               }
@@ -25384,6 +25398,233 @@
         "from": "binding",
         "path": "/0",
         "name": "output-issues"
+      }
+    },
+    "is-gemini-continuation-part": {
+      "op": "if",
+      "when": {
+        "op": "equal",
+        "items": [
+          {
+            "op": "type",
+            "source": {
+              "op": "read",
+              "from": "item",
+              "path": "/thoughtSignature"
+            }
+          },
+          {
+            "op": "literal",
+            "value": "string"
+          }
+        ]
+      },
+      "then": {
+        "op": "has_prefix",
+        "source": {
+          "op": "read",
+          "from": "item",
+          "path": "/thoughtSignature"
+        },
+        "value": "elysia-continuation.v1."
+      },
+      "otherwise": {
+        "op": "literal",
+        "value": false
+      }
+    },
+    "gemini-continuation-parts": {
+      "op": "map",
+      "source": {
+        "op": "read",
+        "from": "runtime",
+        "path": "/continuation/tokens"
+      },
+      "body": {
+        "op": "object",
+        "fields": {
+          "thought": {
+            "op": "literal",
+            "value": true
+          },
+          "text": {
+            "op": "literal",
+            "value": ""
+          },
+          "thoughtSignature": {
+            "op": "read",
+            "from": "item",
+            "path": "/token"
+          }
+        }
+      }
+    },
+    "gemini-response-with-continuations": {
+      "op": "merge",
+      "policy": "last",
+      "items": [
+        {
+          "op": "read",
+          "from": "input",
+          "path": ""
+        },
+        {
+          "op": "object",
+          "fields": {
+            "candidates": {
+              "op": "array",
+              "items": [
+                {
+                  "op": "merge",
+                  "policy": "last",
+                  "items": [
+                    {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/candidates/0"
+                    },
+                    {
+                      "op": "object",
+                      "fields": {
+                        "content": {
+                          "op": "merge",
+                          "policy": "last",
+                          "items": [
+                            {
+                              "op": "object",
+                              "fields": {
+                                "role": {
+                                  "op": "literal",
+                                  "value": "model"
+                                }
+                              }
+                            },
+                            {
+                              "op": "if",
+                              "when": {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "type",
+                                    "source": {
+                                      "op": "read",
+                                      "from": "input",
+                                      "path": "/candidates/0/content"
+                                    }
+                                  },
+                                  {
+                                    "op": "literal",
+                                    "value": "object"
+                                  }
+                                ]
+                              },
+                              "then": {
+                                "op": "read",
+                                "from": "input",
+                                "path": "/candidates/0/content"
+                              },
+                              "otherwise": {
+                                "op": "object",
+                                "fields": {}
+                              }
+                            },
+                            {
+                              "op": "object",
+                              "fields": {
+                                "parts": {
+                                  "op": "concat",
+                                  "items": [
+                                    {
+                                      "op": "if",
+                                      "when": {
+                                        "op": "equal",
+                                        "items": [
+                                          {
+                                            "op": "type",
+                                            "source": {
+                                              "op": "read",
+                                              "from": "input",
+                                              "path": "/candidates/0/content/parts"
+                                            }
+                                          },
+                                          {
+                                            "op": "literal",
+                                            "value": "array"
+                                          }
+                                        ]
+                                      },
+                                      "then": {
+                                        "op": "read",
+                                        "from": "input",
+                                        "path": "/candidates/0/content/parts"
+                                      },
+                                      "otherwise": {
+                                        "op": "array",
+                                        "items": []
+                                      }
+                                    },
+                                    {
+                                      "op": "ref",
+                                      "ref": "gemini-continuation-parts"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "gemini-emitted-continuations": {
+      "op": "if",
+      "when": {
+        "op": "equal",
+        "items": [
+          {
+            "op": "type",
+            "source": {
+              "op": "read",
+              "from": "input",
+              "path": "/candidates/0/content/parts"
+            }
+          },
+          {
+            "op": "literal",
+            "value": "array"
+          }
+        ]
+      },
+      "then": {
+        "op": "map",
+        "source": {
+          "op": "read",
+          "from": "input",
+          "path": "/candidates/0/content/parts"
+        },
+        "body": {
+          "op": "if",
+          "when": {
+            "op": "ref",
+            "ref": "is-gemini-continuation-part"
+          },
+          "then": {
+            "op": "read",
+            "from": "item",
+            "path": "/thoughtSignature"
+          }
+        }
+      },
+      "otherwise": {
+        "op": "array",
+        "items": []
       }
     }
   },
@@ -48485,5 +48726,220 @@
         }
       ]
     }
-  ]
+  ],
+  "continuation": {
+    "extract": {
+      "op": "if",
+      "when": {
+        "op": "equal",
+        "items": [
+          {
+            "op": "type",
+            "source": {
+              "op": "read",
+              "from": "input",
+              "path": "/contents"
+            }
+          },
+          {
+            "op": "literal",
+            "value": "array"
+          }
+        ]
+      },
+      "then": {
+        "op": "flatmap",
+        "source": {
+          "op": "read",
+          "from": "input",
+          "path": "/contents"
+        },
+        "body": {
+          "op": "if",
+          "when": {
+            "op": "all",
+            "items": [
+              {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "read",
+                    "from": "item",
+                    "path": "/role"
+                  },
+                  {
+                    "op": "literal",
+                    "value": "model"
+                  }
+                ]
+              },
+              {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "type",
+                    "source": {
+                      "op": "read",
+                      "from": "item",
+                      "path": "/parts"
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": "array"
+                  }
+                ]
+              }
+            ]
+          },
+          "then": {
+            "op": "map",
+            "source": {
+              "op": "read",
+              "from": "item",
+              "path": "/parts"
+            },
+            "body": {
+              "op": "if",
+              "when": {
+                "op": "ref",
+                "ref": "is-gemini-continuation-part"
+              },
+              "then": {
+                "op": "object",
+                "fields": {
+                  "token": {
+                    "op": "read",
+                    "from": "item",
+                    "path": "/thoughtSignature"
+                  },
+                  "source": {
+                    "region": "wire",
+                    "op": "capture_source",
+                    "source": {
+                      "op": "read",
+                      "from": "item",
+                      "path": "/thoughtSignature"
+                    }
+                  },
+                  "remove": {
+                    "region": "wire",
+                    "op": "capture_source",
+                    "source": {
+                      "op": "read",
+                      "from": "item",
+                      "path": ""
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "otherwise": {
+            "op": "array",
+            "items": []
+          }
+        }
+      },
+      "otherwise": {
+        "op": "array",
+        "items": []
+      }
+    },
+    "encode_response": {
+      "when": {
+        "op": "all",
+        "items": [
+          {
+            "op": "not",
+            "source": {
+              "op": "present",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/error"
+              }
+            }
+          },
+          {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "input",
+              "path": "/candidates/0"
+            }
+          },
+          {
+            "op": "not",
+            "source": {
+              "op": "exists",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/candidates/1"
+              }
+            }
+          }
+        ]
+      },
+      "program": {
+        "op": "ref",
+        "ref": "gemini-response-with-continuations"
+      },
+      "emitted": {
+        "op": "ref",
+        "ref": "gemini-emitted-continuations"
+      }
+    },
+    "encode_event": {
+      "when": {
+        "op": "all",
+        "items": [
+          {
+            "op": "not",
+            "source": {
+              "op": "present",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/error"
+              }
+            }
+          },
+          {
+            "op": "present",
+            "source": {
+              "op": "read",
+              "from": "input",
+              "path": "/candidates/0/finishReason"
+            }
+          },
+          {
+            "op": "not",
+            "source": {
+              "op": "exists",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/candidates/1"
+              }
+            }
+          }
+        ]
+      },
+      "program": {
+        "op": "array",
+        "items": [
+          {
+            "op": "ref",
+            "ref": "gemini-response-with-continuations"
+          }
+        ]
+      },
+      "emitted": {
+        "op": "ref",
+        "ref": "gemini-emitted-continuations"
+      }
+    }
+  }
 }
