@@ -123,7 +123,9 @@ func (e *Engine) startTurn(ctx context.Context, sessionID string, handle *turnHa
 			// panic 路径不用轮次 ctx：ctx 可能正是 panic 诱因（已取消），
 			// Background + emitTerminal 的 5s 上限保证错误事件尽力送达。
 			emitTerminal(context.Background(), events, Event{Type: EventError, Text: message, Retryable: true})
-			e.setStatus(context.Background(), sessionID, StatusIdle, true, events)
+			finCtx, finCancel := withTerminalPersistTimeout(context.Background())
+			defer finCancel()
+			e.setStatus(finCtx, sessionID, StatusIdle, true, events)
 			emitTerminal(ctx, events, Event{Type: EventTurnDone})
 		}
 	}()
@@ -155,7 +157,11 @@ func (e *Engine) startTurn(ctx context.Context, sessionID string, handle *turnHa
 
 	conversation, err := e.prepareTurnHistory(ctx, session, input, pending, events)
 	if err != nil {
-		e.failTurn(ctx, sessionID, events, err.Error())
+		if ctx.Err() != nil {
+			e.handleCallFailure(ctx, sessionID, session, handle, nil, err, events)
+		} else {
+			e.failTurn(ctx, sessionID, events, err.Error())
+		}
 		return
 	}
 
@@ -235,7 +241,8 @@ func panicStackExcerpt(stack []byte) string {
 
 func (e *Engine) failTurn(ctx context.Context, sessionID string, events chan Event, message string) {
 	// 收尾写库不随轮次取消（failTurn 也会在取消路径上被调到）。
-	finCtx := context.WithoutCancel(ctx)
+	finCtx, cancel := withTerminalPersistTimeout(ctx)
+	defer cancel()
 	_, _ = e.store.AppendMessage(finCtx, sessionID, RoleSystem, SystemContent{Kind: "error", Text: message}, "", nil)
 	e.setStatus(finCtx, sessionID, StatusIdle, false, events)
 	emitTerminal(ctx, events, Event{Type: EventError, Text: message, Retryable: true})

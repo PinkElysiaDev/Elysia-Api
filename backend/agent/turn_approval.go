@@ -50,27 +50,29 @@ func (e *Engine) ResumeApproval(ctx context.Context, sessionID string, decision 
 	if session.Status != StatusWaitingApproval || !canResumePending(session.PendingAction) {
 		return nil, ErrNoPendingApproval
 	}
-	// 只有批准才真实执行调用：旧版本残留（工具已下线）在批准时明确报
-	// 过期；拒绝只合成结果续跑模型，无需注册表，永远放行以便收尾。
-	if decision.Approved {
-		if err := e.checkPendingTools(session.PendingAction); err != nil {
-			return nil, err
-		}
-	}
 	turnCtx, handle, cancel, err := e.beginTurn(sessionID, e.opts.TurnTimeout)
 	if err != nil {
 		return nil, err
 	}
-	// Re-read under the turn guard: an approval that finished between the check
-	// above and the guard must not run the same action a second time.
-	current, err := e.store.GetSession(ctx, sessionID)
-	if err != nil || current.Status != StatusWaitingApproval || !canResumePending(current.PendingAction) {
+	releaseTurn := func() {
 		cancel()
 		e.endTurn(sessionID, handle)
+	}
+	// Re-read and validate under the turn guard so concurrent approval changes
+	// or stale tool lists cannot slip between pre-check and execution.
+	current, err := e.store.GetSession(ctx, sessionID)
+	if err != nil || current.Status != StatusWaitingApproval || !canResumePending(current.PendingAction) {
+		releaseTurn()
 		if err != nil {
 			return nil, err
 		}
 		return nil, ErrNoPendingApproval
+	}
+	if decision.Approved {
+		if err := e.checkPendingTools(current.PendingAction); err != nil {
+			releaseTurn()
+			return nil, err
+		}
 	}
 	logger := log.FromContext(ctx).With().Str("session_id", sessionID).Logger()
 	return e.spawnTurn(logger.WithContext(turnCtx), sessionID, handle, cancel, nil, current.PendingAction, decision), nil

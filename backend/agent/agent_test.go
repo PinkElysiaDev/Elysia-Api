@@ -1617,3 +1617,67 @@ func TestEmitTerminal_SurvivesCancelledContext(t *testing.T) {
 		t.Fatal("the terminal event was dropped with the cancelled context")
 	}
 }
+
+func TestEmitTerminal_SurvivesCancelWhileBlocked(t *testing.T) {
+	events := make(chan Event, 1)
+	events <- Event{Type: EventTextDelta}
+	ctx, cancel := context.WithCancel(context.Background())
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		emitTerminal(ctx, events, Event{Type: EventTurnDone})
+	}()
+
+	// Cancel ctx while emitTerminal is already blocked on the full channel.
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	time.Sleep(20 * time.Millisecond)
+
+	// Draining the first event must allow emitTerminal to deliver EventTurnDone.
+	<-events
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("emitTerminal did not complete after buffer drained")
+	}
+	select {
+	case event := <-events:
+		if event.Type != EventTurnDone {
+			t.Fatalf("received %v, want %v", event.Type, EventTurnDone)
+		}
+	default:
+		t.Fatal("terminal event was dropped when context cancelled mid-wait")
+	}
+}
+
+func TestMaybeSummarizePropagatesCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	caller := &fakeCaller{
+		responses: []scriptedResponse{{err: context.Canceled}},
+	}
+	store := newFakeStore()
+	reg, err := NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewEngine(caller, store, reg, nil, nil, Options{
+		ContextWindowTokens: 1000,
+	})
+	longText := strings.Repeat("token ", 600)
+	conversation := make([]conversationTurn, 0, 10)
+	seqs := make([]int, 0, 10)
+	for i := range 10 {
+		role := RoleUser
+		if i%2 == 1 {
+			role = RoleAssistant
+		}
+		conversation = append(conversation, textTurn(role, longText))
+		seqs = append(seqs, i+1)
+	}
+	_, err = engine.maybeSummarize(ctx, "s-cancel", &Session{ID: "s-cancel"}, conversation, seqs, make(chan Event, 8))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("maybeSummarize err = %v, want context.Canceled", err)
+	}
+}

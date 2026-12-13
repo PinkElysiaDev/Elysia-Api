@@ -8,7 +8,14 @@ import (
 	"github.com/elysia-api/backend/protocol"
 )
 
-const terminalEmitWait = 5 * time.Second
+const (
+	terminalEmitWait       = 5 * time.Second
+	terminalPersistTimeout = 10 * time.Second
+)
+
+func withTerminalPersistTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), terminalPersistTimeout)
+}
 
 // 事件类型：引擎只产出结构化事件，SSE 编码由 HTTP 层完成。
 const (
@@ -211,20 +218,17 @@ func emitEvent(events chan<- Event, event Event) {
 }
 
 // emitTerminal 发送终态事件：尽力送达（5s 窗口），随后 channel 将被关闭。
-func emitTerminal(ctx context.Context, events chan<- Event, event Event) {
+// 不监听轮次 ctx.Done()：阻塞等待消费期间发生的取消/超时同样不得丢弃终态事件。
+func emitTerminal(_ context.Context, events chan<- Event, event Event) {
 	select {
 	case events <- event:
 		return
 	default:
 	}
-	// The turn context is often already cancelled here (stop, timeout, panic);
-	// honoring it would abort the wait at once and drop the event.
-	if ctx.Err() != nil {
-		ctx = context.Background()
-	}
+	timer := time.NewTimer(terminalEmitWait)
+	defer timer.Stop()
 	select {
 	case events <- event:
-	case <-ctx.Done():
-	case <-time.After(terminalEmitWait):
+	case <-timer.C:
 	}
 }

@@ -90,7 +90,10 @@ func (e *Engine) prepareTurnHistory(ctx context.Context, session *Session, input
 	}
 	// Only loaded history has durable sequence boundaries. Supersession adds
 	// its cancellation receipts and new message after this one summary pass.
-	conversation = e.maybeSummarize(ctx, session.ID, session, conversation, seqs, events)
+	conversation, err = e.maybeSummarize(ctx, session.ID, session, conversation, seqs, events)
+	if err != nil {
+		return nil, err
+	}
 	if pending == nil {
 		return conversation, nil
 	}

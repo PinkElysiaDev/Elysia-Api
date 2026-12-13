@@ -20,7 +20,8 @@ const planStaleCalls = 8
 // ——Stop 取消 turnCtx 只应打断模型调用与工具执行，收尾写库（部分稿、
 // 错误记录、状态回 idle）若也被取消，会话将永卡 running。
 func (e *Engine) handleCallFailure(ctx context.Context, sessionID string, session *Session, handle *turnHandle, result *CallResult, err error, events chan Event) {
-	finCtx := context.WithoutCancel(ctx)
+	finCtx, cancel := withTerminalPersistTimeout(ctx)
+	defer cancel()
 	if result != nil && (result.Text != "" || result.Reasoning != "") {
 		e.persistAssistant(finCtx, sessionID, session, AssistantContent{IsIncomplete: true, Content: result.Content, Text: result.Text, Reasoning: result.Reasoning}, result.Usage, events)
 	}
@@ -171,12 +172,14 @@ func advancePlanStaleRounds(session *Session) bool {
 // 写库走 WithoutCancel：Stop/超时取消 turnCtx 后收尾（状态回 idle）仍要落库。
 func (e *Engine) finalizeTurn(ctx context.Context, sessionID string, session *Session, started time.Time, usageTotal **protocol.Usage, rounds *int, paused *bool, events chan Event) {
 	if r := recover(); r != nil {
-		emitEvent(events, Event{Type: EventError, Text: e.reportTurnPanic(context.Background(), sessionID, r, "modelLoop"), Retryable: true})
+		emitTerminal(ctx, events, Event{Type: EventError, Text: e.reportTurnPanic(context.Background(), sessionID, r, "modelLoop"), Retryable: true})
 	}
 	if *paused {
 		return
 	}
-	e.setStatus(context.WithoutCancel(ctx), sessionID, StatusIdle, false, events)
+	finCtx, cancel := withTerminalPersistTimeout(ctx)
+	defer cancel()
+	e.setStatus(finCtx, sessionID, StatusIdle, false, events)
 	event := Event{Type: EventTurnDone, DurationMs: time.Since(started).Milliseconds(), Rounds: *rounds, Model: session.Settings.ModelName}
 	event.Usage = *usageTotal
 	emitTerminal(ctx, events, event)

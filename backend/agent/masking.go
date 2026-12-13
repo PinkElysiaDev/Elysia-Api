@@ -36,12 +36,34 @@ func MaskedPendingAction(pending *PendingAction) *PendingAction {
 	return masked
 }
 
+func maskAllStringLeaves(value any) any {
+	switch typed := value.(type) {
+	case string:
+		if typed == "" {
+			return ""
+		}
+		return "***"
+	case map[string]any:
+		for key, item := range typed {
+			typed[key] = maskAllStringLeaves(item)
+		}
+		return typed
+	case []any:
+		for index, item := range typed {
+			typed[index] = maskAllStringLeaves(item)
+		}
+		return typed
+	default:
+		return value
+	}
+}
+
 func maskSecretValue(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
 		for key, item := range typed {
-			if text, isString := item.(string); isString && text != "" && isSecretInputKey(key) {
-				typed[key] = "***"
+			if isSecretInputKey(key) {
+				typed[key] = maskAllStringLeaves(item)
 				continue
 			}
 			// elysia_cli 类工具的 command 字段：命令行里的敏感 flag 值单独打码

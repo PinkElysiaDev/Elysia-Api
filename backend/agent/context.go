@@ -45,23 +45,32 @@ func (e *Engine) prepareContext(conversation []conversationTurn, events chan Eve
 // maybeSummarize 在轮次开始时（对话刚从库里加载、消息 seq 仍与元素一一对
 // 应时）决定是否做摘要压缩。摘要只覆盖切点之前的历史，boundary 记被摘要
 // 前缀最后一条消息的真实 seq——下一轮回放按它丢弃已摘要原文、保留其余。
-func (e *Engine) maybeSummarize(ctx context.Context, sessionID string, session *Session, conversation []conversationTurn, seqs []int, events chan Event) []conversationTurn {
+func (e *Engine) maybeSummarize(ctx context.Context, sessionID string, session *Session, conversation []conversationTurn, seqs []int, events chan Event) ([]conversationTurn, error) {
 	window := e.opts.ContextWindowTokens
 	before := estimateTokens(conversation)
 	// 摘要有额外模型调用成本，短对话即使比例高也不值得。
 	if float64(before) < summaryCompactRatio*float64(window) || before < summaryMinTokens || len(conversation) < summaryMinMessages {
-		return conversation
+		return conversation, nil
 	}
 	cut := summaryCut(conversation)
 	if cut < 0 {
-		return conversation
+		return conversation, nil
 	}
 	summary, err := e.summarizeHead(ctx, session, conversation[:cut])
-	if err != nil || summary == "" {
-		return conversation
+	if err != nil {
+		if ctx.Err() != nil {
+			return conversation, err
+		}
+		return conversation, nil
+	}
+	if summary == "" {
+		return conversation, nil
 	}
 	if _, err := e.store.AppendMessage(ctx, sessionID, RoleSystem, SystemContent{Kind: "summary", Text: summary, BoundarySeq: seqs[cut-1]}, "", nil); err != nil {
-		return conversation
+		if ctx.Err() != nil {
+			return conversation, err
+		}
+		return conversation, nil
 	}
 	head := textTurn(RoleUser, "以下是此前对话的摘要，请据此继续：\n"+summary)
 	next := append([]conversationTurn{head}, conversation[cut:]...)
@@ -70,7 +79,7 @@ func (e *Engine) maybeSummarize(ctx context.Context, sessionID string, session *
 		Kind: "summary", Summarized: cut, Kept: len(conversation) - cut, BeforeTokens: before, AfterTokens: after,
 	}})
 	e.emitContext(events, after, window)
-	return next
+	return next, nil
 }
 
 // summaryCut 找摘要切点：从中点向前回退到最近的 user 消息边界。保留段以
