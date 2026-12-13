@@ -7,6 +7,20 @@ import (
 	"unsafe"
 )
 
+const (
+	asciiControlBound = 0x20
+	maxInt64Digits    = 20
+
+	swarBroadcastLo  = 0x0101010101010101
+	swarBroadcastHi  = 0x8080808080808080
+	swarControlBound = swarBroadcastLo * asciiControlBound
+	swarQuote        = swarBroadcastLo * '"'
+	swarBackslash    = swarBroadcastLo * '\\'
+	swarLessThan     = swarBroadcastLo * '<'
+	swarGreaterThan  = swarBroadcastLo * '>'
+	swarAmpersand    = swarBroadcastLo * '&'
+)
+
 // SkipSpace advances offset past RFC 8259 JSON whitespace.
 func SkipSpace(raw string, offset int) int {
 	for offset < len(raw) {
@@ -80,13 +94,6 @@ func ValueEnd(raw string, start int) int {
 // escape targets (<, >, &) or non-ASCII UTF-8 bytes (including U+2028/U+2029),
 // scanned 32 bytes at a time via SWAR.
 func SpanStringUnchanged(raw string) bool {
-	const (
-		lo = 0x0101010101010101
-		hi = 0x8080808080808080
-		lt = lo * '<'
-		gt = lo * '>'
-		am = lo * '&'
-	)
 	n := len(raw)
 	i := 0
 	if n >= 8 {
@@ -96,22 +103,22 @@ func SpanStringUnchanged(raw string) bool {
 			w1 := *(*uint64)(unsafe.Add(ptr, i+8))
 			w2 := *(*uint64)(unsafe.Add(ptr, i+16))
 			w3 := *(*uint64)(unsafe.Add(ptr, i+24))
-			x0, y0, z0 := w0^lt, w0^gt, w0^am
-			m0 := w0 | ((x0 - lo) & ^x0) | ((y0 - lo) & ^y0) | ((z0 - lo) & ^z0)
-			x1, y1, z1 := w1^lt, w1^gt, w1^am
-			m1 := w1 | ((x1 - lo) & ^x1) | ((y1 - lo) & ^y1) | ((z1 - lo) & ^z1)
-			x2, y2, z2 := w2^lt, w2^gt, w2^am
-			m2 := w2 | ((x2 - lo) & ^x2) | ((y2 - lo) & ^y2) | ((z2 - lo) & ^z2)
-			x3, y3, z3 := w3^lt, w3^gt, w3^am
-			m3 := w3 | ((x3 - lo) & ^x3) | ((y3 - lo) & ^y3) | ((z3 - lo) & ^z3)
-			if (m0|m1|m2|m3)&hi != 0 {
+			x0, y0, z0 := w0^swarLessThan, w0^swarGreaterThan, w0^swarAmpersand
+			m0 := w0 | ((x0 - swarBroadcastLo) & ^x0) | ((y0 - swarBroadcastLo) & ^y0) | ((z0 - swarBroadcastLo) & ^z0)
+			x1, y1, z1 := w1^swarLessThan, w1^swarGreaterThan, w1^swarAmpersand
+			m1 := w1 | ((x1 - swarBroadcastLo) & ^x1) | ((y1 - swarBroadcastLo) & ^y1) | ((z1 - swarBroadcastLo) & ^z1)
+			x2, y2, z2 := w2^swarLessThan, w2^swarGreaterThan, w2^swarAmpersand
+			m2 := w2 | ((x2 - swarBroadcastLo) & ^x2) | ((y2 - swarBroadcastLo) & ^y2) | ((z2 - swarBroadcastLo) & ^z2)
+			x3, y3, z3 := w3^swarLessThan, w3^swarGreaterThan, w3^swarAmpersand
+			m3 := w3 | ((x3 - swarBroadcastLo) & ^x3) | ((y3 - swarBroadcastLo) & ^y3) | ((z3 - swarBroadcastLo) & ^z3)
+			if (m0|m1|m2|m3)&swarBroadcastHi != 0 {
 				return spanStringUnchangedSlow(raw[i:])
 			}
 		}
 		for ; i+8 <= n; i += 8 {
 			w := *(*uint64)(unsafe.Add(ptr, i))
-			x, y, z := w^lt, w^gt, w^am
-			if (w|((x-lo)&^x)|((y-lo)&^y)|((z-lo)&^z))&hi != 0 {
+			x, y, z := w^swarLessThan, w^swarGreaterThan, w^swarAmpersand
+			if (w|((x-swarBroadcastLo)&^x)|((y-swarBroadcastLo)&^y)|((z-swarBroadcastLo)&^z))&swarBroadcastHi != 0 {
 				return spanStringUnchangedSlow(raw[i:])
 			}
 		}
@@ -134,18 +141,10 @@ func spanStringUnchangedSlow(text string) bool {
 }
 
 // ScanJSONStringUnchanged finds the end of a validated JSON string starting at
-// offset (raw[offset] == '"') and reports whether its body is already valid
-// ASCII without HTML-escaped characters (<, >, &) or backslash escapes.
+// offset (raw[offset] == '"') and reports whether its raw bytes remain
+// unchanged under Go JSON compaction (valid UTF-8 with no HTML-escaped
+// <, >, & or U+2028/U+2029).
 func ScanJSONStringUnchanged(raw string, offset int) (int, bool) {
-	const (
-		lo = 0x0101010101010101
-		hi = 0x8080808080808080
-		qt = lo * '"'
-		bs = lo * '\\'
-		lt = lo * '<'
-		gt = lo * '>'
-		am = lo * '&'
-	)
 	n := len(raw)
 	i := offset + 1
 	if n-i >= 8 {
@@ -155,22 +154,22 @@ func ScanJSONStringUnchanged(raw string, offset int) (int, bool) {
 			w1 := *(*uint64)(unsafe.Add(ptr, i+8))
 			w2 := *(*uint64)(unsafe.Add(ptr, i+16))
 			w3 := *(*uint64)(unsafe.Add(ptr, i+24))
-			q0, b0, x0, y0, z0 := w0^qt, w0^bs, w0^lt, w0^gt, w0^am
-			m0 := w0 | ((q0 - lo) & ^q0) | ((b0 - lo) & ^b0) | ((x0 - lo) & ^x0) | ((y0 - lo) & ^y0) | ((z0 - lo) & ^z0)
-			q1, b1, x1, y1, z1 := w1^qt, w1^bs, w1^lt, w1^gt, w1^am
-			m1 := w1 | ((q1 - lo) & ^q1) | ((b1 - lo) & ^b1) | ((x1 - lo) & ^x1) | ((y1 - lo) & ^y1) | ((z1 - lo) & ^z1)
-			q2, b2, x2, y2, z2 := w2^qt, w2^bs, w2^lt, w2^gt, w2^am
-			m2 := w2 | ((q2 - lo) & ^q2) | ((b2 - lo) & ^b2) | ((x2 - lo) & ^x2) | ((y2 - lo) & ^y2) | ((z2 - lo) & ^z2)
-			q3, b3, x3, y3, z3 := w3^qt, w3^bs, w3^lt, w3^gt, w3^am
-			m3 := w3 | ((q3 - lo) & ^q3) | ((b3 - lo) & ^b3) | ((x3 - lo) & ^x3) | ((y3 - lo) & ^y3) | ((z3 - lo) & ^z3)
-			if (m0|m1|m2|m3)&hi != 0 {
+			q0, b0, x0, y0, z0 := w0^swarQuote, w0^swarBackslash, w0^swarLessThan, w0^swarGreaterThan, w0^swarAmpersand
+			m0 := w0 | ((q0 - swarBroadcastLo) & ^q0) | ((b0 - swarBroadcastLo) & ^b0) | ((x0 - swarBroadcastLo) & ^x0) | ((y0 - swarBroadcastLo) & ^y0) | ((z0 - swarBroadcastLo) & ^z0)
+			q1, b1, x1, y1, z1 := w1^swarQuote, w1^swarBackslash, w1^swarLessThan, w1^swarGreaterThan, w1^swarAmpersand
+			m1 := w1 | ((q1 - swarBroadcastLo) & ^q1) | ((b1 - swarBroadcastLo) & ^b1) | ((x1 - swarBroadcastLo) & ^x1) | ((y1 - swarBroadcastLo) & ^y1) | ((z1 - swarBroadcastLo) & ^z1)
+			q2, b2, x2, y2, z2 := w2^swarQuote, w2^swarBackslash, w2^swarLessThan, w2^swarGreaterThan, w2^swarAmpersand
+			m2 := w2 | ((q2 - swarBroadcastLo) & ^q2) | ((b2 - swarBroadcastLo) & ^b2) | ((x2 - swarBroadcastLo) & ^x2) | ((y2 - swarBroadcastLo) & ^y2) | ((z2 - swarBroadcastLo) & ^z2)
+			q3, b3, x3, y3, z3 := w3^swarQuote, w3^swarBackslash, w3^swarLessThan, w3^swarGreaterThan, w3^swarAmpersand
+			m3 := w3 | ((q3 - swarBroadcastLo) & ^q3) | ((b3 - swarBroadcastLo) & ^b3) | ((x3 - swarBroadcastLo) & ^x3) | ((y3 - swarBroadcastLo) & ^y3) | ((z3 - swarBroadcastLo) & ^z3)
+			if (m0|m1|m2|m3)&swarBroadcastHi != 0 {
 				break
 			}
 		}
 		for ; i+8 <= n; i += 8 {
 			w := *(*uint64)(unsafe.Add(ptr, i))
-			q, b, x, y, z := w^qt, w^bs, w^lt, w^gt, w^am
-			if (w|((q-lo)&^q)|((b-lo)&^b)|((x-lo)&^x)|((y-lo)&^y)|((z-lo)&^z))&hi != 0 {
+			q, b, x, y, z := w^swarQuote, w^swarBackslash, w^swarLessThan, w^swarGreaterThan, w^swarAmpersand
+			if (w|((q-swarBroadcastLo)&^q)|((b-swarBroadcastLo)&^b)|((x-swarBroadcastLo)&^x)|((y-swarBroadcastLo)&^y)|((z-swarBroadcastLo)&^z))&swarBroadcastHi != 0 {
 				break
 			}
 		}
@@ -191,35 +190,25 @@ func ScanJSONStringUnchanged(raw string, offset int) (int, bool) {
 // PlainJSONString reports whether value can be enclosed directly in double
 // quotes without escaping (printable ASCII excluding ", \, <, >, &).
 func PlainJSONString(value string) bool {
-	const (
-		lo = 0x0101010101010101
-		hi = 0x8080808080808080
-		sp = lo * 0x20
-		qt = lo * '"'
-		bs = lo * '\\'
-		lt = lo * '<'
-		gt = lo * '>'
-		am = lo * '&'
-	)
 	n := len(value)
 	i := 0
 	if n >= 8 {
 		ptr := unsafe.Pointer(unsafe.StringData(value))
 		for ; i+8 <= n; i += 8 {
 			w := *(*uint64)(unsafe.Add(ptr, i))
-			q := w ^ qt
-			b := w ^ bs
-			l := w ^ lt
-			g := w ^ gt
-			a := w ^ am
-			if (w|((w-sp)&^w)|((q-lo)&^q)|((b-lo)&^b)|((l-lo)&^l)|((g-lo)&^g)|((a-lo)&^a))&hi != 0 {
+			q := w ^ swarQuote
+			b := w ^ swarBackslash
+			l := w ^ swarLessThan
+			g := w ^ swarGreaterThan
+			a := w ^ swarAmpersand
+			if (w|((w-swarControlBound)&^w)|((q-swarBroadcastLo)&^q)|((b-swarBroadcastLo)&^b)|((l-swarBroadcastLo)&^l)|((g-swarBroadcastLo)&^g)|((a-swarBroadcastLo)&^a))&swarBroadcastHi != 0 {
 				return false
 			}
 		}
 	}
 	for ; i < n; i++ {
 		c := value[i]
-		if c < 0x20 || c >= utf8.RuneSelf || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+		if c < asciiControlBound || c >= utf8.RuneSelf || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
 			return false
 		}
 	}
@@ -249,32 +238,77 @@ func FastContainsJSONKey(raw, key string) bool {
 	return false
 }
 
-// UnwrapPlainString validates that raw is a JSON string with no escape
-// sequences and valid UTF-8, returning its unquoted slice without allocation.
+// isPlainASCIIJSONString reports whether inner contains only printable ASCII
+// bytes excluding quotes and backslashes, using 32-byte SWAR scans.
+func isPlainASCIIJSONString(inner string) bool {
+	n := len(inner)
+	i := 0
+	if n >= 8 {
+		ptr := unsafe.Pointer(unsafe.StringData(inner))
+		for ; i+32 <= n; i += 32 {
+			w0 := *(*uint64)(unsafe.Add(ptr, i))
+			w1 := *(*uint64)(unsafe.Add(ptr, i+8))
+			w2 := *(*uint64)(unsafe.Add(ptr, i+16))
+			w3 := *(*uint64)(unsafe.Add(ptr, i+24))
+			q0, b0 := w0^swarQuote, w0^swarBackslash
+			m0 := w0 | ((w0 - swarControlBound) & ^w0) | ((q0 - swarBroadcastLo) & ^q0) | ((b0 - swarBroadcastLo) & ^b0)
+			q1, b1 := w1^swarQuote, w1^swarBackslash
+			m1 := w1 | ((w1 - swarControlBound) & ^w1) | ((q1 - swarBroadcastLo) & ^q1) | ((b1 - swarBroadcastLo) & ^b1)
+			q2, b2 := w2^swarQuote, w2^swarBackslash
+			m2 := w2 | ((w2 - swarControlBound) & ^w2) | ((q2 - swarBroadcastLo) & ^q2) | ((b2 - swarBroadcastLo) & ^b2)
+			q3, b3 := w3^swarQuote, w3^swarBackslash
+			m3 := w3 | ((w3 - swarControlBound) & ^w3) | ((q3 - swarBroadcastLo) & ^q3) | ((b3 - swarBroadcastLo) & ^b3)
+			if (m0|m1|m2|m3)&swarBroadcastHi != 0 {
+				return false
+			}
+		}
+		for ; i+8 <= n; i += 8 {
+			w := *(*uint64)(unsafe.Add(ptr, i))
+			q, b := w^swarQuote, w^swarBackslash
+			if (w|((w-swarControlBound)&^w)|((q-swarBroadcastLo)&^q)|((b-swarBroadcastLo)&^b))&swarBroadcastHi != 0 {
+				return false
+			}
+		}
+	}
+	for ; i < n; i++ {
+		c := inner[i]
+		if c < asciiControlBound || c >= utf8.RuneSelf || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func unwrapPlainUTF8String(inner string) (string, bool) {
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c < asciiControlBound || c == '"' || c == '\\' {
+			return "", false
+		}
+	}
+	if !utf8.ValidString(inner) {
+		return "", false
+	}
+	return inner, true
+}
+
+// UnwrapPlainString validates that raw is an RFC 8259 JSON string with no
+// escape sequences, no unescaped control characters or quotes, and valid UTF-8,
+// returning its unquoted slice without allocation.
 func UnwrapPlainString(raw string) (string, bool) {
 	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return "", false
 	}
 	inner := raw[1 : len(raw)-1]
-	if strings.IndexByte(inner, '\\') >= 0 {
-		return "", false
+	if isPlainASCIIJSONString(inner) {
+		return inner, true
 	}
-	if !SpanStringUnchanged(inner) {
-		if !utf8.ValidString(inner) {
-			return "", false
-		}
-		for i := 0; i < len(inner); i++ {
-			if inner[i] < 0x20 || inner[i] == '"' {
-				return "", false
-			}
-		}
-	}
-	return inner, true
+	return unwrapPlainUTF8String(inner)
 }
 
 // ParseInt64 parses a non-negative or signed JSON integer literal without allocation.
 func ParseInt64(raw string) (int64, bool) {
-	if len(raw) == 0 || len(raw) > 20 {
+	if len(raw) == 0 || len(raw) > maxInt64Digits {
 		return 0, false
 	}
 	i := 0
@@ -312,16 +346,6 @@ func ScanStringStrict(raw string, offset int) (int, bool, bool) {
 	if offset >= n || raw[offset] != '"' {
 		return 0, false, false
 	}
-	const (
-		lo = 0x0101010101010101
-		hi = 0x8080808080808080
-		qt = lo * '"'
-		bs = lo * '\\'
-		sp = lo * 0x20
-		lt = lo * '<'
-		gt = lo * '>'
-		am = lo * '&'
-	)
 	i := offset + 1
 	if n-i >= 8 {
 		ptr := unsafe.Pointer(unsafe.StringData(raw))
@@ -330,22 +354,22 @@ func ScanStringStrict(raw string, offset int) (int, bool, bool) {
 			w1 := *(*uint64)(unsafe.Add(ptr, i+8))
 			w2 := *(*uint64)(unsafe.Add(ptr, i+16))
 			w3 := *(*uint64)(unsafe.Add(ptr, i+24))
-			q0, b0, x0, y0, z0 := w0^qt, w0^bs, w0^lt, w0^gt, w0^am
-			m0 := w0 | ((w0 - sp) & ^w0) | ((q0 - lo) & ^q0) | ((b0 - lo) & ^b0) | ((x0 - lo) & ^x0) | ((y0 - lo) & ^y0) | ((z0 - lo) & ^z0)
-			q1, b1, x1, y1, z1 := w1^qt, w1^bs, w1^lt, w1^gt, w1^am
-			m1 := w1 | ((w1 - sp) & ^w1) | ((q1 - lo) & ^q1) | ((b1 - lo) & ^b1) | ((x1 - lo) & ^x1) | ((y1 - lo) & ^y1) | ((z1 - lo) & ^z1)
-			q2, b2, x2, y2, z2 := w2^qt, w2^bs, w2^lt, w2^gt, w2^am
-			m2 := w2 | ((w2 - sp) & ^w2) | ((q2 - lo) & ^q2) | ((b2 - lo) & ^b2) | ((x2 - lo) & ^x2) | ((y2 - lo) & ^y2) | ((z2 - lo) & ^z2)
-			q3, b3, x3, y3, z3 := w3^qt, w3^bs, w3^lt, w3^gt, w3^am
-			m3 := w3 | ((w3 - sp) & ^w3) | ((q3 - lo) & ^q3) | ((b3 - lo) & ^b3) | ((x3 - lo) & ^x3) | ((y3 - lo) & ^y3) | ((z3 - lo) & ^z3)
-			if (m0|m1|m2|m3)&hi != 0 {
+			q0, b0, x0, y0, z0 := w0^swarQuote, w0^swarBackslash, w0^swarLessThan, w0^swarGreaterThan, w0^swarAmpersand
+			m0 := w0 | ((w0 - swarControlBound) & ^w0) | ((q0 - swarBroadcastLo) & ^q0) | ((b0 - swarBroadcastLo) & ^b0) | ((x0 - swarBroadcastLo) & ^x0) | ((y0 - swarBroadcastLo) & ^y0) | ((z0 - swarBroadcastLo) & ^z0)
+			q1, b1, x1, y1, z1 := w1^swarQuote, w1^swarBackslash, w1^swarLessThan, w1^swarGreaterThan, w1^swarAmpersand
+			m1 := w1 | ((w1 - swarControlBound) & ^w1) | ((q1 - swarBroadcastLo) & ^q1) | ((b1 - swarBroadcastLo) & ^b1) | ((x1 - swarBroadcastLo) & ^x1) | ((y1 - swarBroadcastLo) & ^y1) | ((z1 - swarBroadcastLo) & ^z1)
+			q2, b2, x2, y2, z2 := w2^swarQuote, w2^swarBackslash, w2^swarLessThan, w2^swarGreaterThan, w2^swarAmpersand
+			m2 := w2 | ((w2 - swarControlBound) & ^w2) | ((q2 - swarBroadcastLo) & ^q2) | ((b2 - swarBroadcastLo) & ^b2) | ((x2 - swarBroadcastLo) & ^x2) | ((y2 - swarBroadcastLo) & ^y2) | ((z2 - swarBroadcastLo) & ^z2)
+			q3, b3, x3, y3, z3 := w3^swarQuote, w3^swarBackslash, w3^swarLessThan, w3^swarGreaterThan, w3^swarAmpersand
+			m3 := w3 | ((w3 - swarControlBound) & ^w3) | ((q3 - swarBroadcastLo) & ^q3) | ((b3 - swarBroadcastLo) & ^b3) | ((x3 - swarBroadcastLo) & ^x3) | ((y3 - swarBroadcastLo) & ^y3) | ((z3 - swarBroadcastLo) & ^z3)
+			if (m0|m1|m2|m3)&swarBroadcastHi != 0 {
 				break
 			}
 		}
 		for ; i+8 <= n; i += 8 {
 			w := *(*uint64)(unsafe.Add(ptr, i))
-			q, b, x, y, z := w^qt, w^bs, w^lt, w^gt, w^am
-			if (w|((w-sp)&^w)|((q-lo)&^q)|((b-lo)&^b)|((x-lo)&^x)|((y-lo)&^y)|((z-lo)&^z))&hi != 0 {
+			q, b, x, y, z := w^swarQuote, w^swarBackslash, w^swarLessThan, w^swarGreaterThan, w^swarAmpersand
+			if (w|((w-swarControlBound)&^w)|((q-swarBroadcastLo)&^q)|((b-swarBroadcastLo)&^b)|((x-swarBroadcastLo)&^x)|((y-swarBroadcastLo)&^y)|((z-swarBroadcastLo)&^z))&swarBroadcastHi != 0 {
 				break
 			}
 		}
@@ -355,7 +379,7 @@ func ScanStringStrict(raw string, offset int) (int, bool, bool) {
 		if c == '"' {
 			return i + 1, true, true
 		}
-		if c == '\\' || c == '<' || c == '>' || c == '&' || c < 0x20 || c >= utf8.RuneSelf {
+		if c == '\\' || c == '<' || c == '>' || c == '&' || c < asciiControlBound || c >= utf8.RuneSelf {
 			return scanStringSlow(raw, i)
 		}
 	}
@@ -369,7 +393,7 @@ func scanStringSlow(raw string, i int) (int, bool, bool) {
 		if c == '"' {
 			return i + 1, false, true
 		}
-		if c < 0x20 {
+		if c < asciiControlBound {
 			return 0, false, false
 		}
 		if c == '\\' {
