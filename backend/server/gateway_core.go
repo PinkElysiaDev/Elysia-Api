@@ -419,15 +419,14 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 			}
 		}()
 	}
-	if plan.operation.Transport != protocol.WebSocket && plan.request != nil {
-		candidate.continuation.takeParentDigest(plan.request.Content)
-	}
 	restored := plan.request
 	if candidate.continuation.needsRecovery(plan.carriers) {
 		restored = restored.Clone()
 		if err := s.restoreGatewayContinuation(ctx, candidate.continuation, restored, plan.carriers, history); err != nil {
 			return gatewayCandidate{}, nil, err
 		}
+	} else if plan.operation.Transport != protocol.WebSocket && plan.request != nil {
+		candidate.continuation.takeParentDigestWithHistory(plan.request.Content, history)
 	}
 	route := candidate.conversionContext(plan.ingress, false).WithOperation(operationOptions)
 	if ownsConversionInput(plan, candidate) {

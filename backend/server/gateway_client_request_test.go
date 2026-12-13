@@ -446,3 +446,80 @@ func TestGatewayStreamingKeepsClientModelAlias(t *testing.T) {
 		})
 	}
 }
+
+func TestCachedCandidateNilSafeAndScrubsCredentials(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	activateDiscoveryPresets(t, s)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := service.View()
+	model := config.ModelRef{
+		ID:       "gpt-4o",
+		Name:     "gpt-4o",
+		SourceID: "src-1",
+		Platform: "openai",
+		BaseURL:  "https://example.invalid/v1",
+		APIKey:   "sk-live-secret-should-not-stay-cached",
+	}
+
+	// Nil snapshot must not panic; without bindings it reports a binding conversion error.
+	var nilSnapshot *gatewayConversionSnapshot
+	_, convErr := nilSnapshot.cachedCandidate(view, model, protocol.HTTPJSON, "generate")
+	if convErr == nil {
+		t.Fatal("nil snapshot cachedCandidate unexpectedly succeeded without bindings")
+	}
+
+	compiled, ok := view.Pin(protocol.PresetChatCompletionsID)
+	if !ok {
+		t.Fatal("expected chat completions preset in view")
+	}
+	binding := storage.ProtocolBinding{
+		Kind:     "source",
+		SourceID: model.SourceID,
+		Binding: protocol.Binding{
+			ProtocolID:   protocol.PresetChatCompletionsID,
+			RevisionHash: compiled.Hash(),
+			Capabilities: compiled.DeclaredCapabilities(),
+			Transports:   []protocol.Transport{protocol.HTTPJSON},
+		},
+	}
+	snapshot := &gatewayConversionSnapshot{
+		bindings:   []storage.ProtocolBinding{binding},
+		candidates: map[gatewayCandidateCacheKey]cachedGatewayCandidate{},
+	}
+	cand, convErr := snapshot.cachedCandidate(view, model, protocol.HTTPJSON, "generate")
+	if convErr != nil {
+		t.Fatalf("cachedCandidate failed: %v", convErr)
+	}
+	if cand.model.APIKey != model.APIKey {
+		t.Fatalf("returned candidate APIKey = %q, want %q", cand.model.APIKey, model.APIKey)
+	}
+	if len(snapshot.candidates) != 1 {
+		t.Fatalf("snapshot.candidates len = %d, want 1", len(snapshot.candidates))
+	}
+	for _, entry := range snapshot.candidates {
+		if entry.candidate.model.APIKey != "" {
+			t.Fatalf("cached candidate retained plaintext APIKey %q", entry.candidate.model.APIKey)
+		}
+		if entry.candidate.registry.PublicationSequence() != 0 {
+			t.Fatalf("cached candidate retained RegistryView sequence %d", entry.candidate.registry.PublicationSequence())
+		}
+	}
+	// Cache hit must still restore the caller's live APIKey and view.
+	cachedHit, convErr := snapshot.cachedCandidate(view, model, protocol.HTTPJSON, "generate")
+	if convErr != nil || cachedHit.model.APIKey != model.APIKey || cachedHit.registry.PublicationSequence() != view.PublicationSequence() {
+		t.Fatalf("cache hit = %+v err=%v", cachedHit.model.APIKey, convErr)
+	}
+
+	// Short token hash cache clears on route invalidation and cache close.
+	_ = shortTokenHash("sk-ephemeral-token")
+	s.invalidateRouteCache()
+	shortTokenHashMu.RLock()
+	remaining := len(shortTokenHashCache)
+	shortTokenHashMu.RUnlock()
+	if remaining != 0 {
+		t.Fatalf("shortTokenHashCache still has %d entries after invalidateRouteCache", remaining)
+	}
+}

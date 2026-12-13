@@ -1,9 +1,11 @@
 package config
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -265,5 +267,71 @@ func TestOpenBrowserOnStartTriState(t *testing.T) {
 	}
 	if reloaded2.OpenBrowserOnStart != nil {
 		t.Fatalf("removed key must reload as nil, got %v", *reloaded2.OpenBrowserOnStart)
+	}
+}
+
+func TestGetDBEncryptionKeyConcurrentColdStartImmutableAndReload(t *testing.T) {
+	t.Setenv("ELYSIA_API_MASTER_KEY", "")
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	keyPath := filepath.Join(dir, "keys", ".master-key")
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"host":"127.0.0.1","port":8765,"secretKeyPath":"keys/.master-key"}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 16
+	results := make([][]byte, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			results[idx] = cfg.GetDBEncryptionKey()
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	persisted, err := os.ReadFile(keyPath)
+	if err != nil {
+		t.Fatalf("read persisted key: %v", err)
+	}
+	expected := bytes.TrimSpace(persisted)
+	if len(expected) == 0 {
+		t.Fatal("expected persisted key to be non-empty")
+	}
+	for i, got := range results {
+		if !bytes.Equal(got, expected) {
+			t.Fatalf("worker %d key = %q, want %q", i, got, expected)
+		}
+	}
+
+	// Mutating a returned slice must not corrupt the cached key.
+	mutated := cfg.GetDBEncryptionKey()
+	mutated[0] ^= 0xff
+	if got := cfg.GetDBEncryptionKey(); !bytes.Equal(got, expected) {
+		t.Fatalf("cached key corrupted after caller mutation: %q vs %q", got, expected)
+	}
+
+	// Reloading config must clear the cached key so rotation at the same path takes effect.
+	rotated := []byte("rotated-master-key-value-for-reload-test")
+	if err := os.WriteFile(keyPath, rotated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.GetDBEncryptionKey(); !bytes.Equal(got, rotated) {
+		t.Fatalf("key after Reload = %q, want %q", got, rotated)
 	}
 }

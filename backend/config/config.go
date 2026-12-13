@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -719,66 +720,69 @@ func (c *Config) GetHealthCheckConfig() HealthCheckConfig {
 //
 // 返回空切片表示无法建立密钥（理论上仅在文件系统不可写时），此时上层
 // 会退化为明文存储以保证可用性，但应在日志中告警。
+const dbEncryptionKeyRandomBytes = 32
+
+func readPersistedDBKey(keyPath string) []byte {
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil
+	}
+	if key := strings.TrimSpace(string(data)); key != "" {
+		return []byte(key)
+	}
+	return nil
+}
+
+func generateAndPersistDBKey(keyPath, dbPath string) []byte {
+	raw := make([]byte, dbEncryptionKeyRandomBytes)
+	_, _ = rand.Read(raw)
+	key := base64.StdEncoding.EncodeToString(raw)
+	if err := atomicfile.WriteFile(keyPath, []byte(key), 0o600); err != nil {
+		log.Warn().Str("component", "config").Str("path", keyPath).Err(err).Msg("failed to persist db encryption key (secrets will be at risk if key is lost)")
+		return nil
+	}
+	// Warn when the key sits in the same directory as the DB so backups don't capture both together.
+	if dbPath != "" && filepath.Dir(keyPath) == filepath.Dir(dbPath) {
+		log.Warn().Str("component", "config").Str("path", keyPath).Msg("db encryption key sits in the SAME directory as the database; a backup/snapshot exposes both ciphertext and key. Prefer ELYSIA_API_MASTER_KEY or a separately-secured secretKeyPath.")
+	}
+	return []byte(key)
+}
+
 func (c *Config) GetDBEncryptionKey() []byte {
 	if envValue := strings.TrimSpace(os.Getenv("ELYSIA_API_MASTER_KEY")); envValue != "" {
 		return []byte(envValue)
 	}
 
 	c.mu.RLock()
-	dbPath := c.DatabasePath
-	keyPath := c.SecretKeyPath
-	if keyPath != "" && c.cachedDBKeyPath == keyPath && len(c.cachedDBKey) > 0 {
-		cached := c.cachedDBKey
+	if c.SecretKeyPath != "" && c.cachedDBKeyPath == c.SecretKeyPath && len(c.cachedDBKey) > 0 {
+		cached := bytes.Clone(c.cachedDBKey)
 		c.mu.RUnlock()
 		return cached
 	}
 	c.mu.RUnlock()
 
-	// 优先使用配置的 SecretKeyPath（默认 <configDir>/.master-key）。运维显式
-	// 指定的受保护路径不再被忽略（修复 S2：旧实现硬编码 .db-key、SecretKeyPath 形同摆设）。
-	if keyPath != "" {
-		if data, err := os.ReadFile(keyPath); err == nil {
-			if key := strings.TrimSpace(string(data)); key != "" {
-				keyBytes := []byte(key)
-				c.mu.Lock()
-				if c.SecretKeyPath == keyPath {
-					c.cachedDBKeyPath = keyPath
-					c.cachedDBKey = keyBytes
-				}
-				c.mu.Unlock()
-				return keyBytes
-			}
-		}
-	}
-
-	target := keyPath
-	if target == "" {
-		return nil
-	}
-
-	// 自动生成并持久化一个随机密钥（base64，约 43 字符）。
-	raw := make([]byte, 32)
-	_, _ = rand.Read(raw)
-	key := base64.StdEncoding.EncodeToString(raw)
-	if err := atomicfile.WriteFile(target, []byte(key), 0o600); err != nil {
-		log.Warn().Str("component", "config").Str("path", target).Err(err).Msg("failed to persist db encryption key (secrets will be at risk if key is lost)")
-		// 仍返回内存中的 key，本次进程内加密可用；但重启后无法解密，
-		// 因此只在能落盘时才真正启用持久加密。
-		return nil
-	}
-	// 修复 S1：密钥若与数据库同目录，备份/卷快照/cp -r 会同时带走密文与密钥，
-	// at-rest 加密形同虚设。落到同目录时打印醒目告警，引导改用环境变量或独立路径。
-	if dbPath != "" && filepath.Dir(target) == filepath.Dir(dbPath) {
-		log.Warn().Str("component", "config").Str("path", target).Msg("db encryption key sits in the SAME directory as the database; a backup/snapshot exposes both ciphertext and key. Prefer ELYSIA_API_MASTER_KEY or a separately-secured secretKeyPath.")
-	}
-	keyBytes := []byte(key)
+	// Serialize disk read, cold-start key generation, and cache update under the write lock
+	// so concurrent cold starts never race to generate conflicting .master-key files.
 	c.mu.Lock()
-	if c.SecretKeyPath == target {
-		c.cachedDBKeyPath = target
-		c.cachedDBKey = keyBytes
+	defer c.mu.Unlock()
+
+	keyPath := c.SecretKeyPath
+	if keyPath == "" {
+		return nil
 	}
-	c.mu.Unlock()
-	return keyBytes
+	if c.cachedDBKeyPath == keyPath && len(c.cachedDBKey) > 0 {
+		return bytes.Clone(c.cachedDBKey)
+	}
+	keyBytes := readPersistedDBKey(keyPath)
+	if len(keyBytes) == 0 {
+		keyBytes = generateAndPersistDBKey(keyPath, c.DatabasePath)
+	}
+	if len(keyBytes) == 0 {
+		return nil
+	}
+	c.cachedDBKeyPath = keyPath
+	c.cachedDBKey = bytes.Clone(keyBytes)
+	return bytes.Clone(keyBytes)
 }
 
 func (c *Config) IsValidPanelAccessToken(token string) bool {
@@ -950,6 +954,8 @@ func (c *Config) publishSettingsLocked(newCfg *Config) {
 	c.LogFormat = newCfg.LogFormat
 	c.LogPersistLevel = newCfg.LogPersistLevel
 	c.SecretKeyPath = newCfg.SecretKeyPath
+	c.cachedDBKey = nil
+	c.cachedDBKeyPath = ""
 	c.WebUIDir = newCfg.WebUIDir
 	c.EnablePprof = newCfg.EnablePprof
 	c.MaxBodyBytes = newCfg.MaxBodyBytes

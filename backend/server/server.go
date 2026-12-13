@@ -616,6 +616,7 @@ func (s *Server) doShutdown() {
 func (s *Server) closeCaches() {
 	s.affinity.close()
 	s.usageCache.close()
+	clearShortTokenHashCache()
 }
 
 // --- logging.go ---
@@ -887,7 +888,10 @@ func (s *Server) rejectPreparation(ctx context.Context, c *app.RequestContext, c
 
 // --- route_cache.go ---
 
-func (s *Server) invalidateRouteCache() { s.routes.Invalidate() }
+func (s *Server) invalidateRouteCache() {
+	s.routes.Invalidate()
+	clearShortTokenHashCache()
+}
 
 func (s *Server) forgetGroupRuntimeState(groupID string) {
 	if groupID == "" {

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"iter"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/elysia-api/backend/protocol"
@@ -66,6 +65,10 @@ func (g *gatewayContinuation) needsRecovery(tokens []string) bool {
 // rewrite the request in place, and the engine must not see the caller read it
 // afterwards, so the digest is taken here rather than from retained nodes.
 func (g *gatewayContinuation) takeParentDigest(nodes []protocol.Node) {
+	g.takeParentDigestWithHistory(nodes, nil)
+}
+
+func (g *gatewayContinuation) takeParentDigestWithHistory(nodes []protocol.Node, history *continuationHistory) {
 	if g == nil || g.parent != "" || len(nodes) == 0 {
 		return
 	}
@@ -77,7 +80,16 @@ func (g *gatewayContinuation) takeParentDigest(nodes []protocol.Node) {
 	if !g.conversion.HasContinuationRecovery(g.phase, g.route) {
 		return
 	}
-	g.parent = g.historyDigestNodes(slices.Values(nodes))
+	if history != nil && history.parentDigest != "" && history.parentCodec == g.codec {
+		g.parent = history.parentDigest
+		return
+	}
+	digest := g.historyDigestNodes(slices.Values(nodes))
+	g.parent = digest
+	if history != nil {
+		history.parentDigest = digest
+		history.parentCodec = g.codec
+	}
 }
 
 func (g *gatewayContinuation) warning(reason string) error {
@@ -96,7 +108,7 @@ func (g *gatewayContinuation) recoveryFailure(reason string) error {
 }
 
 func (g *gatewayContinuation) historyDigestNodes(nodes iter.Seq[protocol.Node]) string {
-	var parts []string
+	digest := g.codec.NewHistoryDigest()
 	var visit func(iter.Seq[protocol.Node], string)
 	visit = func(nodes iter.Seq[protocol.Node], role string) {
 		for n := range nodes {
@@ -111,12 +123,12 @@ func (g *gatewayContinuation) historyDigestNodes(nodes iter.Seq[protocol.Node]) 
 				if n.Kind == protocol.ToolResultNode {
 					role = "tool"
 				}
-				parts = append(parts, role+":"+protocol.ContinuationNodeDigest(n))
+				digest.Append(role, protocol.ContinuationNodeDigest(n))
 			}
 		}
 	}
 	visit(nodes, "")
-	return g.codec.Digest(strings.Join(parts, "\n"))
+	return digest.Sum()
 }
 
 func (s *Server) restoreGatewayContinuation(ctx context.Context, g *gatewayContinuation, request *protocol.Request, tokens []string, history *continuationHistory) error {
@@ -253,6 +265,8 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 		}
 	}
 	g.parent = parents[len(parents)-1]
+	history.parentDigest = g.parent
+	history.parentCodec = g.codec
 	return nil
 }
 
@@ -287,9 +301,11 @@ func (s *Server) captureContinuationResponseRegions(ctx context.Context, g *gate
 // --- continuation_history.go ---
 
 type continuationHistory struct {
-	nodes []continuationHistoryNode
-	parts []continuationHistoryPart
-	ends  []int
+	nodes        []continuationHistoryNode
+	parts        []continuationHistoryPart
+	ends         []int
+	parentDigest string
+	parentCodec  *protocol.ContinuationCodec
 }
 
 type continuationHistoryNode struct {

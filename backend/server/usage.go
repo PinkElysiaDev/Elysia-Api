@@ -206,6 +206,12 @@ func shortTokenHash(token string) string {
 	return h
 }
 
+func clearShortTokenHashCache() {
+	shortTokenHashMu.Lock()
+	shortTokenHashCache = map[string]string{}
+	shortTokenHashMu.Unlock()
+}
+
 func (s *Server) initUsageRecord(ctx context.Context, c *app.RequestContext, start time.Time, body []byte, inputFormat builtin.FormatType) *usageRecord {
 	record := s.newUsageRecord(c, start, inputFormat)
 	record.IncomingBody = record.sanitizeBody(body)

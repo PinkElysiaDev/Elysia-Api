@@ -451,7 +451,10 @@ func (s *Server) pinGatewayConversions(ctx context.Context) (*gatewayConversionS
 }
 
 func (snapshot *gatewayConversionSnapshot) cachedCandidate(view protocol.RegistryView, model config.ModelRef, transport protocol.Transport, kind string) (gatewayCandidate, *protocol.ConversionError) {
-	if snapshot == nil || view.PublicationSequence() == 0 {
+	if snapshot == nil {
+		return makeGatewayCandidate(view, nil, model, transport, kind)
+	}
+	if view.PublicationSequence() == 0 {
 		return makeGatewayCandidate(view, snapshot.bindings, model, transport, kind)
 	}
 	key := gatewayCandidateCacheKey{
@@ -495,7 +498,10 @@ func (snapshot *gatewayConversionSnapshot) cachedCandidate(view protocol.Registr
 			next[k] = v
 		}
 	}
-	next[key] = cachedGatewayCandidate{candidate: cand, err: err}
+	scrubbed := cand
+	scrubbed.model.APIKey = ""
+	scrubbed.registry = protocol.RegistryView{}
+	next[key] = cachedGatewayCandidate{candidate: scrubbed, err: err}
 	snapshot.candidates = next
 	snapshot.readCandidates.Store(&next)
 	snapshot.mu.Unlock()
