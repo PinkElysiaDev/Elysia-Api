@@ -2221,6 +2221,43 @@ func stampNativeNodeScope(nodes []Node, scope Scope) {
 	}
 }
 
+type anthropicToolLinkState struct {
+	callNames   map[string]Value
+	seenResults map[string]bool
+}
+
+func (state *anthropicToolLinkState) registerToolUse(roleRaw string, isNested bool, idVal, nameVal Value, limits Limits) bool {
+	if isNested || roleRaw != `"assistant"` || idVal.raw == `""` || nameVal.raw == `""` {
+		return false
+	}
+	if state.callNames == nil {
+		state.callNames = make(map[string]Value, 4)
+	}
+	if _, duplicate := state.callNames[idVal.raw]; duplicate || len(state.callNames) >= limits.StateItems {
+		return false
+	}
+	state.callNames[idVal.raw] = nameVal
+	return true
+}
+
+func (state *anthropicToolLinkState) resolveToolResult(roleRaw string, isNested bool, toolUseIDVal Value) (Value, bool) {
+	if isNested || roleRaw != `"user"` || toolUseIDVal.raw == `""` || state.callNames == nil {
+		return Value{}, false
+	}
+	callName, defined := state.callNames[toolUseIDVal.raw]
+	if !defined {
+		return Value{}, false
+	}
+	if state.seenResults == nil {
+		state.seenResults = make(map[string]bool, 4)
+	}
+	if state.seenResults[toolUseIDVal.raw] {
+		return Value{}, false
+	}
+	state.seenResults[toolUseIDVal.raw] = true
+	return callName, true
+}
+
 func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, systemVal Value, limits Limits, nodes *int, identity Identity) ([]Node, bool) {
 	*nodes++ // messages array
 	if *nodes > limits.Nodes || 4 > limits.Depth {
@@ -2241,7 +2278,7 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 	if raw[i] == ']' {
 		return result, i+1 == end
 	}
-	var callNames map[string]Value
+	var links anthropicToolLinkState
 	msgIdx := 0
 	for {
 		if i >= end || raw[i] != '{' {
@@ -2297,7 +2334,7 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 			children = []Node{{Kind: TextNode, Payload: Value{raw: raw[cStart:cEnd]}}}
 		} else if raw[cStart] == '[' {
 			var okB bool
-			children, okB = nativeDecodeAnthropicBlocks(raw, cStart, cEnd, "/messages/"+strconv.Itoa(msgIdx)+"/content", 4, limits, nodes, identity, &callNames)
+			children, okB = nativeDecodeAnthropicBlocks(raw, cStart, cEnd, "/messages/"+strconv.Itoa(msgIdx)+"/content", roleVal.raw, false, 4, limits, nodes, identity, &links)
 			if !okB {
 				return nil, false
 			}
@@ -2326,7 +2363,7 @@ func nativeDecodeAnthropicMessages(raw string, start, end int, hasSystem bool, s
 	}
 }
 
-func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix string, depth int, limits Limits, nodes *int, identity Identity, callNames *map[string]Value) ([]Node, bool) {
+func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix, roleRaw string, isNestedInToolResult bool, depth int, limits Limits, nodes *int, identity Identity, links *anthropicToolLinkState) ([]Node, bool) {
 	if depth+1 > limits.Depth {
 		return nil, false
 	}
@@ -2501,10 +2538,9 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix string, 
 			if fieldCount != 4 || idVal.IsZero() || nameVal.IsZero() || inputVal.IsZero() {
 				return nil, false
 			}
-			if *callNames == nil {
-				*callNames = map[string]Value{}
+			if !links.registerToolUse(roleRaw, isNestedInToolResult, idVal, nameVal, limits) {
+				return nil, false
 			}
-			(*callNames)[idVal.raw] = nameVal
 			blocks = append(blocks, Node{
 				Kind:   ToolCallNode,
 				CallID: idVal,
@@ -2514,6 +2550,10 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix string, 
 			})
 		case "tool_result":
 			if fieldCount != 3 || toolUseIDVal.IsZero() || !hasTRContent {
+				return nil, false
+			}
+			callName, ok := links.resolveToolResult(roleRaw, isNestedInToolResult, toolUseIDVal)
+			if !ok {
 				return nil, false
 			}
 			var trChildren []Node
@@ -2527,17 +2567,13 @@ func nativeDecodeAnthropicBlocks(raw string, start, end int, pathPrefix string, 
 				trPayload = Value{raw: raw[trContentStart:trContentEnd]}
 			} else if raw[trContentStart] == '[' {
 				var okC bool
-				trChildren, okC = nativeDecodeAnthropicBlocks(raw, trContentStart, trContentEnd, blkPath+"/content", depth+2, limits, nodes, identity, callNames)
+				trChildren, okC = nativeDecodeAnthropicBlocks(raw, trContentStart, trContentEnd, blkPath+"/content", roleRaw, true, depth+2, limits, nodes, identity, links)
 				if !okC {
 					return nil, false
 				}
 				trPayload = Value{raw: raw[trContentStart:trContentEnd]}
 			} else {
 				return nil, false
-			}
-			var callName Value
-			if *callNames != nil {
-				callName = (*callNames)[toolUseIDVal.raw]
 			}
 			blocks = append(blocks, Node{
 				Kind:     ToolResultNode,

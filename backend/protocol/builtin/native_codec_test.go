@@ -786,3 +786,94 @@ func TestModifiedPresetCloneFallsBackToVM(t *testing.T) {
 		}
 	})
 }
+
+func TestNativeAnthropicRequestToolLinkParity(t *testing.T) {
+	ctx := t.Context()
+	ant := compileBuiltinForTest(t, "anthropic-messages")
+
+	invalidCases := []struct {
+		name           string
+		body           string
+		wantErrContain string
+	}{
+		{
+			name:           "orphan_tool_result",
+			body:           `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_missing","content":"ok"}]}]}`,
+			wantErrContain: string(p.InvalidAssociation),
+		},
+		{
+			name:           "duplicate_tool_use_id",
+			body:           `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}},{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}]}]}`,
+			wantErrContain: string(p.InvalidAssociation),
+		},
+		{
+			name:           "duplicate_tool_result_id",
+			body:           `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"a"},{"type":"tool_result","tool_use_id":"toolu_1","content":"b"}]}]}`,
+			wantErrContain: string(p.InvalidAssociation),
+		},
+		{
+			name:           "empty_tool_use_id",
+			body:           `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"","name":"lookup","input":{}}]}]}`,
+			wantErrContain: "",
+		},
+		{
+			name:           "empty_tool_use_name",
+			body:           `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"","input":{}}]}]}`,
+			wantErrContain: "",
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, handled, _ := p.NativeDecodeAnthropicRequest(ctx, ant, mustVal(t, tc.body), p.EvaluationContext{}, p.NativeRequestCodecConfig{ProtocolID: "anthropic-messages", RequiresMaxTokens: true}); handled {
+				t.Fatalf("native decoder must fall back to VM for %s", tc.name)
+			}
+			_, err := ant.DecodeRequestValue(ctx, mustVal(t, tc.body), p.EvaluationContext{})
+			if err == nil {
+				t.Fatalf("expected DecodeRequestValue to reject %s, got nil", tc.name)
+			}
+			if tc.wantErrContain != "" && !strings.Contains(err.Error(), tc.wantErrContain) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErrContain)
+			}
+		})
+	}
+
+	vmFallbackCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "tool_use_in_user_message",
+			body: `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}]}]}`,
+		},
+		{
+			name: "tool_result_in_assistant_message",
+			body: `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}},{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]}]}`,
+		},
+		{
+			name: "nested_tool_use_inside_tool_result",
+			body: `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"tool_use","id":"toolu_2","name":"nested","input":{}}]}]}]}`,
+		},
+	}
+	for _, tc := range vmFallbackCases {
+		t.Run(tc.name+"_falls_back_to_vm", func(t *testing.T) {
+			if _, handled, _ := p.NativeDecodeAnthropicRequest(ctx, ant, mustVal(t, tc.body), p.EvaluationContext{}, p.NativeRequestCodecConfig{ProtocolID: "anthropic-messages", RequiresMaxTokens: true}); handled {
+				t.Fatalf("native decoder must fall back to VM for %s", tc.name)
+			}
+		})
+	}
+
+	t.Run("valid_parallel_tool_roundtrip_hits_native_decoder", func(t *testing.T) {
+		body := `{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"check both"},{"role":"assistant","content":[{"type":"tool_use","id":"toolu_a","name":"weather","input":{"city":"tokyo"}},{"type":"tool_use","id":"toolu_b","name":"time","input":{"tz":"UTC"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_a","content":"sunny"},{"type":"tool_result","tool_use_id":"toolu_b","content":[{"type":"text","text":"12:00"}]}]}]}`
+		req, handled, err := p.NativeDecodeAnthropicRequest(ctx, ant, mustVal(t, body), p.EvaluationContext{}, p.NativeRequestCodecConfig{ProtocolID: "anthropic-messages", RequiresMaxTokens: true})
+		if err != nil || !handled {
+			t.Fatalf("expected native decode hit, got handled=%v err=%v", handled, err)
+		}
+		if len(req.Content) != 3 || len(req.Content[2].Children) != 2 {
+			t.Fatalf("unexpected decoded content: %+v", req.Content)
+		}
+		if req.Content[2].Children[0].Name.JSONString() != `"weather"` || req.Content[2].Children[1].Name.JSONString() != `"time"` {
+			t.Fatalf("resolved tool names = %s, %s", req.Content[2].Children[0].Name.JSONString(), req.Content[2].Children[1].Name.JSONString())
+		}
+	})
+}
