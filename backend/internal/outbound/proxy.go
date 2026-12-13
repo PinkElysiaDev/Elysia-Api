@@ -48,6 +48,7 @@ type outboundTransportState struct {
 	current   string
 	transport *http.Transport
 	proxy     *url.URL
+	policyGen uint64
 }
 
 // Each client retains one pool; configuration changes replace it without mutating live requests.
@@ -64,9 +65,11 @@ func (t *outboundTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			raw = *current
 		}
 	}
+	policyGen := deniedIPRangesGen.Load()
 	st := t.state.Load()
-	if st == nil || raw != st.current {
+	if st == nil || raw != st.current || st.policyGen != policyGen {
 		t.mu.Lock()
+		policyGen = deniedIPRangesGen.Load()
 		st = t.state.Load()
 		if st == nil || raw != st.current {
 			proxy, err := ParseProxyURL(raw)
@@ -83,7 +86,12 @@ func (t *outboundTransport) RoundTrip(req *http.Request) (*http.Response, error)
 			if st != nil && st.transport != nil {
 				st.transport.CloseIdleConnections()
 			}
-			st = &outboundTransportState{current: raw, transport: transport, proxy: proxy}
+			st = &outboundTransportState{current: raw, transport: transport, proxy: proxy, policyGen: policyGen}
+			t.state.Store(st)
+		} else if st.policyGen != policyGen {
+			// Deny-list tightened since this pool was last verified: evict any idle sockets before reuse.
+			st.transport.CloseIdleConnections()
+			st = &outboundTransportState{current: st.current, transport: st.transport, proxy: st.proxy, policyGen: policyGen}
 			t.state.Store(st)
 		}
 		t.mu.Unlock()

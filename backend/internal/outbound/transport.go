@@ -5,9 +5,11 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"weak"
 
 	log "github.com/elysia-api/backend/logging"
 )
@@ -49,10 +51,44 @@ func SetAllowPrivateDial(allow bool) { allowPrivateDial.Store(allow) }
 // 在启动/热重载/admin 改配置/agent 改配置后调用 SetDeniedIPRanges 下发。
 // 连接时校验（secureControl）与 URL 预校验（ValidateBaseURL）
 // 共用同一份判定，两层同时生效。空列表 = 全放行。
-var deniedIPRanges atomic.Pointer[[]*net.IPNet]
+var (
+	deniedIPRanges         atomic.Pointer[[]*net.IPNet]
+	deniedIPRangesGen      atomic.Uint64
+	activeTransportsMu     sync.Mutex
+	activeSecureTransports []weak.Pointer[outboundTransport]
+)
 
 func init() {
 	SetDeniedIPRanges(DefaultDeniedIPRanges)
+}
+
+func registerSecureTransport(t *outboundTransport) {
+	activeTransportsMu.Lock()
+	defer activeTransportsMu.Unlock()
+	kept := activeSecureTransports[:0]
+	for _, wp := range activeSecureTransports {
+		if wp.Value() != nil {
+			kept = append(kept, wp)
+		}
+	}
+	activeSecureTransports = append(kept, weak.Make(t))
+}
+
+func closeIdleSecureTransports() {
+	activeTransportsMu.Lock()
+	kept := activeSecureTransports[:0]
+	live := make([]*outboundTransport, 0, len(activeSecureTransports))
+	for _, wp := range activeSecureTransports {
+		if tr := wp.Value(); tr != nil {
+			kept = append(kept, wp)
+			live = append(live, tr)
+		}
+	}
+	activeSecureTransports = kept
+	activeTransportsMu.Unlock()
+	for _, tr := range live {
+		tr.CloseIdleConnections()
+	}
 }
 
 // SetDeniedIPRanges 整体替换禁止出站 IP 段。非法 CIDR 条目跳过并记日志
@@ -72,6 +108,8 @@ func SetDeniedIPRanges(ranges []string) {
 		}
 	}
 	deniedIPRanges.Store(&parsed)
+	deniedIPRangesGen.Add(1)
+	closeIdleSecureTransports()
 }
 
 // secureControl 是 net.Dialer.Control 回调：在 DNS 解析之后、实际 connect 之前，
@@ -104,6 +142,7 @@ func NewSecureTransport(proxyOverride ...string) http.RoundTripper {
 	if len(proxyOverride) > 0 {
 		transport.override = strings.TrimSpace(proxyOverride[0])
 	}
+	registerSecureTransport(transport)
 	return transport
 }
 
@@ -117,6 +156,7 @@ const (
 	secureMaxIdleConns    = 128
 	secureIdlePerHost     = 64
 	secureIdleConnTimeout = 90 * time.Second
+	secureBufferBytes     = 16 << 10
 )
 
 func newDirectTransport() *http.Transport {
@@ -130,15 +170,15 @@ func newDirectTransport() *http.Transport {
 		MaxIdleConns:        secureMaxIdleConns,
 		MaxIdleConnsPerHost: secureIdlePerHost,
 		IdleConnTimeout:     secureIdleConnTimeout,
-		WriteBufferSize:     16 << 10,
-		ReadBufferSize:      16 << 10,
+		WriteBufferSize:     secureBufferBytes,
+		ReadBufferSize:      secureBufferBytes,
 	}
 }
 
 // IsDeniedIP 判定 IP 是否落在配置的禁止出站段内。除静态 CIDR 匹配外，
-// IPv6 过渡地址（6to4/NAT64/Teredo）会解包内嵌 IPv4 递归判定——它们在
-// IPv6 报文里内嵌一个 IPv4 地址，To4() 对其返回 nil（非 v4 映射形式），
-// 从而绕过 v4 段表（例如 2002:a9fe:a9fe:: 内嵌 169.254.169.254 云元数据）。
+// IPv6 过渡与兼容地址（6to4/NAT64/Teredo/IPv4-compatible/SIIT IPv4-translated）
+// 会解包内嵌 IPv4 递归判定——它们在 IPv6 报文里内嵌一个 IPv4 地址，To4() 对其返回 nil
+// （非 v4 映射形式），从而绕过 v4 段表（例如 2002:a9fe:a9fe:: 内嵌 169.254.169.254）。
 // ip 为 nil 视为异常，拒绝。
 func IsDeniedIP(ip net.IP) bool {
 	if ip == nil {
@@ -151,18 +191,45 @@ func IsDeniedIP(ip net.IP) bool {
 			}
 		}
 	}
-	if len(ip) == net.IPv6len {
-		var embedded net.IP
-		if ip[0] == 0x20 && ip[1] == 0x02 { // 2002::/16 6to4：字节 2-5
-			embedded = net.IPv4(ip[2], ip[3], ip[4], ip[5])
-		} else if ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b { // 64:ff9b::/96 NAT64：字节 12-15
-			embedded = net.IPv4(ip[12], ip[13], ip[14], ip[15])
-		} else if ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x00 { // 2001::/32 Teredo：字节 12-15 取反
-			embedded = net.IPv4(^ip[12], ^ip[13], ^ip[14], ^ip[15])
-		}
-		if embedded != nil && IsDeniedIP(embedded) {
-			return true
-		}
+	if embedded := extractEmbeddedIPv4(ip); embedded != nil {
+		return IsDeniedIP(embedded)
 	}
 	return false
+}
+
+func extractEmbeddedIPv4(ip net.IP) net.IP {
+	if len(ip) != net.IPv6len || ip.To4() != nil {
+		return nil
+	}
+	switch {
+	case ip[0] == 0x20 && ip[1] == 0x02:
+		// 2002::/16 6to4: bytes 2..5
+		return net.IPv4(ip[2], ip[3], ip[4], ip[5])
+	case ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b:
+		// 64:ff9b::/96 NAT64: bytes 12..15
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x00:
+		// 2001::/32 Teredo: inverted bytes 12..15
+		return net.IPv4(^ip[12], ^ip[13], ^ip[14], ^ip[15])
+	case hasZeroPrefix(ip, 12):
+		// ::/96 deprecated IPv4-compatible (RFC 4291 §2.5.5.1), excluding :: and ::1.
+		if ip[12] == 0 && ip[13] == 0 && ip[14] == 0 && (ip[15] == 0 || ip[15] == 1) {
+			return nil
+		}
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	case hasZeroPrefix(ip, 8) && ip[8] == 0xff && ip[9] == 0xff && ip[10] == 0x00 && ip[11] == 0x00:
+		// ::ffff:0:0:0/96 SIIT IPv4-translated (RFC 2765): bytes 12..15.
+		return net.IPv4(ip[12], ip[13], ip[14], ip[15])
+	default:
+		return nil
+	}
+}
+
+func hasZeroPrefix(ip net.IP, length int) bool {
+	for i := range length {
+		if ip[i] != 0 {
+			return false
+		}
+	}
+	return true
 }

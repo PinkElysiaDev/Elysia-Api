@@ -20,7 +20,7 @@ type dynamicTimeoutClient struct {
 
 func newDynamicTimeoutClient(timeout time.Duration) *dynamicTimeoutClient {
 	transport := outbound.NewSecureTransport()
-	client := &http.Client{Transport: transport}
+	client := &http.Client{Transport: transport, CheckRedirect: disallowRedirect}
 	if timeout > 0 {
 		client.Timeout = timeout
 	}
@@ -36,7 +36,7 @@ func (c *dynamicTimeoutClient) Do(req *http.Request) (*http.Response, error) {
 
 // SetTimeout 以新超时整体替换 client；d <= 0 表示不限制。
 func (c *dynamicTimeoutClient) SetTimeout(d time.Duration) {
-	client := &http.Client{Transport: c.transport}
+	client := &http.Client{Transport: c.transport, CheckRedirect: disallowRedirect}
 	if d > 0 {
 		client.Timeout = d
 	}

@@ -40,7 +40,7 @@ func (transport *ProtocolTransport) DialProtocolSession(ctx context.Context, req
 	client := *transport.streamClient
 	handshake := &sessionHandshakeTransport{RoundTripper: client.Transport}
 	client.Transport = handshake
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	client.CheckRedirect = disallowRedirect
 	connection, _, err := websocket.Dial(ctx, request.URL.String(), &websocket.DialOptions{HTTPClient: &client, HTTPHeader: request.Header, CompressionMode: websocket.CompressionDisabled})
 	if err != nil {
 		return nil, sanitizeTransportError(err)

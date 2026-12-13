@@ -1,8 +1,12 @@
 package relay
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/protocol/builtin"
@@ -155,5 +159,62 @@ func TestCompiledBuiltinResponseMatrix(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestProtocolTransportGenerateDisallowsRedirects(t *testing.T) {
+	var targetHits atomic.Int32
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer redirectTarget.Close()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, redirectTarget.URL+"/steal", http.StatusFound)
+	}))
+	defer upstream.Close()
+
+	transport := NewProtocolTransport(5 * time.Second)
+	transport.SetTimeout(3 * time.Second)
+
+	for _, tc := range []struct {
+		name string
+		op   protocol.Operation
+	}{
+		{
+			name: "json_generate",
+			op: protocol.Operation{
+				Kind:      "generate",
+				Method:    http.MethodPost,
+				Path:      "/v1/messages",
+				Transport: protocol.HTTPJSON,
+				Auth:      protocol.Credential{Location: "header", Name: "x-api-key"},
+			},
+		},
+		{
+			name: "sse_generate",
+			op: protocol.Operation{
+				Kind:      "generate",
+				Method:    http.MethodPost,
+				Path:      "/v1beta/models/m:streamGenerateContent",
+				Transport: protocol.SSE,
+				Auth:      protocol.Credential{Location: "query", Name: "key"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := transport.SendProtocolRequest(t.Context(), upstream.URL, "sk-upstream-secret", tc.op, []byte(`{}`), nil)
+			if err != nil {
+				t.Fatalf("SendProtocolRequest failed: %v", err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusFound {
+				t.Fatalf("status = %d, want 302", resp.StatusCode)
+			}
+		})
+	}
+	if got := targetHits.Load(); got != 0 {
+		t.Fatalf("redirect target received %d requests, want 0", got)
 	}
 }

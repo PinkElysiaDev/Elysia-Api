@@ -1,7 +1,10 @@
 package outbound
 
 import (
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"syscall"
 	"testing"
@@ -135,5 +138,80 @@ func TestSetDeniedIPRanges_ReplaceAndEmpty(t *testing.T) {
 	SetDeniedIPRanges([]string{"not-a-cidr", "10.0.0.0/8"})
 	if IsDeniedIP(net.ParseIP("10.0.0.1")) == false || IsDeniedIP(net.ParseIP("172.16.0.1")) {
 		t.Fatalf("expected invalid entries skipped, valid ones enforced")
+	}
+}
+
+func TestIsDeniedIP_DeprecatedIPv6MappedRanges(t *testing.T) {
+	t.Cleanup(func() { SetDeniedIPRanges(DefaultDeniedIPRanges) })
+	SetDeniedIPRanges(DefaultDeniedIPRanges)
+
+	for _, addr := range []string{
+		"::127.0.0.1",
+		"::169.254.169.254",
+		"::10.0.0.1",
+		"::ffff:0:127.0.0.1",
+		"::ffff:0:169.254.169.254",
+		"::ffff:0:10.0.0.1",
+	} {
+		if !IsDeniedIP(net.ParseIP(addr)) {
+			t.Fatalf("expected %s to be denied", addr)
+		}
+	}
+	for _, addr := range []string{"::8.8.8.8", "::ffff:0:8.8.8.8"} {
+		if IsDeniedIP(net.ParseIP(addr)) {
+			t.Fatalf("expected public embedded IPv4 %s to be allowed", addr)
+		}
+	}
+	// Removing ::1/128 should allow ::1 rather than matching 0.0.0.0/8 via ::/96 unwrapping.
+	var withoutV6Loopback []string
+	for _, entry := range DefaultDeniedIPRanges {
+		if entry != "::1/128" {
+			withoutV6Loopback = append(withoutV6Loopback, entry)
+		}
+	}
+	SetDeniedIPRanges(withoutV6Loopback)
+	if IsDeniedIP(net.ParseIP("::1")) {
+		t.Fatalf("expected ::1 allowed after removing ::1/128")
+	}
+}
+
+func TestSetDeniedIPRangesClosesIdleConnections(t *testing.T) {
+	SetAllowPrivateDial(false)
+	t.Cleanup(func() {
+		SetAllowPrivateDial(false)
+		SetDeniedIPRanges(DefaultDeniedIPRanges)
+	})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+
+	// Allow loopback initially so the transport caches an idle keep-alive socket.
+	var allowLoopback []string
+	for _, entry := range DefaultDeniedIPRanges {
+		if entry != "127.0.0.0/8" && entry != "::1/128" {
+			allowLoopback = append(allowLoopback, entry)
+		}
+	}
+	SetDeniedIPRanges(allowLoopback)
+
+	client := &http.Client{Transport: NewSecureTransport()}
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("initial allowed request failed: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+
+	// Re-enabling the default deny list must evict the idle socket so the next request re-dials and is refused.
+	SetDeniedIPRanges(DefaultDeniedIPRanges)
+	resp2, err := client.Get(server.URL)
+	if resp2 != nil {
+		resp2.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "denied IP") {
+		t.Fatalf("expected denied IP after tightening SetDeniedIPRanges, got err=%v", err)
 	}
 }

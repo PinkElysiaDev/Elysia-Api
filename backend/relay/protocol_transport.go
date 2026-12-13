@@ -19,9 +19,22 @@ type ProtocolTransport struct {
 	streamClient *http.Client
 }
 
+// disallowRedirect prevents outbound protocol requests from following redirects,
+// which would otherwise leak provider credentials (x-api-key, x-goog-api-key, ?key=)
+// across origins.
+func disallowRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
 // NewProtocolTransport creates clients with shared outbound address policy.
 func NewProtocolTransport(timeout time.Duration) *ProtocolTransport {
-	return &ProtocolTransport{client: newDynamicTimeoutClient(timeout), streamClient: &http.Client{Transport: outbound.NewSecureTransport()}}
+	return &ProtocolTransport{
+		client: newDynamicTimeoutClient(timeout),
+		streamClient: &http.Client{
+			Transport:     outbound.NewSecureTransport(),
+			CheckRedirect: disallowRedirect,
+		},
+	}
 }
 
 // SetTimeout replaces the HTTP client atomically; active streams retain their
@@ -50,9 +63,6 @@ func (transport *ProtocolTransport) SendProtocolRequestText(ctx context.Context,
 }
 
 func (transport *ProtocolTransport) sendProtocolRequest(request *http.Request, operation protocol.Operation) (*http.Response, error) {
-	var client interface {
-		Do(*http.Request) (*http.Response, error)
-	} = transport.client
 	if operation.Transport == protocol.SSE || operation.Transport == protocol.NDJSON {
 		idleMillis := protocol.DefaultStreamIdleMillis
 		if operation.Framing != nil && operation.Framing.IdleMillis > 0 {
@@ -60,12 +70,7 @@ func (transport *ProtocolTransport) sendProtocolRequest(request *http.Request, o
 		}
 		return transport.sendStreamRequest(request, time.Duration(idleMillis)*time.Millisecond)
 	}
-	if operation.Kind == "submit" || operation.Kind == "status" || operation.Kind == "result" || operation.Kind == "cancel" || operation.Kind == "models" || operation.Kind == "count_tokens" {
-		copy := *transport.client.client.Load()
-		copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &copy
-	}
-	response, err := client.Do(request)
+	response, err := transport.client.Do(request)
 	return response, sanitizeTransportError(err)
 }
 
