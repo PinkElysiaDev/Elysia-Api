@@ -885,7 +885,7 @@ func (s *Server) serveModelCatalog(ctx context.Context, c *app.RequestContext, c
 		groups := s.getGroups(ctx)
 		page := protocol.ModelPage{Models: make([]protocol.DiscoveredModel, 0, len(groups))}
 		for _, group := range groups {
-			if group.Enabled {
+			if group.Enabled && s.tokenAllowsGroup(ctx, c, group.Name) {
 				page.Models = append(page.Models, protocol.DiscoveredModel{ID: group.Name, Name: group.Name, MaxTokens: group.MaxTokens})
 			}
 		}

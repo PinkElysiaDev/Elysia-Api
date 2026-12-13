@@ -703,9 +703,9 @@ func (s *Server) waitGatewayJob(ctx context.Context, c *app.RequestContext, coor
 func (s *Server) serveGatewayJobControl(ctx context.Context, c *app.RequestContext, service *protocol.Service, active *protocol.Compiled) bool {
 	path := "/" + strings.TrimPrefix(c.Param("path"), "/")
 	id, purpose := "", ""
-	isReserved := strings.HasPrefix(path, "/_jobs/")
+	isReserved := strings.HasPrefix(path, reservedJobsPathPrefix)
 	if isReserved {
-		parts := strings.Split(strings.TrimPrefix(path, "/_jobs/"), "/")
+		parts := strings.Split(strings.TrimPrefix(path, reservedJobsPathPrefix), "/")
 		if len(parts) == 1 && string(c.Method()) == http.MethodGet {
 			id, purpose = parts[0], "status"
 		}

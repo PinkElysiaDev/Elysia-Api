@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -150,5 +151,188 @@ func TestQueryKeyAuthScopeIsolation(t *testing.T) {
 	setTestRequest(cWrong, httptest.NewRequest(op.Method, "/gateway/query-auth-custom"+op.Path+"?key=sk-wrong", nil))
 	if got := extractGatewayAccessToken(cWrong, sel); got != "" {
 		t.Fatalf("undeclared ?key= on custom query-auth protocol = %q, want empty", got)
+	}
+}
+
+func TestQueryKeyNotShadowedByPanelCookie(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	if err := s.initializeProtocolRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s.config.PanelAccessToken = "panel-secret"
+	if err := s.store.UpsertAPIToken(t.Context(), storage.APIToken{
+		Name: "relay-key", Token: "sk-relay-only", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.invalidateRouteCache()
+
+	run := func(method, target string, withCookie bool) int {
+		rec := httptest.NewRecorder()
+		c := newTestContext(rec)
+		req := httptest.NewRequest(method, target, nil)
+		if withCookie {
+			req.AddCookie(&http.Cookie{Name: panelAccessTokenCookie, Value: "panel-secret"})
+		}
+		setTestRequest(c, req)
+		calledNext := false
+		c.SetHandlers(app.HandlersChain{s.authMiddleware(), func(_ context.Context, c *app.RequestContext) {
+			calledNext = true
+			c.Status(http.StatusOK)
+		}})
+		c.Next(t.Context())
+		flushTestResponse(c)
+		if calledNext {
+			return http.StatusOK
+		}
+		return rec.Code
+	}
+
+	if got := run(http.MethodGet, "/v1beta/models?key=sk-relay-only", true); got != http.StatusOK {
+		t.Fatalf("gemini query key with panel cookie = %d, want 200", got)
+	}
+	if got := run(http.MethodGet, "/v1beta/models", true); got != http.StatusUnauthorized {
+		t.Fatalf("panel cookie alone on gateway route = %d, want 401", got)
+	}
+}
+
+func TestCustomQueryAuthJobsEndpoints(t *testing.T) {
+	doc := loadGatewayFixture(t, "text-alpha")
+	doc.Spec.ID = "query-auth-jobs"
+	doc.Spec.Family = "query-auth-jobs"
+	op := doc.Spec.Operations["generate"]
+	op.Auth = protocol.Credential{Location: "query", Name: "api_token"}
+	doc.Spec.Operations["generate"] = op
+	compiler, err := protocol.NewCompiler(protocol.DefaultLimits(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, issues := compiler.CompilePackage(mustEncodedProtocolValue(t, doc).Bytes())
+	if err := protocol.IssuesError(issues); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		query  string
+		want   string
+	}{
+		{"status", http.MethodGet, "/_jobs/job-123", "api_token=sk-job-q", "sk-job-q"},
+		{"result", http.MethodGet, "/_jobs/job-123/result", "api_token=sk-job-q", "sk-job-q"},
+		{"cancel", http.MethodDelete, "/_jobs/job-123", "api_token=sk-job-q", "sk-job-q"},
+		{"wrong_param_rejected", http.MethodGet, "/_jobs/job-123", "key=sk-job-q", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sel := &ingressSelection{compiled: compiled, path: tc.path}
+			c := newTestContext(httptest.NewRecorder())
+			req := httptest.NewRequest(tc.method, "/gateway/query-auth-jobs"+tc.path+"?"+tc.query, nil)
+			req.AddCookie(&http.Cookie{Name: panelAccessTokenCookie, Value: "panel-secret"})
+			setTestRequest(c, req)
+			if got := extractGatewayAccessToken(c, sel); got != tc.want {
+				t.Fatalf("extractGatewayAccessToken = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAuthCanceledContextHandling(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	if err := s.initializeProtocolRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	runCanceled := func(mw app.HandlerFunc, target string, cause error) int {
+		rec := httptest.NewRecorder()
+		c := newTestContext(rec)
+		req := httptest.NewRequest(http.MethodPost, target, nil)
+		req.Header.Set("Authorization", "Bearer sk-any")
+		setTestRequest(c, req)
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(cause)
+		c.SetHandlers(app.HandlersChain{mw, func(_ context.Context, c *app.RequestContext) {
+			c.Status(http.StatusOK)
+		}})
+		c.Next(ctx)
+		flushTestResponse(c)
+		return rec.Code
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mw     app.HandlerFunc
+		target string
+		cause  error
+		want   int
+	}{
+		{"gateway_downstream_disconnect", s.authMiddleware(), "/v1/chat/completions", errDownstreamDisconnected, statusClientClosedRequest},
+		{"gateway_context_canceled", s.authMiddleware(), "/v1/chat/completions", context.Canceled, http.StatusServiceUnavailable},
+		{"agent_downstream_disconnect", s.agentRemoteAuth(), "/api/agent/sessions", errDownstreamDisconnected, statusClientClosedRequest},
+		{"agent_context_canceled", s.agentRemoteAuth(), "/api/agent/sessions", context.Canceled, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runCanceled(tc.mw, tc.target, tc.cause); got != tc.want {
+				t.Fatalf("status = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestModelCatalogRespectsAllowedGroups(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	if err := s.initializeProtocolRuntime(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, group := range []storage.ModelGroup{
+		{ID: "g-allowed", Name: "allowed-group", Enabled: true},
+		{ID: "g-secret", Name: "secret-group", Enabled: true},
+		{ID: "g-disabled", Name: "disabled-group", Enabled: false},
+	} {
+		if err := s.store.UpsertGroup(t.Context(), group); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, token := range []storage.APIToken{
+		{Name: "restricted", Token: "sk-restricted", Enabled: true, AllowedGroups: []string{"allowed-group"}},
+		{Name: "unrestricted", Token: "sk-all", Enabled: true},
+	} {
+		if err := s.store.UpsertAPIToken(t.Context(), token); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.invalidateRouteCache()
+	s.engine.GET("/v1/models", s.authMiddleware(), s.servePublicModelCatalog)
+
+	fetchModels := func(apiKey string) []string {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		serveTestHTTP(s.engine, rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /v1/models with %s = %d: %s", apiKey, rec.Code, rec.Body.String())
+		}
+		var payload struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+			t.Fatalf("decode catalog: %v", err)
+		}
+		ids := make([]string, 0, len(payload.Data))
+		for _, item := range payload.Data {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+
+	restricted := fetchModels("sk-restricted")
+	if len(restricted) != 1 || restricted[0] != "allowed-group" {
+		t.Fatalf("restricted catalog = %v, want [allowed-group]", restricted)
+	}
+	all := fetchModels("sk-all")
+	if len(all) != 2 {
+		t.Fatalf("unrestricted catalog = %v, want 2 enabled groups", all)
 	}
 }

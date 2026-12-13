@@ -894,23 +894,67 @@ type assetBody struct {
 
 // --- http_auth.go ---
 
+const (
+	defaultQueryAuthParam     = "key"
+	reservedJobsPathPrefix    = "/_jobs/"
+	panelAccessTokenCookie    = "panel_access_token"
+	ingressErrorEncodeTimeout = 2 * time.Second
+)
+
+var (
+	authHeaderKeys        = [...]string{"x-api-key", "x-goog-api-key"}
+	jobAuthOperationOrder = [...]string{"submit", "generate", "status", "result", "cancel"}
+)
+
+func canceledRequestStatus(ctx context.Context) (int, bool) {
+	err := ctx.Err()
+	if err == nil {
+		return 0, false
+	}
+	status, _ := deliveryFailureStatus(deliveryFailureCause(context.Cause(ctx), err))
+	return status, true
+}
+
+func (s *Server) abortCanceledIngressAuth(ctx context.Context, c *app.RequestContext) bool {
+	status, isCanceled := canceledRequestStatus(ctx)
+	if !isCanceled {
+		return false
+	}
+	if status == statusClientClosedRequest {
+		c.AbortWithStatus(status)
+		return true
+	}
+	c.Abort()
+	encodeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ingressErrorEncodeTimeout)
+	defer cancel()
+	s.writeIngressError(encodeCtx, c, &builtin.GatewayError{
+		Class: builtin.ErrorClassServer, Status: status, Message: ctx.Err().Error(),
+	})
+	return true
+}
+
+func abortCanceledAgentAuth(ctx context.Context, c *app.RequestContext) bool {
+	status, isCanceled := canceledRequestStatus(ctx)
+	if !isCanceled {
+		return false
+	}
+	if status == statusClientClosedRequest {
+		c.AbortWithStatus(status)
+		return true
+	}
+	c.AbortWithStatusJSON(status, utils.H{"error": ctx.Err().Error()})
+	return true
+}
+
 func (s *Server) authMiddleware() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		selection := s.pinIngress(c)
-		if err := ctx.Err(); err != nil {
-			c.Abort()
-			s.writeIngressError(ctx, c, &builtin.GatewayError{
-				Class: builtin.ErrorClassServer, Status: http.StatusServiceUnavailable, Message: err.Error(),
-			})
+		if s.abortCanceledIngressAuth(ctx, c) {
 			return
 		}
 		token := extractGatewayAccessToken(c, selection)
 		accessToken, ok := s.findAccessToken(ctx, token)
-		if !ok && ctx.Err() != nil {
-			c.Abort()
-			s.writeIngressError(ctx, c, &builtin.GatewayError{
-				Class: builtin.ErrorClassServer, Status: http.StatusServiceUnavailable, Message: ctx.Err().Error(),
-			})
+		if !ok && s.abortCanceledIngressAuth(ctx, c) {
 			return
 		}
 		message := ""
@@ -949,7 +993,13 @@ func (s *Server) dashboardAuthMiddleware() app.HandlerFunc {
 // All remote Agent surfaces share scope checks and WWW-Authenticate responses.
 func (s *Server) agentRemoteAuth() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
-		accessToken, ok := s.findAccessToken(ctx, extractAccessToken(c))
+		if abortCanceledAgentAuth(ctx, c) {
+			return
+		}
+		accessToken, ok := s.findAccessToken(ctx, extractHeaderAccessToken(c))
+		if !ok && abortCanceledAgentAuth(ctx, c) {
+			return
+		}
 		if !ok {
 			c.Header("WWW-Authenticate", `Bearer realm="elysia-agent"`)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, utils.H{"error": "invalid or missing API key"})
@@ -979,32 +1029,45 @@ func accessTokenHasScope(token config.AccessToken, scope string) bool {
 	return slices.Contains(token.Scopes, scope)
 }
 
-func extractAccessToken(c *app.RequestContext) string {
+func extractHeaderAccessToken(c *app.RequestContext) string {
 	r := &c.Request
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
 		return strings.TrimSpace(authHeader[7:])
 	}
-	for _, header := range []string{"x-api-key", "x-goog-api-key"} {
+	for _, header := range authHeaderKeys {
 		if key := strings.TrimSpace(r.Header.Get(header)); key != "" {
 			return key
 		}
 	}
-	// The WebUI writes encodeURIComponent values.
-	if cookie := string(r.Header.Cookie("panel_access_token")); cookie != "" {
-		if decoded, err := url.QueryUnescape(cookie); err == nil {
-			return strings.TrimSpace(decoded)
-		}
-		return strings.TrimSpace(cookie)
-	}
 	return ""
 }
 
+func extractPanelCookieToken(c *app.RequestContext) string {
+	// The WebUI writes encodeURIComponent values.
+	cookie := string(c.Request.Header.Cookie(panelAccessTokenCookie))
+	if cookie == "" {
+		return ""
+	}
+	if decoded, err := url.QueryUnescape(cookie); err == nil {
+		return strings.TrimSpace(decoded)
+	}
+	return strings.TrimSpace(cookie)
+}
+
+func extractAccessToken(c *app.RequestContext) string {
+	if token := extractHeaderAccessToken(c); token != "" {
+		return token
+	}
+	return extractPanelCookieToken(c)
+}
+
 // extractGatewayAccessToken accepts header credentials everywhere, and permits
-// query-string credentials only on Gemini-family routes (?key=) or operations
-// whose protocol spec explicitly declares auth.location == "query".
+// query-string credentials only on Gemini-family routes (?key=), operations
+// whose protocol spec explicitly declares auth.location == "query", or reserved
+// /_jobs/ endpoints for query-auth protocols. Panel cookies are never accepted.
 func extractGatewayAccessToken(c *app.RequestContext, selection *ingressSelection) string {
-	if token := extractAccessToken(c); token != "" {
+	if token := extractHeaderAccessToken(c); token != "" {
 		return token
 	}
 	if param, ok := gatewayQueryAuthParam(c, selection); ok {
@@ -1013,32 +1076,69 @@ func extractGatewayAccessToken(c *app.RequestContext, selection *ingressSelectio
 	return ""
 }
 
+func operationQueryAuthParam(compiled *protocol.Compiled, opName string) (string, bool) {
+	op, ok := compiled.OperationReadOnly(opName)
+	if !ok || !strings.EqualFold(op.Auth.Location, "query") {
+		return "", false
+	}
+	if param := strings.TrimSpace(op.Auth.Name); param != "" {
+		return param, true
+	}
+	return defaultQueryAuthParam, true
+}
+
+func matchedOperationQueryAuthParam(compiled *protocol.Compiled, method, requestPath string) (string, bool) {
+	for name, route := range compiled.OperationRoutes() {
+		if route.Method != method {
+			continue
+		}
+		if _, matches := protocol.MatchOperationPath(route.Path, requestPath); !matches {
+			continue
+		}
+		if param, ok := operationQueryAuthParam(compiled, name); ok {
+			return param, true
+		}
+	}
+	return "", false
+}
+
+func declaredQueryAuthParam(compiled *protocol.Compiled) (string, bool) {
+	for _, name := range jobAuthOperationOrder {
+		if param, ok := operationQueryAuthParam(compiled, name); ok {
+			return param, true
+		}
+	}
+	var names []string
+	for name := range compiled.OperationRoutes() {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if param, ok := operationQueryAuthParam(compiled, name); ok {
+			return param, true
+		}
+	}
+	return "", false
+}
+
 func gatewayQueryAuthParam(c *app.RequestContext, selection *ingressSelection) (string, bool) {
 	if selection != nil && selection.compiled != nil {
-		method := string(c.Method())
-		for name, route := range selection.compiled.OperationRoutes() {
-			if route.Method != method {
-				continue
-			}
-			if _, matches := protocol.MatchOperationPath(route.Path, selection.path); !matches {
-				continue
-			}
-			if op, ok := selection.compiled.OperationReadOnly(name); ok && strings.EqualFold(op.Auth.Location, "query") {
-				param := strings.TrimSpace(op.Auth.Name)
-				if param == "" {
-					param = "key"
-				}
+		if param, ok := matchedOperationQueryAuthParam(selection.compiled, string(c.Method()), selection.path); ok {
+			return param, true
+		}
+		if strings.HasPrefix(selection.path, reservedJobsPathPrefix) {
+			if param, ok := declaredQueryAuthParam(selection.compiled); ok {
 				return param, true
 			}
 		}
 		if selection.compiled.Identity().Family == string(builtin.FormatGemini) {
-			return "key", true
+			return defaultQueryAuthParam, true
 		}
 		return "", false
 	}
-	path := string(c.Path())
-	if path == "/v1beta/models" || strings.HasPrefix(path, "/v1beta/models/") {
-		return "key", true
+	requestPath := string(c.Path())
+	if requestPath == "/v1beta/models" || strings.HasPrefix(requestPath, "/v1beta/models/") {
+		return defaultQueryAuthParam, true
 	}
 	return "", false
 }
