@@ -100,6 +100,7 @@
     "backend/protocol/builtin/json_fixture_test.go",
     "backend/protocol/builtin/module_test.go",
     "backend/protocol/builtin/native_codec_test.go",
+    "backend/protocol/builtin/native_vm_parity_test.go",
     "backend/protocol/builtin/output_constraint_evidence_test.go",
     "backend/protocol/builtin/output_constraint_name_test.go",
     "backend/protocol/builtin/output_constraint_owner_boundary_test.go",
