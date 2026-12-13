@@ -597,10 +597,53 @@ func TestGatewayConversionMemoSharesEqualLayers(t *testing.T) {
 		return conversion
 	}
 	first := resolve(config.ModelRef{ID: "a", Name: "model-a", SourceID: "s1"}, anthropic)
-	if second := resolve(config.ModelRef{ID: "b", Name: "model-b", SourceID: "s1"}, anthropic); second != first {
-		t.Fatal("models of one source compiled the same conversion twice")
+	second := resolve(config.ModelRef{ID: "b", Name: "model-b", SourceID: "s1"}, anthropic)
+	if second == first {
+		t.Fatal("resolveGatewayConversion must return isolated ForExecution shells, not aliased mutable pointers")
 	}
-	if other := resolve(config.ModelRef{ID: "a", Name: "model-a", SourceID: "s1"}, chat); other == first {
+	if second.Hash != first.Hash || len(first.Policy.Rules) == 0 || &second.Policy.Rules[0] != &first.Policy.Rules[0] {
+		t.Fatal("models of one source compiled the same conversion twice instead of sharing backing plans")
+	}
+	if other := resolve(config.ModelRef{ID: "a", Name: "model-a", SourceID: "s1"}, chat); other.Hash == first.Hash {
 		t.Fatal("different policy layers shared one conversion")
+	}
+}
+
+func TestGatewayConversionMemoIsolatesProviderEvidence(t *testing.T) {
+	s := newAgentIntegrationServer(t)
+	seedAgentModelPlatform(t, s, "http://127.0.0.1:9", protocol.PresetChatCompletionsID)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies, bindings, _, err := s.store.ConversionSnapshot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, _ := service.View().Pin(protocol.PresetChatCompletionsID)
+	anthropic, _ := service.View().Pin(protocol.PresetAnthropicID)
+
+	const workers = 16
+	errs := make(chan error, workers)
+	for i := range workers {
+		go func(idx int) {
+			model := config.ModelRef{ID: fmt.Sprintf("m-%d", idx), Name: fmt.Sprintf("model-%d", idx), SourceID: "s1"}
+			conv, err := resolveGatewayConversion(policies, bindings, chat, anthropic, model, "generate", protocol.SSE)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if conv.VerifiedProviderRules != nil {
+				errs <- fmt.Errorf("worker %d observed leaked VerifiedProviderRules: %+v", idx, conv.VerifiedProviderRules)
+				return
+			}
+			conv.VerifiedProviderRules = map[string]bool{fmt.Sprintf("rule-%d", idx): true}
+			errs <- nil
+		}(i)
+	}
+	for range workers {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

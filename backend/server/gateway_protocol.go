@@ -543,6 +543,8 @@ func (snapshot *gatewayConversionSnapshot) cachedContextHash(ingress *protocol.C
 	return h
 }
 
+const gatewayConversionPlanCacheCapacity = 256
+
 func (snapshot *gatewayConversionSnapshot) resolve(ingress, upstream *protocol.Compiled, model config.ModelRef, operation string, transport protocol.Transport) (*protocol.CompiledConversion, error) {
 	key := gatewayConversionKey{ingress.ExecutionHash(), upstream.ExecutionHash(), model.SourceID, model.ID, model.Identifier(), operation, transport}
 	if current := snapshot.readPlans.Load(); current != nil {
@@ -563,11 +565,11 @@ func (snapshot *gatewayConversionSnapshot) resolve(ingress, upstream *protocol.C
 		// Bound revisions/model identifiers retained within a generation, including
 		// protocol reloads that do not change the conversion generation.
 		nextSize := len(current) + 1
-		if len(current) >= 256 {
+		if len(current) >= gatewayConversionPlanCacheCapacity {
 			nextSize = 1
 		}
 		next := make(map[gatewayConversionKey]*protocol.CompiledConversion, nextSize)
-		if len(current) < 256 {
+		if len(current) < gatewayConversionPlanCacheCapacity {
 			for k, v := range current {
 				next[k] = v
 			}

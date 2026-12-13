@@ -150,7 +150,7 @@ func resolveLayeredConversion(ingress, upstream *protocol.Compiled, def gatewayD
 	conversion, cached := gatewayConversionMemo[key]
 	gatewayConversionMemoMu.RUnlock()
 	if cached {
-		return conversion, nil
+		return conversion.ForExecution(), nil
 	}
 	conversion, err := protocol.ResolveConversionForPair(ingress, upstream, append([]protocol.ConversionPolicy{def.policy}, layers...)...)
 	if err != nil {
@@ -164,7 +164,7 @@ func resolveLayeredConversion(ingress, upstream *protocol.Compiled, def gatewayD
 	next[key] = conversion
 	gatewayConversionMemo = next
 	gatewayConversionMemoMu.Unlock()
-	return conversion, nil
+	return conversion.ForExecution(), nil
 }
 
 type conversionBindingScope struct {
