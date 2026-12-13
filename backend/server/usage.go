@@ -41,6 +41,8 @@ import (
 
 // --- usage.go ---
 
+const deferredRawBodyMaxBytes = 2 << 20
+
 type usageBody struct {
 	Content   string `json:"content"`
 	Truncated bool   `json:"truncated"`
@@ -163,6 +165,12 @@ type usageRecord struct {
 	// deferredSanitize 为 true 表示 bodyOnErrorOnly 开启期间仅保留了原始正文，
 	// 尚未执行 JSON 脱敏与媒体外置；确认落库正文前必须统一补做。
 	deferredSanitize bool `json:"-"`
+	// hasSanitizedDownstream 标记 DownstreamResponse 来自内部结构化载荷（如 Agent），
+	// 延迟结算时必须走完整 redactJSON 而非仅做 turn-state 脱敏。
+	hasSanitizedDownstream bool `json:"-"`
+	// pendingDownstreamBody 暂存 handler 退出前从 Hertz 捕获的下游原始快照，
+	// 延迟至 onHTTPComplete 确认最终交付状态后再决定丢弃或脱敏落盘。
+	pendingDownstreamBody usageBody `json:"-"`
 }
 
 // usageBodyOptions snapshots capture policy once per request; zero disables capture.
@@ -245,15 +253,22 @@ func (r *usageRecord) sanitizeBody(data []byte) usageBody {
 	return r.sanitizeBodyText(string(data))
 }
 
+// setDownstreamJSONBody records an internally marshaled JSON downstream body
+// (e.g. Agent call result) that must undergo full secret redaction when persisted.
+func (r *usageRecord) setDownstreamJSONBody(data []byte) {
+	r.hasSanitizedDownstream = true
+	r.DownstreamResponse = r.sanitizeBody(data)
+}
+
 // sanitizeBodyText borrows immutable input only while cleaning; retained log
 // text and asset metadata own their storage before this call returns.
 // Under bodyOnErrorOnly, capture defers JSON parsing, redaction, and media
-// extraction until settlement confirms the record actually failed.
+// extraction up to deferredRawBodyMaxBytes until settlement confirms failure.
 func (r *usageRecord) sanitizeBodyText(input string) usageBody {
 	if r.bodyOpts.maxBytes == 0 || input == "" {
 		return usageBody{}
 	}
-	if r.bodyOpts.bodyOnErrorOnly {
+	if r.bodyOpts.bodyOnErrorOnly && len(input) <= deferredRawBodyMaxBytes {
 		r.deferredSanitize = true
 		return usageBody{Content: input}
 	}
@@ -283,6 +298,22 @@ func (r *usageRecord) sanitizeBodyTextNow(input string) usageBody {
 	return body
 }
 
+func (r *usageRecord) captureDownstreamSnapshot() {
+	if r.downstream == nil || r.DownstreamResponse.Content != "" {
+		return
+	}
+	r.pendingDownstreamBody = r.downstream.downstreamBody()
+}
+
+func (r *usageRecord) sanitizeDeferredBody(body usageBody) usageBody {
+	if body.Content == "" {
+		return body
+	}
+	sanitized := r.sanitizeBodyTextNow(body.Content)
+	sanitized.Truncated = sanitized.Truncated || body.Truncated
+	return sanitized
+}
+
 // finalizeDeferredBodies either discards all four bodies and pending capture
 // state (successful bodyOnErrorOnly requests) or runs any deferred redaction,
 // downstream body finalization, and stream event materialization.
@@ -292,6 +323,7 @@ func (r *usageRecord) finalizeDeferredBodies(dropBodies bool) {
 		r.OutgoingBody = usageBody{}
 		r.ProviderResponse = usageBody{}
 		r.DownstreamResponse = usageBody{}
+		r.pendingDownstreamBody = usageBody{}
 		r.pendingStreamEvents = nil
 		r.pendingStreamTruncated = false
 		r.assets = assetSink{}
@@ -303,30 +335,26 @@ func (r *usageRecord) finalizeDeferredBodies(dropBodies bool) {
 	}
 	if r.deferredSanitize {
 		r.deferredSanitize = false
-		if r.IncomingBody.Content != "" {
-			truncated := r.IncomingBody.Truncated
-			r.IncomingBody = r.sanitizeBodyTextNow(r.IncomingBody.Content)
-			r.IncomingBody.Truncated = r.IncomingBody.Truncated || truncated
-		}
-		if r.OutgoingBody.Content != "" {
-			truncated := r.OutgoingBody.Truncated
-			r.OutgoingBody = r.sanitizeBodyTextNow(r.OutgoingBody.Content)
-			r.OutgoingBody.Truncated = r.OutgoingBody.Truncated || truncated
-		}
-		if r.ProviderResponse.Content != "" {
-			truncated := r.ProviderResponse.Truncated
-			r.ProviderResponse = r.sanitizeBodyTextNow(r.ProviderResponse.Content)
-			r.ProviderResponse.Truncated = r.ProviderResponse.Truncated || truncated
-		}
+		r.IncomingBody = r.sanitizeDeferredBody(r.IncomingBody)
+		r.OutgoingBody = r.sanitizeDeferredBody(r.OutgoingBody)
+		r.ProviderResponse = r.sanitizeDeferredBody(r.ProviderResponse)
 		if r.DownstreamResponse.Content != "" {
-			r.DownstreamResponse = r.finalizeDownstreamBody(r.DownstreamResponse)
+			if r.hasSanitizedDownstream {
+				r.DownstreamResponse = r.sanitizeDeferredBody(r.DownstreamResponse)
+			} else {
+				r.DownstreamResponse = r.finalizeDownstreamBody(r.DownstreamResponse)
+			}
 		}
 	}
 	// 回读「返回下游」内容（第四段链路）：缓冲响应或流式写入的有界副本。
 	// 仅在还没显式设置过时回填，避免覆盖特殊路径手动赋的值。
-	// 物化后统一走 finalize（外置 + 最终截断）。
-	if r.downstream != nil && r.DownstreamResponse.Content == "" {
-		r.DownstreamResponse = r.finalizeDownstreamBody(r.downstream.downstreamBody())
+	if r.DownstreamResponse.Content == "" {
+		if r.pendingDownstreamBody.Content != "" {
+			r.DownstreamResponse = r.finalizeDownstreamBody(r.pendingDownstreamBody)
+			r.pendingDownstreamBody = usageBody{}
+		} else if r.downstream != nil {
+			r.DownstreamResponse = r.finalizeDownstreamBody(r.downstream.downstreamBody())
+		}
 	}
 	// 流式路径的 ProviderResponse 在此一次性物化（捕获期只登记事件）。
 	r.materializeStreamEvents()
@@ -468,9 +496,13 @@ func (s *Server) recordUsage(record *usageRecord) {
 	}
 }
 
-// Prepare at the original settlement boundary. In particular, a later HTTP
-// completion cannot adopt a generation created by reset in the meantime.
-func (s *Server) prepareUsageWrite(record *usageRecord) bool {
+func shouldDropUsageBodies(bodyOnErrorOnly bool, record *usageRecord) bool {
+	return bodyOnErrorOnly && record.Error == "" && record.StatusCode < http.StatusBadRequest
+}
+
+// prepareUsageWriteMetadata pins timing and write generation at handler exit,
+// without discarding BodyOnErrorOnly bodies before final HTTP delivery completes.
+func (s *Server) prepareUsageWriteMetadata(record *usageRecord) bool {
 	if record == nil {
 		return false
 	}
@@ -479,17 +511,32 @@ func (s *Server) prepareUsageWrite(record *usageRecord) bool {
 	if !cfg.PersistEnabled || s.store == nil {
 		record.pendingStreamEvents = nil
 		record.pendingStreamTruncated = false
+		record.pendingDownstreamBody = usageBody{}
 		return false
 	}
-	record.finalizeDeferredBodies(cfg.BodyOnErrorOnly && record.Error == "")
 	if record.EndedAt.IsZero() {
 		record.EndedAt = time.Now()
 	}
 	if record.DurationMs == 0 {
 		record.DurationMs = record.EndedAt.Sub(record.StartedAt).Milliseconds()
 	}
-
 	record.writeGen = s.usageWriteGen.Load()
+	return true
+}
+
+func (s *Server) finalizeUsageWrite(record *usageRecord) {
+	cfg := s.usageLogConfig()
+	record.finalizeDeferredBodies(shouldDropUsageBodies(cfg.BodyOnErrorOnly, record))
+	record.assets = record.assets.snapshotForPersistence()
+}
+
+// Prepare at the original settlement boundary. In particular, a later HTTP
+// completion cannot adopt a generation created by reset in the meantime.
+func (s *Server) prepareUsageWrite(record *usageRecord) bool {
+	if !s.prepareUsageWriteMetadata(record) {
+		return false
+	}
+	s.finalizeUsageWrite(record)
 	return true
 }
 
@@ -1249,10 +1296,10 @@ func (s *Server) prepareUsageRecord(record *usageRecord) (storage.UsageRecordInp
 	var assets []storage.UsageAsset
 	// bodyOnErrorOnly：成功请求的请求体没有排查价值，四段 body 与外置媒体
 	// 全部不落。捕获期只保留原始文本，确认失败或策略关闭后再惰性脱敏与外置。
-	if cfg.BodyOnErrorOnly && record.Error == "" {
+	if shouldDropUsageBodies(cfg.BodyOnErrorOnly, record) {
 		record.finalizeDeferredBodies(true)
 	} else {
-		if record.deferredSanitize {
+		if record.deferredSanitize || record.pendingDownstreamBody.Content != "" {
 			record.finalizeDeferredBodies(false)
 		}
 		if record.assets.count() > 0 {

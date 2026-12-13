@@ -44,17 +44,18 @@ func makeUsagePayloadWithMediaAndSecret(rawBytes int) string {
 	return fmt.Sprintf(`{"model":"gpt-4o","api_key":"sk-super-secret-value","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,%s"}}]}]}`, encoded)
 }
 
+func setBodyOnErrorOnly(s *Server, enabled bool) {
+	externalize := true
+	bodyMaxKB := 64
+	s.config.SetUsageLogConfig(config.UsageLogConfig{
+		BodyOnErrorOnly:  &enabled,
+		ExternalizeMedia: &externalize,
+		BodyMaxKB:        &bodyMaxKB,
+	})
+}
+
 func TestBodyOnErrorOnlyLazySanitizeAndAssetExtraction(t *testing.T) {
 	payload := makeUsagePayloadWithMediaAndSecret(8192)
-	setBodyOnErrorOnly := func(s *Server, enabled bool) {
-		externalize := true
-		bodyMaxKB := 64
-		s.config.SetUsageLogConfig(config.UsageLogConfig{
-			BodyOnErrorOnly:  &enabled,
-			ExternalizeMedia: &externalize,
-			BodyMaxKB:        &bodyMaxKB,
-		})
-	}
 	countDiskAssets := func(root string) int {
 		entries, err := os.ReadDir(root)
 		if err != nil {
@@ -384,4 +385,82 @@ func TestUsageStorageAnswersOnColdAssetCache(t *testing.T) {
 			t.Fatalf("cached=%v: response has no writer stats: %#v", cached, data)
 		}
 	}
+}
+
+func TestBodyOnErrorOnlyAgentRedactionLateDeliveryAndCap(t *testing.T) {
+	t.Run("agent_downstream_body_redacts_secrets_on_error", func(t *testing.T) {
+		s, _ := newProtocolAdminTestServer(t)
+		setBodyOnErrorOnly(s, true)
+		c, _ := adminProtocolContext(http.MethodPost, "/api/admin/agent/sessions/s1/turns", "")
+		c.Set("requestID", "agent-downstream-redact")
+		record := s.newUsageRecord(c, time.Now(), builtin.FormatOpenAIChat)
+		record.setDownstreamJSONBody([]byte(`{"result":{"text":"failed","api_key":"sk-agent-secret-999"},"error":"upstream failed"}`))
+		record.StatusCode = http.StatusBadGateway
+		record.Error = "upstream failed"
+		s.recordUsage(record)
+
+		rawBytes, found, err := s.store.GetUsageRecordJSON(t.Context(), "agent-downstream-redact")
+		if err != nil || !found {
+			t.Fatalf("load usage record: found=%v err=%v", found, err)
+		}
+		raw := string(rawBytes)
+		if strings.Contains(raw, "sk-agent-secret-999") {
+			t.Fatalf("agent downstream response leaked unredacted secret: %s", raw)
+		}
+		if !strings.Contains(raw, "[REDACTED]") {
+			t.Fatalf("agent downstream response missing [REDACTED]: %s", raw)
+		}
+	})
+
+	t.Run("late_http_delivery_failure_retains_and_redacts_bodies", func(t *testing.T) {
+		s, _ := newProtocolAdminTestServer(t)
+		setBodyOnErrorOnly(s, true)
+		c, _ := adminProtocolContext(http.MethodPost, "/v1/chat/completions", "")
+		c.Set("requestID", "late-delivery-fail")
+		record := s.newUsageRecord(c, time.Now(), builtin.FormatOpenAIChat)
+		record.IncomingBody = record.sanitizeBodyText(`{"api_key":"sk-late-secret","messages":[{"role":"user","content":"hi"}]}`)
+		record.OutgoingBody = record.sanitizeBodyText(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+		record.ProviderResponse = record.sanitizeBodyText(`{"id":"r1","choices":[]}`)
+		c.Response.SetBodyString(`{"id":"r1","downstream":"ok"}`)
+		installDownstreamCapture(c, record, record.bodyOpts.maxBytes)
+
+		// Handler exits with status 200 and no error yet; delivery fails during final flush.
+		s.recordHTTPUsage(c, record)
+		state := ensureHTTPDeliveryState(c)
+		state.result = &httpDelivery{Outcome: deliveryFailed, Cause: "client_disconnect", Error: "broken pipe"}
+		finishHTTPRequest(c)
+
+		rawBytes, found, err := s.store.GetUsageRecordJSON(t.Context(), "late-delivery-fail")
+		if err != nil || !found {
+			t.Fatalf("load usage record: found=%v err=%v", found, err)
+		}
+		raw := string(rawBytes)
+		if strings.Contains(raw, "sk-late-secret") {
+			t.Fatalf("late delivery failure leaked secret: %s", raw)
+		}
+		for _, want := range []string{"[REDACTED]", `\"downstream\":\"ok\"`, "broken pipe"} {
+			if !strings.Contains(raw, want) {
+				t.Fatalf("late delivery failure lost expected content %q: %s", want, raw)
+			}
+		}
+	})
+
+	t.Run("oversized_payload_sanitizes_eagerly_instead_of_pinning_raw", func(t *testing.T) {
+		s, _ := newProtocolAdminTestServer(t)
+		setBodyOnErrorOnly(s, true)
+		c, _ := adminProtocolContext(http.MethodPost, "/v1/chat/completions", "")
+		c.Set("requestID", "oversized-cap")
+		record := s.newUsageRecord(c, time.Now(), builtin.FormatOpenAIChat)
+		huge := `{"api_key":"sk-huge-secret","blob":"` + strings.Repeat("A", deferredRawBodyMaxBytes+64) + `"}`
+		got := record.sanitizeBodyText(huge)
+		if record.deferredSanitize {
+			t.Fatal("oversized body must not stay deferred raw in memory")
+		}
+		if len(got.Content) > record.bodyOpts.maxBytes {
+			t.Fatalf("eagerly sanitized body len = %d, want <= %d", len(got.Content), record.bodyOpts.maxBytes)
+		}
+		if strings.Contains(got.Content, "sk-huge-secret") {
+			t.Fatal("oversized body was not redacted eagerly")
+		}
+	})
 }

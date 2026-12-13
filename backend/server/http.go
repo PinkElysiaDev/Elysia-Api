@@ -1670,7 +1670,10 @@ func recoverHTTPResponse(c *app.RequestContext) {
 // --- http_usage.go ---
 
 func (s *Server) recordHTTPUsage(c *app.RequestContext, record *usageRecord) {
-	shouldPersist := s.prepareUsageWrite(record)
+	shouldPersist := s.prepareUsageWriteMetadata(record)
+	if shouldPersist {
+		record.captureDownstreamSnapshot()
+	}
 	releaseHTTPUsageCapture(c, record)
 	if !shouldPersist {
 		return
@@ -1678,6 +1681,7 @@ func (s *Server) recordHTTPUsage(c *app.RequestContext, record *usageRecord) {
 	state := ensureHTTPDeliveryState(c)
 	onHTTPComplete(c, func() {
 		applyHTTPDelivery(record, state)
+		s.finalizeUsageWrite(record)
 		s.writePreparedUsage(record)
 	})
 }
@@ -1693,9 +1697,6 @@ func releaseHTTPUsageCapture(c *app.RequestContext, record *usageRecord) {
 		}
 		record.downstream = nil
 	}
-	// The immutable media bytes remain available to persistence. Capture-only
-	// indexes and raw frames must not outlive the handler on a slow final flush.
-	record.assets = record.assets.snapshotForPersistence()
 }
 
 func applyHTTPDelivery(record *usageRecord, state *httpDeliveryState) {

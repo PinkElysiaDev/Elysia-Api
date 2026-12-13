@@ -570,7 +570,7 @@ func (caller *agentStreamCaller) callBoundProtocol(ctx context.Context, input ag
 		if marshalErr != nil {
 			return nil, errors.Join(err, marshalErr)
 		}
-		record.DownstreamResponse = record.sanitizeBody(body)
+		record.setDownstreamJSONBody(body)
 	}
 	if err == nil && !isStream {
 		if callbacks.OnText != nil && result.Text != "" {
