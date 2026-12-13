@@ -136,6 +136,13 @@ func compileControlStepGuard(plan *compiledOutputPlan, root reflect.Type) contro
 	expr := plan.expression
 	switch expr.op {
 	case "all":
+		// VM all() is strict: only extract a short-circuit guard when every
+		// sibling operand is statically error-free.
+		for _, item := range plan.items {
+			if !isPureBoolGuardExpression(item, true) {
+				return controlStepGuard{}
+			}
+		}
 		for _, item := range plan.items {
 			if g := compileControlStepGuard(item, root); g.kind != ctrlGuardNone {
 				return g

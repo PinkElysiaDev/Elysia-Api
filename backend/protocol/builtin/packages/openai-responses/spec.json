@@ -7446,76 +7446,83 @@
             "ref": "has-content"
           },
           "then": {
-            "op": "all",
-            "items": [
-              {
-                "op": "ref",
-                "ref": "has-array-content"
-              },
-              {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "filter",
-                    "source": "$input/content",
-                    "when": {
-                      "op": "not",
-                      "source": {
-                        "op": "with_input",
-                        "source": "$item",
-                        "body": {
-                          "op": "ref",
-                          "ref": "is-attribution-part"
-                        }
-                      }
-                    }
-                  },
-                  {
-                    "op": "ref",
-                    "ref": "read-empty-array"
-                  }
-                ]
-              },
-              {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "filter",
-                    "source": {
-                      "op": "ref",
-                      "ref": "attribution-count-entries"
-                    },
-                    "when": {
-                      "op": "not",
-                      "source": {
-                        "op": "let",
-                        "name": "subtotal-key",
+            "op": "if",
+            "when": {
+              "op": "ref",
+              "ref": "has-array-content"
+            },
+            "then": {
+              "op": "all",
+              "items": [
+                {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "filter",
+                      "source": "$input/content",
+                      "when": {
+                        "op": "not",
                         "source": {
-                          "op": "ref",
-                          "ref": "read-item-key"
-                        },
-                        "body": {
-                          "op": "let",
-                          "name": "subtotal",
-                          "source": {
-                            "op": "ref",
-                            "ref": "read-item-value"
-                          },
+                          "op": "with_input",
+                          "source": "$item",
                           "body": {
                             "op": "ref",
-                            "ref": "is-attribution-subtotal"
+                            "ref": "is-attribution-part"
                           }
                         }
                       }
+                    },
+                    {
+                      "op": "ref",
+                      "ref": "read-empty-array"
                     }
-                  },
-                  {
-                    "op": "ref",
-                    "ref": "read-empty-array"
-                  }
-                ]
-              }
-            ]
+                  ]
+                },
+                {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "filter",
+                      "source": {
+                        "op": "ref",
+                        "ref": "attribution-count-entries"
+                      },
+                      "when": {
+                        "op": "not",
+                        "source": {
+                          "op": "let",
+                          "name": "subtotal-key",
+                          "source": {
+                            "op": "ref",
+                            "ref": "read-item-key"
+                          },
+                          "body": {
+                            "op": "let",
+                            "name": "subtotal",
+                            "source": {
+                              "op": "ref",
+                              "ref": "read-item-value"
+                            },
+                            "body": {
+                              "op": "ref",
+                              "ref": "is-attribution-subtotal"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "op": "ref",
+                      "ref": "read-empty-array"
+                    }
+                  ]
+                }
+              ]
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
           },
           "otherwise": {
             "op": "literal",
@@ -7550,61 +7557,63 @@
             "source": "$input/items"
           },
           "then": {
-            "op": "all",
-            "items": [
-              {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "type",
+            "op": "if",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": "$input/items"
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            },
+            "then": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "filter",
+                  "source": {
+                    "op": "entries",
                     "source": "$input/items"
                   },
-                  {
-                    "op": "literal",
-                    "value": "object"
-                  }
-                ]
-              },
-              {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "filter",
+                  "when": {
+                    "op": "not",
                     "source": {
-                      "op": "entries",
-                      "source": "$input/items"
-                    },
-                    "when": {
-                      "op": "not",
-                      "source": {
-                        "op": "all",
-                        "items": [
-                          {
+                      "op": "all",
+                      "items": [
+                        {
+                          "op": "ref",
+                          "ref": "has-attribution-item-key"
+                        },
+                        {
+                          "op": "with_input",
+                          "source": {
                             "op": "ref",
-                            "ref": "has-attribution-item-key"
+                            "ref": "read-item-value"
                           },
-                          {
-                            "op": "with_input",
-                            "source": {
-                              "op": "ref",
-                              "ref": "read-item-value"
-                            },
-                            "body": {
-                              "op": "ref",
-                              "ref": "is-attribution-item"
-                            }
+                          "body": {
+                            "op": "ref",
+                            "ref": "is-attribution-item"
                           }
-                        ]
-                      }
+                        }
+                      ]
                     }
-                  },
-                  {
-                    "op": "ref",
-                    "ref": "read-empty-array"
                   }
-                ]
-              }
-            ]
+                },
+                {
+                  "op": "ref",
+                  "ref": "read-empty-array"
+                }
+              ]
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
           },
           "otherwise": {
             "op": "literal",
@@ -7618,61 +7627,63 @@
             "source": "$input/request_fields"
           },
           "then": {
-            "op": "all",
-            "items": [
-              {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "type",
+            "op": "if",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": "$input/request_fields"
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            },
+            "then": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "filter",
+                  "source": {
+                    "op": "entries",
                     "source": "$input/request_fields"
                   },
-                  {
-                    "op": "literal",
-                    "value": "object"
-                  }
-                ]
-              },
-              {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "filter",
+                  "when": {
+                    "op": "not",
                     "source": {
-                      "op": "entries",
-                      "source": "$input/request_fields"
-                    },
-                    "when": {
-                      "op": "not",
-                      "source": {
-                        "op": "all",
-                        "items": [
-                          {
+                      "op": "all",
+                      "items": [
+                        {
+                          "op": "ref",
+                          "ref": "has-attribution-item-key"
+                        },
+                        {
+                          "op": "with_input",
+                          "source": {
                             "op": "ref",
-                            "ref": "has-attribution-item-key"
+                            "ref": "read-item-value"
                           },
-                          {
-                            "op": "with_input",
-                            "source": {
-                              "op": "ref",
-                              "ref": "read-item-value"
-                            },
-                            "body": {
-                              "op": "ref",
-                              "ref": "is-attribution-counts"
-                            }
+                          "body": {
+                            "op": "ref",
+                            "ref": "is-attribution-counts"
                           }
-                        ]
-                      }
+                        }
+                      ]
                     }
-                  },
-                  {
-                    "op": "ref",
-                    "ref": "read-empty-array"
                   }
-                ]
-              }
-            ]
+                },
+                {
+                  "op": "ref",
+                  "ref": "read-empty-array"
+                }
+              ]
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
           },
           "otherwise": {
             "op": "literal",

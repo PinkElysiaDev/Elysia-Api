@@ -12469,26 +12469,37 @@
                     "then": {
                       "op": "if",
                       "when": {
-                        "op": "all",
-                        "items": [
-                          {
-                            "op": "exists",
-                            "source": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/itemId"
-                            }
-                          },
-                          {
-                            "op": "has_prefix",
-                            "source": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/itemId"
+                        "op": "if",
+                        "when": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "type",
+                              "source": {
+                                "op": "read",
+                                "from": "input",
+                                "path": "/itemId"
+                              }
                             },
-                            "value": "item:"
-                          }
-                        ]
+                            {
+                              "op": "literal",
+                              "value": "string"
+                            }
+                          ]
+                        },
+                        "then": {
+                          "op": "has_prefix",
+                          "source": {
+                            "op": "read",
+                            "from": "input",
+                            "path": "/itemId"
+                          },
+                          "value": "item:"
+                        },
+                        "otherwise": {
+                          "op": "literal",
+                          "value": false
+                        }
                       },
                       "then": {
                         "op": "let",
@@ -41002,43 +41013,50 @@
               ]
             },
             {
-              "op": "present",
-              "source": {
-                "op": "read",
-                "from": "input",
-                "path": "/parameters/max_output_tokens"
-              }
-            },
-            {
-              "op": "integer",
-              "operation": "gte",
-              "items": [
-                {
-                  "op": "if",
-                  "when": {
-                    "op": "is_integer",
-                    "source": {
-                      "op": "read",
-                      "from": "input",
-                      "path": "/reasoning/budget"
-                    }
-                  },
-                  "then": {
-                    "op": "read",
-                    "from": "input",
-                    "path": "/reasoning/budget"
-                  },
-                  "otherwise": {
-                    "op": "literal",
-                    "value": 0
-                  }
-                },
-                {
+              "op": "if",
+              "when": {
+                "op": "is_integer",
+                "source": {
                   "op": "read",
                   "from": "input",
                   "path": "/parameters/max_output_tokens"
                 }
-              ]
+              },
+              "then": {
+                "op": "integer",
+                "operation": "gte",
+                "items": [
+                  {
+                    "op": "if",
+                    "when": {
+                      "op": "is_integer",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/reasoning/budget"
+                      }
+                    },
+                    "then": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/reasoning/budget"
+                    },
+                    "otherwise": {
+                      "op": "literal",
+                      "value": 0
+                    }
+                  },
+                  {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/parameters/max_output_tokens"
+                  }
+                ]
+              },
+              "otherwise": {
+                "op": "literal",
+                "value": false
+              }
             },
             {
               "op": "not",

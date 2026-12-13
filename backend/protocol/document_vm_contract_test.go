@@ -314,3 +314,113 @@ func TestContinuationNodeDigestNormalizesEmptyReasoningPayload(t *testing.T) {
 		t.Fatal("text nodes must not conflate absent and empty-string payloads")
 	}
 }
+
+func TestWireGuardsPreserveStrictVMErrorSemantics(t *testing.T) {
+	ctx := t.Context()
+
+	compileWithAssertion := func(t *testing.T, when *Expression) *Compiled {
+		t.Helper()
+		doc := textProtocolPackage(t)
+		reqDoc := doc.Spec.Documents["request"]
+		reqDoc.Schema.AllowUnknown = true
+		reqDoc.Assertions = append(reqDoc.Assertions, WireAssertion{
+			Path:   "/model",
+			Schema: &ValueSchema{Type: StringType},
+			When:   when,
+			Code:   InvalidInput,
+			Reason: "guarded check failed",
+		})
+		doc.Spec.Documents["request"] = reqDoc
+		return compilePackageForTest(t, doc)
+	}
+
+	t.Run("all_with_scalar_traversal_in_later_operand_errors_in_vm", func(t *testing.T) {
+		compiled := compileWithAssertion(t, &Expression{
+			Op: "all",
+			Items: []Expression{
+				{Op: "equal", Items: []Expression{readExpression("input", "/model"), literalExpression("special")}},
+				{Op: "exists", Source: expressionPointer(readExpression("input", "/nested/leaf"))},
+			},
+		})
+		// /model != "special", but /nested is a scalar string so strict VM all() must error on /nested/leaf.
+		if _, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"other","prompt":"hi","nested":"scalar"}`}, EvaluationContext{}); err == nil {
+			t.Fatal("wire guard short-circuited past scalar traversal error in second all() operand")
+		}
+	})
+
+	t.Run("if_without_otherwise_errors_instead_of_false", func(t *testing.T) {
+		compiled := compileWithAssertion(t, &Expression{
+			Op:   "if",
+			When: expressionPointer(Expression{Op: "exists", Source: expressionPointer(readExpression("input", "/flag"))}),
+			Then: expressionPointer(literalExpression(true)),
+		})
+		if _, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"hi"}`}, EvaluationContext{}); err == nil {
+			t.Fatal("wire guard treated missing otherwise in if() as false instead of VM omit error")
+		}
+	})
+
+	t.Run("required_read_in_when_errors_instead_of_skipping", func(t *testing.T) {
+		reqRead := readExpression("input", "/mustExist")
+		reqRead.Required = true
+		compiled := compileWithAssertion(t, &Expression{
+			Op:     "exists",
+			Source: &reqRead,
+		})
+		if _, err := compiled.DecodeRequestValue(ctx, Value{raw: `{"model":"m","prompt":"hi"}`}, EvaluationContext{}); err == nil {
+			t.Fatal("wire guard skipped required read error on missing key")
+		}
+	})
+
+	t.Run("anthropic_model_policy_check10_and_stream_item_guarded", func(t *testing.T) {
+		ant := compileEmbeddedPreset(t, "anthropic")
+		// Enabled reasoning without max_output_tokens must not fail with "expected an integer".
+		conv, err := ResolveConversionForPair(ant, ant, DefaultConversionPolicy(ant, ant))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := &Request{
+			SchemaVersion: ProtocolCoreVersion,
+			Model:         StringValue("claude-sonnet-4-5"),
+			Reasoning:     &ReasoningIntent{Mode: "enabled", Budget: Value{raw: "2048"}},
+			Content:       []Node{{Kind: MessageNode, Role: StringValue("user"), Children: []Node{{Kind: TextNode, Payload: StringValue("hi")}}}},
+		}
+		route := ConversionContext{Source: ant.Identity(), Target: ant.Identity(), Model: "claude-sonnet-4-5", Transport: HTTPJSON}
+		if _, err := conv.Request(ctx, req, route, &DiagnosticSink{}); err != nil && strings.Contains(err.Error(), "expected an integer") {
+			t.Fatalf("modelPolicy check[10] crashed with type error when max_output_tokens absent: %v", err)
+		}
+
+		// Index-only ItemDelta without itemId must not fail with "expected a string" in encode-stream-item.
+		opOpts, err := (EvaluationContext{Scope: Scope{Model: "claude-sonnet-4-5"}}).WithOperation("req-idx", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opOpts.State = NewEvaluationState()
+		defer opOpts.State.Release()
+		idx0 := 0
+		if _, err := ant.EncodeFrames(ctx, Event{SchemaVersion: ProtocolCoreVersion, Type: ResponseStarted, ResponseID: StringValue("msg_1")}, opOpts); err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		if _, err := ant.EncodeFrames(ctx, Event{SchemaVersion: ProtocolCoreVersion, Type: ItemStarted, ResponseID: StringValue("msg_1"), Index: &idx0, Item: &Node{Kind: TextNode}}, opOpts); err != nil {
+			t.Fatalf("item start without itemId: %v", err)
+		}
+		if _, err := ant.EncodeFrames(ctx, Event{SchemaVersion: ProtocolCoreVersion, Type: ItemDelta, ResponseID: StringValue("msg_1"), Index: &idx0, Delta: StringValue("hello")}, opOpts); err != nil {
+			t.Fatalf("item delta without itemId: %v", err)
+		}
+	})
+
+	t.Run("openai_responses_attribution_guards_return_contract_error_on_wrong_types", func(t *testing.T) {
+		resp := compileEmbeddedPreset(t, "openai-responses")
+		badLedger := Value{raw: `{"id":"resp_1","object":"response","status":"completed","model":"gpt-4o","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2,"attribution":{"items":"not_an_object"}}}`}
+		if _, err := resp.DecodeResponseValue(ctx, badLedger, EvaluationContext{}); err == nil {
+			t.Fatal("expected contract rejection for non-object attribution.items")
+		} else if strings.Contains(err.Error(), "entries requires an object") {
+			t.Fatalf("unguarded all() leaked internal entries type error: %v", err)
+		}
+		badItem := Value{raw: `{"id":"resp_1","object":"response","status":"completed","model":"gpt-4o","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2,"attribution":{"items":{"k":{"input_tokens":1,"content":"not_an_array"}}}}}`}
+		if _, err := resp.DecodeResponseValue(ctx, badItem, EvaluationContext{}); err == nil {
+			t.Fatal("expected contract rejection for non-array attribution item content")
+		} else if strings.Contains(err.Error(), "filter requires an array") {
+			t.Fatalf("unguarded all() leaked internal filter type error: %v", err)
+		}
+	})
+}

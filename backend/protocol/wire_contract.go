@@ -214,14 +214,26 @@ type specWireValidator struct {
 	limits            Limits
 }
 
+func isSingleRootKeyGuard(guard wireAssertionGuard) bool {
+	if !guard.exact || len(guard.items) == 0 {
+		return false
+	}
+	for _, item := range guard.items {
+		if len(item.path) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func compileTypePartitionedAssertions(assertions []compiledWireAssertion) (map[string][]compiledWireAssertion, []compiledWireAssertion) {
-	// Identify assertions gated solely on equal(/type, "<literal>") (possibly among other AND items).
+	// Identify assertions gated solely on pure root-key predicates containing equal(/type, "<literal>").
 	var typeValues []string
 	seen := map[string]bool{}
 	gatedCount := 0
 	for i := range assertions {
 		a := &assertions[i]
-		if !a.when.isBound() || a.guard.isAny || len(a.guard.items) == 0 {
+		if !a.when.isBound() || a.guard.isAny || !isSingleRootKeyGuard(a.guard) {
 			continue
 		}
 		for _, item := range a.guard.items {
@@ -239,7 +251,7 @@ func compileTypePartitionedAssertions(assertions []compiledWireAssertion) (map[s
 		return nil, nil
 	}
 	matchesType := func(a *compiledWireAssertion, rawType string) bool {
-		if !a.when.isBound() || a.guard.isAny || len(a.guard.items) == 0 {
+		if !a.when.isBound() || a.guard.isAny || !isSingleRootKeyGuard(a.guard) {
 			return true
 		}
 		for _, item := range a.guard.items {
@@ -496,7 +508,7 @@ func extractWireAssertionGuard(expr *Expression) wireAssertionGuard {
 }
 
 func isWireGuardSelfRead(expr *Expression) bool {
-	return expr != nil && expr.Op == "read" && (expr.From == "" || expr.From == "input") && expr.Path == ""
+	return expr != nil && expr.Op == "read" && !expr.Required && (expr.From == "" || expr.From == "input") && expr.Path == ""
 }
 
 func extractWireCheckGuard(expr *Expression, isRoot bool) wireCheckGuard {
@@ -587,7 +599,7 @@ func (check wireCheckGuard) eval(input Value, fields *objectFieldView, objects *
 }
 
 func isWirePlanSelfRead(plan *compiledOutputPlan) bool {
-	return plan != nil && plan.expression != nil && plan.expression.op == "read" &&
+	return plan != nil && plan.expression != nil && plan.expression.op == "read" && !plan.expression.isRequired &&
 		(plan.expression.from == "" || plan.expression.from == "input") && len(plan.expression.pointer) == 0
 }
 
@@ -674,7 +686,7 @@ func extractWirePlanCheckGuard(plan *compiledOutputPlan, isRoot bool) wireCheckG
 }
 
 func isWireGuardRootRead(expr *Expression) (string, bool) {
-	if expr == nil || expr.Op != "read" || (expr.From != "" && expr.From != "input") {
+	if expr == nil || expr.Op != "read" || expr.Required || (expr.From != "" && expr.From != "input") {
 		return "", false
 	}
 	parts, err := parsePointer(expr.Path)
@@ -744,16 +756,23 @@ func collectWireAssertionGuard(expr *Expression, items *[]wireAssertionGuardItem
 			}
 		}
 	case "all":
-		exact := len(expr.Items) > 0
+		if len(expr.Items) == 0 {
+			return false
+		}
+		var sub []wireAssertionGuardItem
 		for index := range expr.Items {
-			if !collectWireAssertionGuard(&expr.Items[index], items) {
-				exact = false
+			if !collectWireAssertionGuard(&expr.Items[index], &sub) {
+				return false
 			}
 		}
-		return exact
+		*items = append(*items, sub...)
+		return true
 	case "if":
-		if expr.Otherwise == nil || (expr.Otherwise.Op == "literal" && expr.Otherwise.Value.raw == "false") {
-			collectWireAssertionGuard(expr.When, items)
+		if expr.Otherwise != nil && expr.Otherwise.Op == "literal" && expr.Otherwise.Value.raw == "false" {
+			var whenItems []wireAssertionGuardItem
+			if collectWireAssertionGuard(expr.When, &whenItems) {
+				*items = append(*items, whenItems...)
+			}
 			return false
 		}
 	}
@@ -765,7 +784,7 @@ func isWirePlanInputPath(plan *compiledOutputPlan) (string, []string, bool) {
 		return "", nil, false
 	}
 	expr := plan.expression
-	if expr.op != "read" || (expr.from != "" && expr.from != "input") || len(expr.pointer) > 3 {
+	if expr.op != "read" || expr.isRequired || (expr.from != "" && expr.from != "input") || len(expr.pointer) > 3 {
 		return "", nil, false
 	}
 	switch len(expr.pointer) {
@@ -775,6 +794,84 @@ func isWirePlanInputPath(plan *compiledOutputPlan) (string, []string, bool) {
 		return expr.pointer[0], nil, true
 	default:
 		return "", expr.pointer, true
+	}
+}
+
+func isTypedCoreSubfield(pointer []string) bool {
+	if len(pointer) != 2 {
+		return false
+	}
+	switch pointer[0] {
+	case "parameters", "response", "reasoning":
+		return true
+	}
+	return false
+}
+
+// isPureGuardExpression reports whether plan is statically guaranteed never to
+// raise a VM runtime error (no required reads, no missing-otherwise if, no
+// scalar traversal on dynamic paths, no type-throwing operators). When
+// allowCoreSubfields is true, known typed Core2 two-segment paths such as
+// /parameters/<k> or /response/<k> are also treated as error-free.
+func isPureGuardExpression(plan *compiledOutputPlan, allowCoreSubfields bool) bool {
+	if plan == nil || plan.expression == nil {
+		return false
+	}
+	expr := plan.expression
+	switch expr.op {
+	case "literal":
+		return !expr.value.IsZero()
+	case "read":
+		if expr.isRequired || (expr.from != "" && expr.from != "input" && expr.from != "root") {
+			return false
+		}
+		return len(expr.pointer) <= 1 || (allowCoreSubfields && isTypedCoreSubfield(expr.pointer))
+	case "exists", "present", "type":
+		return isPureGuardExpression(plan.source, allowCoreSubfields)
+	case "equal":
+		return len(plan.items) == 2 &&
+			isPureGuardExpression(plan.items[0], allowCoreSubfields) &&
+			isPureGuardExpression(plan.items[1], allowCoreSubfields)
+	case "not":
+		return isPureBoolGuardExpression(plan.source, allowCoreSubfields)
+	case "all", "any":
+		if len(plan.items) == 0 {
+			return false
+		}
+		for _, item := range plan.items {
+			if !isPureBoolGuardExpression(item, allowCoreSubfields) {
+				return false
+			}
+		}
+		return true
+	case "if":
+		return plan.otherwise != nil &&
+			isPureBoolGuardExpression(plan.when, allowCoreSubfields) &&
+			isPureGuardExpression(plan.then, allowCoreSubfields) &&
+			isPureGuardExpression(plan.otherwise, allowCoreSubfields)
+	default:
+		return false
+	}
+}
+
+func isPureBoolGuardExpression(plan *compiledOutputPlan, allowCoreSubfields bool) bool {
+	if plan == nil || plan.expression == nil {
+		return false
+	}
+	switch plan.expression.op {
+	case "literal":
+		return plan.expression.value.raw == "true" || plan.expression.value.raw == "false"
+	case "exists", "present", "equal", "not", "all", "any":
+		return isPureGuardExpression(plan, allowCoreSubfields)
+	case "if":
+		return plan.otherwise != nil &&
+			isPureBoolGuardExpression(plan.when, allowCoreSubfields) &&
+			isPureBoolGuardExpression(plan.then, allowCoreSubfields) &&
+			isPureBoolGuardExpression(plan.otherwise, allowCoreSubfields)
+	case "read":
+		return plan.expression.result == BooleanType && isPureGuardExpression(plan, allowCoreSubfields)
+	default:
+		return false
 	}
 }
 
@@ -902,57 +999,71 @@ func collectWirePlanGuard(plan *compiledOutputPlan, items *[]wireAssertionGuardI
 				return collectWirePlanEqualGuard(src.items[0], src.items[1], true, items)
 			}
 		case "any":
-			// De Morgan: not(any(A, B, ...)) == all(not(A), not(B), ...)
+			// De Morgan: not(any(A, B, ...)) == all(not(A), not(B), ...).
+			// VM any() is strict, so every child must be cleanly extractable.
 			if len(src.items) > 0 {
-				var negs []wireAssertionGuardItem
-				exact := true
+				negs := make([]wireAssertionGuardItem, 0, len(src.items))
 				for _, child := range src.items {
 					var sub []wireAssertionGuardItem
 					if !collectWirePlanGuard(child, &sub) || len(sub) != 1 {
-						exact = false
-						continue
+						return false
 					}
 					neg, ok := negateWireGuardItem(sub[0])
 					if !ok {
-						exact = false
-						continue
+						return false
 					}
 					negs = append(negs, neg)
 				}
-				if len(negs) > 0 {
-					*items = append(*items, negs...)
-					return exact
-				}
+				*items = append(*items, negs...)
+				return true
 			}
 		}
 	case "all":
-		exact := len(plan.items) > 0
+		// VM all() is strict: every operand must be cleanly extractable so
+		// short-circuiting never swallows an error from a sibling operand.
+		if len(plan.items) == 0 {
+			return false
+		}
+		var sub []wireAssertionGuardItem
 		for _, item := range plan.items {
-			if !collectWirePlanGuard(item, items) {
-				exact = false
+			if !collectWirePlanGuard(item, &sub) {
+				return false
 			}
 		}
-		return exact
+		*items = append(*items, sub...)
+		return true
 	case "if":
-		if plan.otherwise == nil || isWirePlanLiteralBool(plan.otherwise, false) {
-			whenExact := collectWirePlanGuard(plan.when, items)
-			if plan.otherwise != nil && whenExact {
-				return collectWirePlanGuard(plan.then, items)
+		if plan.otherwise == nil {
+			// Missing otherwise yields omit, which fails boolean evaluation in VM.
+			return false
+		}
+		if isWirePlanLiteralBool(plan.otherwise, false) {
+			var whenItems []wireAssertionGuardItem
+			if !collectWirePlanGuard(plan.when, &whenItems) {
+				return false
+			}
+			*items = append(*items, whenItems...)
+			var thenItems []wireAssertionGuardItem
+			if collectWirePlanGuard(plan.then, &thenItems) {
+				*items = append(*items, thenItems...)
+				return true
 			}
 			return false
 		}
 		if isWirePlanLiteralBool(plan.then, false) {
 			var whenItems []wireAssertionGuardItem
-			whenExact := collectWirePlanGuard(plan.when, &whenItems)
-			if whenExact && len(whenItems) == 1 {
-				if neg, ok := negateWireGuardItem(whenItems[0]); ok {
-					*items = append(*items, neg)
-					return collectWirePlanGuard(plan.otherwise, items)
-				}
+			if !collectWirePlanGuard(plan.when, &whenItems) || len(whenItems) != 1 {
+				return false
 			}
-			// If plan.when is pure (exact) and plan.otherwise is false, if(W, false, O) is guaranteed false.
-			if whenExact {
-				collectWirePlanGuard(plan.otherwise, items)
+			neg, ok := negateWireGuardItem(whenItems[0])
+			if !ok {
+				return false
+			}
+			*items = append(*items, neg)
+			var otherItems []wireAssertionGuardItem
+			if collectWirePlanGuard(plan.otherwise, &otherItems) {
+				*items = append(*items, otherItems...)
+				return true
 			}
 			return false
 		}
@@ -1040,6 +1151,17 @@ func wireGuardItemRootKey(item wireAssertionGuardItem) (string, bool) {
 	return "", false
 }
 
+func countWireAssertionSteps(group []compiledWireAssertion) int {
+	total := 0
+	for i := range group {
+		total++
+		if group[i].group != nil {
+			total += countWireAssertionSteps(group[i].group)
+		}
+	}
+	return total
+}
+
 func summarizeWireAssertionGroupKeys(group []compiledWireAssertion) ([]string, int) {
 	if len(group) == 0 {
 		return nil, 0
@@ -1053,6 +1175,17 @@ func summarizeWireAssertionGroupKeys(group []compiledWireAssertion) ([]string, i
 			keys = append(keys, k)
 		}
 	}
+	// Every guard item is safe to skip when root key k is absent iff it reads
+	// either a single top-level key or a nested path rooted at that same key k
+	// (an absent root key can never trigger a nested scalar-traversal error).
+	allItemsSafeForKey := func(items []wireAssertionGuardItem, rootKey string) bool {
+		for _, item := range items {
+			if len(item.path) != 0 && item.path[0] != rootKey {
+				return false
+			}
+		}
+		return true
+	}
 	for i := range group {
 		child := &group[i]
 		totalSteps++
@@ -1061,11 +1194,18 @@ func summarizeWireAssertionGroupKeys(group []compiledWireAssertion) ([]string, i
 				return nil, 0
 			}
 			if len(child.groupAnyKey) == 0 {
-				// Still may have a guard on the group itself.
+				// Still may have a pure root-key guard on the group itself.
 				if !child.guard.isAny && len(child.guard.items) > 0 {
-					if k, ok := wireGuardItemRootKey(child.guard.items[0]); ok {
-						addKey(k)
-						totalSteps += child.groupSteps
+					found := false
+					for _, item := range child.guard.items {
+						if k, ok := wireGuardItemRootKey(item); ok && allItemsSafeForKey(child.guard.items, k) {
+							addKey(k)
+							found = true
+							break
+						}
+					}
+					if found {
+						totalSteps += countWireAssertionSteps(child.group)
 						continue
 					}
 				}
@@ -1086,21 +1226,16 @@ func summarizeWireAssertionGroupKeys(group []compiledWireAssertion) ([]string, i
 			}
 			for _, item := range child.guard.items {
 				k, ok := wireGuardItemRootKey(item)
-				if !ok {
+				if !ok || len(item.path) != 0 {
 					return nil, 0
 				}
 				addKey(k)
 			}
 			continue
 		}
-		// For a conjunction, the first item runs before any potential error;
-		// if the guard is exact, any positive item is also safe.
 		found := false
-		for j, item := range child.guard.items {
-			if j > 0 && !child.guard.exact {
-				break
-			}
-			if k, ok := wireGuardItemRootKey(item); ok {
+		for _, item := range child.guard.items {
+			if k, ok := wireGuardItemRootKey(item); ok && allItemsSafeForKey(child.guard.items, k) {
 				addKey(k)
 				found = true
 				break
@@ -1239,34 +1374,36 @@ func evalWireGuardItem(item wireAssertionGuardItem, input Value, fields *objectF
 }
 
 func (guard wireAssertionGuard) eval(input Value, fields *objectFieldView, objects *planObjectReader, reader *valueReader) wireGuardVerdict {
+	// VM all()/any() are strict: evaluate every item so a later scalar-traversal
+	// or unresolved target returns wireGuardUnknown and falls through to the VM.
 	if guard.isAny {
-		allFalse := true
+		hasTrue := false
 		for _, item := range guard.items {
 			switch evalWireGuardItem(item, input, fields, objects, reader) {
 			case wireGuardTrue:
-				return wireGuardTrue
+				hasTrue = true
 			case wireGuardUnknown:
-				allFalse = false
+				return wireGuardUnknown
 			}
 		}
-		if allFalse {
-			return wireGuardFalse
+		if hasTrue {
+			return wireGuardTrue
 		}
-		return wireGuardUnknown
+		return wireGuardFalse
 	}
-	allTrue := true
+	hasFalse := false
 	for _, item := range guard.items {
 		switch evalWireGuardItem(item, input, fields, objects, reader) {
 		case wireGuardFalse:
-			return wireGuardFalse
+			hasFalse = true
 		case wireGuardUnknown:
-			allTrue = false
+			return wireGuardUnknown
 		}
 	}
-	if allTrue {
-		return wireGuardTrue
+	if hasFalse {
+		return wireGuardFalse
 	}
-	return wireGuardUnknown
+	return wireGuardTrue
 }
 
 func (validator *specWireValidator) validateInputView(ctx context.Context, direction Direction, view *inputView, effectiveLimits Limits) error {

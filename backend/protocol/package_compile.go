@@ -91,6 +91,13 @@ func compileEffectEventGuard(plan *compiledOutputPlan) effectEventGuard {
 	expr := plan.expression
 	switch expr.op {
 	case "all":
+		// VM all() is strict: only extract a short-circuit guard when every
+		// sibling operand is statically error-free.
+		for _, item := range plan.items {
+			if !isPureBoolGuardExpression(item, true) {
+				return effectEventGuard{}
+			}
+		}
 		for _, item := range plan.items {
 			if g := compileEffectEventGuard(item); g.kind != effectGuardNone {
 				return g
@@ -107,7 +114,7 @@ func compileEffectEventGuard(plan *compiledOutputPlan) effectEventGuard {
 			return effectEventGuard{kind: effectGuardHasResponse}
 		}
 	case "if":
-		if plan.otherwise == nil || (plan.otherwise.expression != nil && plan.otherwise.expression.op == "literal" && plan.otherwise.expression.value.raw == "false") {
+		if plan.otherwise != nil && isWirePlanLiteralBool(plan.otherwise, false) && isPureBoolGuardExpression(plan.when, true) {
 			return compileEffectEventGuard(plan.when)
 		}
 	case "any":
