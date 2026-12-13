@@ -54,12 +54,31 @@ func (s *LogStore) StartRollupBackfill() {
 	}()
 }
 
+func alignToHourFloor(ms int64) int64 {
+	if ms <= 0 {
+		return 0
+	}
+	return ms / msPerHour * msPerHour
+}
+
+func alignToHourCeil(ms int64) int64 {
+	if ms <= 0 {
+		return 0
+	}
+	floor := alignToHourFloor(ms)
+	if floor == ms {
+		return ms
+	}
+	return floor + msPerHour
+}
+
 // initRollupState 初始化状态行（幂等）并把 ready 载入内存。首次运行把回填
-// 上界固定在当前时刻：此前的记录归回填，此后由写入侧增量维护，两者不重叠。
+// 上界向上对齐到当前小时整点（[floor, ceil)），确保启动所在小时内的历史记录
+// 与实时写入在同一事务中一并重建，不被不齐整的区间边界误删。
 func (s *LogStore) initRollupState(ctx context.Context) error {
 	if _, err := s.db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO usage_rollup_state(key, int_value) VALUES(?, ?), (?, 0), (?, 0)`,
-		rollupStateUntil, time.Now().UnixMilli(), rollupStateThrough, rollupStateReady); err != nil {
+		rollupStateUntil, alignToHourCeil(time.Now().UnixMilli()), rollupStateThrough, rollupStateReady); err != nil {
 		return err
 	}
 	ready, err := s.rollupStateInt(ctx, rollupStateReady)
@@ -116,6 +135,7 @@ func (s *LogStore) RunRollupBackfill(ctx context.Context) error {
 
 // backfillRollup 是未就绪态的相位：钳起点 → 分块重建 → 推进水位 → 置 ready。
 func (s *LogStore) backfillRollup(ctx context.Context, through, until int64, startedAt time.Time) error {
+	until = alignToHourCeil(until)
 	total := until - through
 	// 首次回填时把起点钳到最早数据所在小时：水位默认从 0（Unix 纪元）开始。
 	// 空库 MIN(started_ms) 为 NULL/0，若不短路会从 1970 空跑到现在
@@ -205,6 +225,8 @@ func (s *LogStore) backfillRollupChunks(ctx context.Context, through, until, tot
 // rebuildRollupRange 以 raw 表为事实来源，重建 [fromMs, toMs) 的 rollup 行。
 // 与水位更新同事务（调用方自行决定是否推进水位），重跑幂等。
 func (s *LogStore) rebuildRollupRange(ctx context.Context, fromMs, toMs int64) error {
+	fromMs = alignToHourFloor(fromMs)
+	toMs = alignToHourCeil(toMs)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err

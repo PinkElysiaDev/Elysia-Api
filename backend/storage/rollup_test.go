@@ -308,6 +308,68 @@ func TestRollupClearUsage(t *testing.T) {
 	}
 }
 
+// TestRollupBackfillStartupHourPreservesLiveTraffic 验证启动所在小时同时存在历史记录
+// 与回填期间写入的实时流量时，不齐整的启动时刻不会误删实时汇总行，且恰好计数一次。
+func TestRollupBackfillStartupHourPreservesLiveTraffic(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "rollup-startup-hour.sqlite3"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+
+	hourStart := time.Now().Truncate(time.Hour)
+	// 1. 历史记录（在启动时刻之前，仅在 usage_records，不在 usage_rollup_hour）
+	histTime := hourStart.Add(10 * time.Minute)
+	if err := store.SaveUsageRecordJSON(ctx, []byte("{}"), UsageLogItem{
+		RequestID: "hist-1", StartedAt: histTime, ModelName: "m1", GroupName: "g1", KeyName: "k1", StatusCode: 200, TotalTokens: 15,
+	}, histTime.Add(time.Second)); err != nil {
+		t.Fatalf("save historical row: %v", err)
+	}
+	if _, err := store.LogStore.db.ExecContext(ctx, `DELETE FROM usage_rollup_hour`); err != nil {
+		t.Fatalf("clear rollup before backfill: %v", err)
+	}
+	// 模拟旧版遗留的非整点 backfill_until_ms（hourStart + 20m）
+	if err := store.LogStore.setRollupStateInt(ctx, rollupStateUntil, hourStart.Add(20*time.Minute).UnixMilli()); err != nil {
+		t.Fatalf("seed unaligned until: %v", err)
+	}
+	if err := store.LogStore.setRollupStateInt(ctx, rollupStateThrough, 0); err != nil {
+		t.Fatalf("seed through: %v", err)
+	}
+	if err := store.LogStore.setRollupStateInt(ctx, rollupStateReady, 0); err != nil {
+		t.Fatalf("seed ready: %v", err)
+	}
+
+	// 2. 启动后、回填完成前到达的实时流量（hourStart + 35m，既写 raw 又写 rollup）
+	liveBefore := hourStart.Add(35 * time.Minute)
+	if err := store.SaveUsageRecordJSON(ctx, []byte("{}"), UsageLogItem{
+		RequestID: "live-before", StartedAt: liveBefore, ModelName: "m1", GroupName: "g1", KeyName: "k1", StatusCode: 200, TotalTokens: 20,
+	}, liveBefore.Add(time.Second)); err != nil {
+		t.Fatalf("save live-before: %v", err)
+	}
+
+	// 3. 运行回填
+	if err := store.RunRollupBackfill(ctx); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+
+	// 4. 回填完成后到达的实时流量（hourStart + 45m）
+	liveAfter := hourStart.Add(45 * time.Minute)
+	if err := store.SaveUsageRecordJSON(ctx, []byte("{}"), UsageLogItem{
+		RequestID: "live-after", StartedAt: liveAfter, ModelName: "m1", GroupName: "g1", KeyName: "k1", StatusCode: 200, TotalTokens: 30,
+	}, liveAfter.Add(time.Second)); err != nil {
+		t.Fatalf("save live-after: %v", err)
+	}
+
+	totals, err := store.UsageTotals(ctx, UsageQuery{})
+	if err != nil {
+		t.Fatalf("totals: %v", err)
+	}
+	if totals["requests"] != 3 || totals["totalTokens"] != 65 {
+		t.Fatalf("startup hour totals = %+v, want requests=3 totalTokens=65", totals)
+	}
+}
+
 // BenchmarkUsageAggregation 对比 raw 与 rollup 路径在 5 万条 / 30 天数据上的
 // 聚合耗时（go test -bench BenchmarkUsageAggregation -benchtime=20x）。
 // 仅衡量聚合计算本身；raw 路径在大 record_json 真实库上还会额外承受回表放大。

@@ -342,7 +342,7 @@ func (s *Store) AddGroupMembers(ctx context.Context, groupID string, refs []stri
 			added++
 		}
 	}
-	return added, tx.Commit()
+	return added, s.commitConversion(ctx, tx)
 }
 
 // RemoveGroupMembers 从模型组移除成员。refs 元素为复合键或裸 id；裸 id 会删除
@@ -373,7 +373,7 @@ func (s *Store) RemoveGroupMembers(ctx context.Context, groupID string, refs []s
 			removed++
 		}
 	}
-	return removed, tx.Commit()
+	return removed, s.commitConversion(ctx, tx)
 }
 
 // parseModelRef requires a complete sourceId:modelId identity.

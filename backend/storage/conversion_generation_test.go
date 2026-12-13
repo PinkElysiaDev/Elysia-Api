@@ -285,3 +285,42 @@ func TestConversionSnapshotPublishesGeneration(t *testing.T) {
 		t.Fatalf("cache %d lags snapshot generation %d", cached, generation)
 	}
 }
+
+func TestGroupMemberMutationsAdvanceConversionGeneration(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "group-members-gen.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+
+	src := ModelSource{ID: "src1", Name: "src1", Platform: "openai", BaseURL: "http://127.0.0.1:9"}
+	if err := s.UpsertSource(ctx, src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MergeSourceModels(ctx, src, []Model{{ID: "m1", SourceID: "src1", Name: "m1", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateGroup(ctx, ModelGroup{ID: "g1", Name: "g1"}); err != nil {
+		t.Fatal(err)
+	}
+	gen0 := expectCachedGeneration(t, s)
+
+	added, err := s.AddGroupMembers(ctx, "g1", []string{"src1:m1"})
+	if err != nil || added != 1 {
+		t.Fatalf("AddGroupMembers = (%d, %v), want (1, nil)", added, err)
+	}
+	gen1 := expectCachedGeneration(t, s)
+	if gen1 <= gen0 {
+		t.Fatalf("AddGroupMembers did not advance conversion generation: before=%d after=%d", gen0, gen1)
+	}
+
+	removed, err := s.RemoveGroupMembers(ctx, "g1", []string{"src1:m1"})
+	if err != nil || removed != 1 {
+		t.Fatalf("RemoveGroupMembers = (%d, %v), want (1, nil)", removed, err)
+	}
+	gen2 := expectCachedGeneration(t, s)
+	if gen2 <= gen1 {
+		t.Fatalf("RemoveGroupMembers did not advance conversion generation: before=%d after=%d", gen1, gen2)
+	}
+}

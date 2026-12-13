@@ -898,6 +898,8 @@ func (s *Server) forgetGroupRuntimeState(groupID string) {
 	s.affinity.removeGroup(groupID)
 }
 
+const maxRouteSnapshotRetries = 4
+
 func (s *Server) routeSnapshot(ctx context.Context) *routing.Snapshot {
 	if s.store == nil {
 		return nil
@@ -905,9 +907,26 @@ func (s *Server) routeSnapshot(ctx context.Context) *routing.Snapshot {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	snapshot, err := s.routes.Load(ctx, func(loadCtx context.Context) (*routing.Snapshot, error) {
-		return routing.Load(loadCtx, s.store)
-	})
+	for range maxRouteSnapshotRetries {
+		snapshot, err := s.routes.Load(ctx, func(loadCtx context.Context) (*routing.Snapshot, error) {
+			return routing.Load(loadCtx, s.store)
+		})
+		if snapshot != nil {
+			return snapshot
+		}
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				s.logEvent("error").Err(err).Msg("failed to load routes from sqlite")
+			}
+			return nil
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+	}
+	// Under continuous invalidation storms, read directly from SQLite so live
+	// requests never observe a spurious nil snapshot (false 401/403/404).
+	snapshot, err := routing.Load(ctx, s.store)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		s.logEvent("error").Err(err).Msg("failed to load routes from sqlite")
 	}

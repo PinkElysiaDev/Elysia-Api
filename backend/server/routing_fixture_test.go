@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/elysia-api/backend/config"
 	"github.com/elysia-api/backend/internal/routing"
@@ -148,5 +149,53 @@ func fixturePlatform(wire string) string {
 		return "custom:" + protocol.PresetGeminiID
 	default:
 		return wire
+	}
+}
+
+func TestRouteSnapshotRetriesOnConcurrentInvalidation(t *testing.T) {
+	s, _ := newProtocolAdminTestServer(t)
+	ctx := t.Context()
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				s.routes.Invalidate()
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+
+	const readers = 8
+	const readsPerReader = 25
+	errs := make(chan error, readers)
+	for range readers {
+		go func() {
+			for range readsPerReader {
+				if snap := s.routeSnapshot(ctx); snap == nil {
+					errs <- fmt.Errorf("routeSnapshot returned nil during concurrent Invalidate")
+					return
+				}
+			}
+			errs <- nil
+		}()
+	}
+
+	var firstErr error
+	for range readers {
+		if err := <-errs; err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	close(stop)
+	wg.Wait()
+	if firstErr != nil {
+		t.Fatal(firstErr)
 	}
 }

@@ -20,6 +20,12 @@ const (
 	continuationEnvelopeAllowance    = 256
 )
 
+var modelGroupMemberConversionTriggers = []string{
+	`CREATE TRIGGER IF NOT EXISTS conversion_model_group_models_insert AFTER INSERT ON model_group_models BEGIN UPDATE conversion_generation SET generation=generation+1 WHERE id=1; END`,
+	`CREATE TRIGGER IF NOT EXISTS conversion_model_group_models_update AFTER UPDATE ON model_group_models BEGIN UPDATE conversion_generation SET generation=generation+1 WHERE id=1; END`,
+	`CREATE TRIGGER IF NOT EXISTS conversion_model_group_models_delete AFTER DELETE ON model_group_models BEGIN UPDATE conversion_generation SET generation=generation+1 WHERE id=1; END`,
+}
+
 // Conversion tables and triggers are created together for a new current-schema DB.
 func (s *Store) createConversionTables(ctx context.Context) error {
 	var version int
@@ -33,6 +39,11 @@ func (s *Store) createConversionTables(ctx context.Context) error {
 		}
 		if count != 8 {
 			return fmt.Errorf("current database is missing required conversion tables")
+		}
+		for _, stmt := range modelGroupMemberConversionTriggers {
+			if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -75,6 +86,11 @@ func (s *Store) createConversionTables(ctx context.Context) error {
 		`CREATE TRIGGER conversion_model_groups_update AFTER UPDATE ON model_groups BEGIN UPDATE conversion_generation SET generation=generation+1 WHERE id=1; END`,
 		`CREATE TRIGGER conversion_model_groups_delete AFTER DELETE ON model_groups BEGIN UPDATE conversion_generation SET generation=generation+1 WHERE id=1; END`,
 	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range modelGroupMemberConversionTriggers {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
