@@ -32,6 +32,30 @@ func (compiled *Compiled) HasNativeCodec() bool {
 			compiled.nativeCodec.DecodeResponse != nil || compiled.nativeCodec.EncodeResponse != nil)
 }
 
+// CloneWithoutNativeCodec returns a copy of compiled with its attached nativeCodec
+// cleared so differential tests can compare native fast paths against the VM on
+// the exact same compiled revision.
+func (compiled *Compiled) CloneWithoutNativeCodec() *Compiled {
+	if compiled == nil {
+		return nil
+	}
+	clone := *compiled
+	clone.nativeCodec = nil
+	return &clone
+}
+
+// CloneWithLimits returns a copy of compiled overriding its runtime resource
+// limits while preserving the compiled programs and native codec.
+func (compiled *Compiled) CloneWithLimits(limits Limits) *Compiled {
+	if compiled == nil {
+		return nil
+	}
+	clone := *compiled
+	clone.limits = limits
+	clone.explicitLimits = true
+	return &clone
+}
+
 // analyzeNativeIR walks compiled DSL 3 output plans, operation schemas, and
 // stream entity tables BEFORE releaseDirectionPlans clears the AST, deriving
 // a protocol-agnostic native.CompiledIR with zero ProtocolID hardcoding.
