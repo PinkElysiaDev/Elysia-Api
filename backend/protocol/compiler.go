@@ -63,9 +63,22 @@ type EvaluationContext struct {
 
 	useDocumentInstructions bool
 	readOnlyScopeResolver   bool
+	// clientModel records the client-requested model alias for response/event
+	// encoding and native frame replay without altering upstream Scope identity.
+	clientModel Value
 	// ResolveRequestScope is supplied by the gateway after model/authorization
 	// lookup. Definitions cannot execute it or replace its returned binding.
 	ResolveRequestScope func(*Request) (Scope, error)
+}
+
+// WithClientModel attaches a non-empty client-requested model alias for
+// response and stream encoding while keeping Scope.Model pinned to the upstream model.
+func (options EvaluationContext) WithClientModel(model Value) EvaluationContext {
+	var text string
+	if model.Decode(&text) == nil && text != "" {
+		options.clientModel = model
+	}
+	return options
 }
 
 // WithReadOnlyScopeResolver informs DecodeRequestValue that ResolveRequestScope

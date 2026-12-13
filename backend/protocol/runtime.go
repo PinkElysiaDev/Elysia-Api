@@ -883,7 +883,14 @@ type evaluationRuntime struct {
 }
 
 func bindEvaluationRuntime(compiled *Compiled, direction Direction, options EvaluationContext) evaluationRuntime {
-	runtime := evaluationRuntime{clientOutput: options.ClientOutput, observedNativeFrame: options.observedNativeFrame, isBound: true, isInterleavedThinking: options.InterleavedThinking, scopeModel: options.Scope.Model, operation: options.operation, emissionOffset: options.emissionOffset}
+	scopeModel := options.Scope.Model
+	if (direction == EncodeResponse || direction == EncodeEvent) && !options.clientModel.IsZero() {
+		var alias string
+		if options.clientModel.Decode(&alias) == nil && alias != "" {
+			scopeModel = alias
+		}
+	}
+	runtime := evaluationRuntime{clientOutput: options.ClientOutput, observedNativeFrame: options.observedNativeFrame, isBound: true, isInterleavedThinking: options.InterleavedThinking, scopeModel: scopeModel, operation: options.operation, emissionOffset: options.emissionOffset}
 	runtime.continuation, runtime.continuationInput = options.continuation, options.continuationInput
 	stream := options.outputStream
 	if stream != nil && direction == EncodeEvent && stream.direction == EncodeEvent && stream.packageStream != nil &&

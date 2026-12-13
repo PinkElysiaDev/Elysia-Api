@@ -116,7 +116,7 @@ func (s *Server) forwardGatewayStream(ctx context.Context, c *app.RequestContext
 	if !protocol.CanPreserveNative(protocol.Provenance{Protocol: candidate.compiled.Identity(), Direction: protocol.DecodeEvent, Scope: candidate.scope}, target) {
 		sourceOptions = sourceOptions.WithCrossProtocolStream()
 	}
-	options = options.WithOutputStream(finalValidation)
+	options = options.WithOutputStream(finalValidation).WithClientModel(plan.clientModel)
 	stream := &gatewayStream{server: s, context: c, ctx: ctx, record: record, plan: plan, candidate: candidate,
 		limits: limits, options: options, route: route,
 		collector: collector, replay: replay, eventState: eventState,
@@ -269,6 +269,11 @@ func (stream *gatewayStream) consumeSourceFrame(decoded *protocol.EventFrame, ac
 			next, err := stream.candidate.conversion.Event(stream.ctx, invocation.Event, invocation.Route, stream.options.Diagnostics)
 			if err != nil {
 				return err
+			}
+			if shouldApplyClientModelAlias(next.Response, stream.plan.clientModel) {
+				aliased := *next.Response
+				aliased.Model = stream.plan.clientModel
+				next.Response = &aliased
 			}
 			replayFrame := decoded
 			if stream.eventState.Buffered || len(queued) != 1 {

@@ -192,6 +192,7 @@ type EventFrame struct {
 	native           *Native
 	nativeCleanDelta bool
 	nativeOrigEvent  Event
+	modelSpan        [2]int
 	digest           [sha256.Size]byte
 	encoderHash      string
 	decoderHash      string
@@ -494,21 +495,28 @@ func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Dire
 				eventOptions = frame.invocations[0].deliveryOptions(options)
 			}
 			if replayNative {
-				eventOptions.observedNativeFrame = frame.native.Value
+				replayedRaw, canSplice := spliceReplayedFrameModel(frame.native.Value.raw, frame.modelSpan, options.clientModel, compiled.wireLimits(ctx, direction).BufferBytes)
+				if !canSplice {
+					canNativeStream = false
+				} else {
+					eventOptions.observedNativeFrame = Value{raw: replayedRaw}
+				}
 			}
-			if nativeFrames, handled, nErr := compiled.nativeCodec.EncodeStreamEvent(ctx, compiled, &frame.Events[0], eventOptions); handled {
-				if nErr != nil {
-					return nil, compiled.runtimeError(direction, nErr)
-				}
-				if len(nativeFrames) != 0 {
-					if frame.sink != nil {
-						frame.sink.onEvent(0)
-						frame.sink.onEmission(frame.Events[0], len(nativeFrames)-1)
-					} else if frame.onEmission != nil {
-						frame.onEmission(frame.Events[0], len(nativeFrames)-1)
+			if canNativeStream {
+				if nativeFrames, handled, nErr := compiled.nativeCodec.EncodeStreamEvent(ctx, compiled, &frame.Events[0], eventOptions); handled {
+					if nErr != nil {
+						return nil, compiled.runtimeError(direction, nErr)
 					}
+					if len(nativeFrames) != 0 {
+						if frame.sink != nil {
+							frame.sink.onEvent(0)
+							frame.sink.onEmission(frame.Events[0], len(nativeFrames)-1)
+						} else if frame.onEmission != nil {
+							frame.onEmission(frame.Events[0], len(nativeFrames)-1)
+						}
+					}
+					return nativeFrames, nil
 				}
-				return nativeFrames, nil
 			}
 		}
 	}
@@ -581,8 +589,15 @@ func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Dire
 		event.Native = frame.native
 		return frame.encodeSingleEvent(ctx, compiled, direction, event, options)
 	}
+	var replayedFrame Value
 	if canReplay {
-		options.observedNativeFrame = frame.native.Value
+		replayedRaw, canSplice := spliceReplayedFrameModel(frame.native.Value.raw, frame.modelSpan, options.clientModel, compiled.wireLimits(ctx, direction).BufferBytes)
+		if canSplice {
+			replayedFrame = Value{raw: replayedRaw}
+			options.observedNativeFrame = replayedFrame
+		} else {
+			canReplay = false
+		}
 	}
 	var frames []Value
 	for index, event := range frame.Events {
@@ -633,7 +648,7 @@ func (compiled *Compiled) encodeCheckedFrame(ctx context.Context, direction Dire
 		}
 	}
 	if canReplay {
-		return []Value{frame.native.Value}, nil
+		return []Value{replayedFrame}, nil
 	}
 	return frames, nil
 }

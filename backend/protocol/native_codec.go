@@ -288,6 +288,50 @@ func NativeSpliceStringField(origRaw string, span [2]int, newQuoted string) Valu
 	return Value{raw: wire.SpliceStringField(origRaw, span, newQuoted)}
 }
 
+// spliceReplayedFrameModel applies a client-requested model alias onto a
+// replayed same-protocol stream frame in O(1) when the model span is known or
+// by scanning top-level ("model"/"modelVersion") and nested envelope
+// ("response"/"message") model fields.
+func spliceReplayedFrameModel(raw string, knownSpan [2]int, clientModel Value, maxBytes int) (string, bool) {
+	if clientModel.IsZero() {
+		return raw, true
+	}
+	if knownSpan[1] > knownSpan[0] {
+		spliced := wire.SpliceStringField(raw, knownSpan, clientModel.raw)
+		return spliced, len(spliced) <= maxBytes
+	}
+	var span [2]int
+	scanNestedModel := func(objStart int) bool {
+		_, ok := nativeScanObjectFields(raw, objStart, func(k string, vs, ve int) bool {
+			if k == "model" && vs < ve && raw[vs] == '"' {
+				span = [2]int{vs, ve}
+			}
+			return true
+		})
+		return ok
+	}
+	if _, ok := nativeScanObjectFields(raw, 0, func(k string, vs, ve int) bool {
+		switch k {
+		case "model", "modelVersion":
+			if vs < ve && raw[vs] == '"' {
+				span = [2]int{vs, ve}
+			}
+		case "response", "message":
+			if vs < ve && raw[vs] == '{' {
+				return scanNestedModel(vs)
+			}
+		}
+		return true
+	}); !ok {
+		return "", false
+	}
+	if span[1] <= span[0] {
+		return raw, true
+	}
+	spliced := wire.SpliceStringField(raw, span, clientModel.raw)
+	return spliced, len(spliced) <= maxBytes
+}
+
 func stampNativeWireProof(ctx context.Context, compiled *Compiled, direction Direction, opName string, val Value, limits Limits, options EvaluationContext) {
 	scope := options.wireValidation
 	if scope == nil {
@@ -3537,6 +3581,9 @@ func NativeEncodeOpenAIChatStreamEvent(ctx context.Context, compiled *Compiled, 
 	if cfg.EncodeSlotModel < len(prevState.slots) {
 		modelVal = prevState.slots[cfg.EncodeSlotModel]
 	}
+	if modelVal.IsZero() && !options.clientModel.IsZero() {
+		modelVal = options.clientModel
+	}
 	if modelVal.IsZero() && options.Scope.Model != "" {
 		modelVal = StringValue(options.Scope.Model)
 	}
@@ -4223,6 +4270,7 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 	}
 	var (
 		idVal, modelVal, createdVal         Value
+		modelSpan                           [2]int
 		textRaw                             string
 		textPlain                           bool
 		hasID, hasModel, hasObj, hasChoices bool
@@ -4248,6 +4296,7 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 				return false
 			}
 			modelVal = Value{raw: vr}
+			modelSpan = [2]int{vs, ve}
 			hasModel = true
 		case "object":
 			if hasObj || vr != `"chat.completion.chunk"` {
@@ -4424,6 +4473,7 @@ func NativeDecodeOpenAIChatStreamFrame(ctx context.Context, v *WireStreamValidat
 		}
 		ef.nativeCleanDelta = true
 		ef.nativeOrigEvent = ev
+		ef.modelSpan = modelSpan
 	}
 	return ef, true, nil
 }

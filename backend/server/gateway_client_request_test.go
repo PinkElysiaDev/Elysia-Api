@@ -265,3 +265,184 @@ func TestGatewayCountTokensAfterGenerateKeepsItsOwnConversion(t *testing.T) {
 		t.Fatalf("the counting wire carries a generation parameter: %s", countBody)
 	}
 }
+
+func TestGatewayStreamingKeepsClientModelAlias(t *testing.T) {
+	t.Parallel()
+	const (
+		clientAlias   = "group"
+		upstreamModel = "upstream-model"
+	)
+
+	sseBody := map[string][]string{
+		protocol.PresetChatCompletionsID: {
+			`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"upstream-model","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}`,
+			`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"upstream-model","choices":[{"index":0,"delta":{"content":"hello "},"finish_reason":null}]}`,
+			`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"upstream-model","choices":[{"index":0,"delta":{"content":"world"},"finish_reason":null}]}`,
+			`{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1700000000,"model":"upstream-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+		},
+		protocol.PresetAnthropicID: {
+			`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"upstream-model","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":5,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello "}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"world"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}`,
+			`{"type":"message_stop"}`,
+		},
+		protocol.PresetResponsesID: {
+			`{"type":"response.created","sequence_number":0,"response":{"id":"resp_1","object":"response","status":"in_progress","model":"upstream-model","output":[]}}`,
+			`{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_1","object":"response","status":"in_progress","model":"upstream-model","output":[]}}`,
+			`{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+			`{"type":"response.content_part.added","sequence_number":3,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}`,
+			`{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"hello world"}`,
+			`{"type":"response.output_text.done","sequence_number":5,"item_id":"msg_1","output_index":0,"content_index":0,"text":"hello world"}`,
+			`{"type":"response.content_part.done","sequence_number":6,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"hello world"}}`,
+			`{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello world"}]}}`,
+			`{"type":"response.completed","sequence_number":8,"response":{"id":"resp_1","object":"response","status":"completed","model":"upstream-model","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hello world"}]}],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}`,
+		},
+		protocol.PresetGeminiID: {
+			`{"responseId":"gem_1","modelVersion":"upstream-model","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"hello "}]}}]}`,
+			`{"responseId":"gem_1","modelVersion":"upstream-model","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"world"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}`,
+		},
+	}
+
+	type streamCase struct {
+		name        string
+		ingressID   string
+		upstreamID  string
+		path        string
+		requestBody string
+	}
+	cases := []streamCase{
+		{
+			name:        "chat_same_protocol",
+			ingressID:   protocol.PresetChatCompletionsID,
+			upstreamID:  protocol.PresetChatCompletionsID,
+			path:        "/gateway/" + protocol.PresetChatCompletionsID + "/v1/chat/completions",
+			requestBody: `{"model":"group","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:        "chat_from_anthropic",
+			ingressID:   protocol.PresetChatCompletionsID,
+			upstreamID:  protocol.PresetAnthropicID,
+			path:        "/gateway/" + protocol.PresetChatCompletionsID + "/v1/chat/completions",
+			requestBody: `{"model":"group","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:        "anthropic_same_protocol",
+			ingressID:   protocol.PresetAnthropicID,
+			upstreamID:  protocol.PresetAnthropicID,
+			path:        "/gateway/" + protocol.PresetAnthropicID + "/v1/messages",
+			requestBody: `{"model":"group","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:        "anthropic_from_responses",
+			ingressID:   protocol.PresetAnthropicID,
+			upstreamID:  protocol.PresetResponsesID,
+			path:        "/gateway/" + protocol.PresetAnthropicID + "/v1/messages",
+			requestBody: `{"model":"group","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+		},
+		{
+			name:        "responses_same_protocol",
+			ingressID:   protocol.PresetResponsesID,
+			upstreamID:  protocol.PresetResponsesID,
+			path:        "/gateway/" + protocol.PresetResponsesID + "/v1/responses",
+			requestBody: `{"model":"group","stream":true,"input":"hi"}`,
+		},
+		{
+			name:        "responses_from_chat",
+			ingressID:   protocol.PresetResponsesID,
+			upstreamID:  protocol.PresetChatCompletionsID,
+			path:        "/gateway/" + protocol.PresetResponsesID + "/v1/responses",
+			requestBody: `{"model":"group","stream":true,"input":"hi"}`,
+		},
+		{
+			name:        "gemini_same_protocol",
+			ingressID:   protocol.PresetGeminiID,
+			upstreamID:  protocol.PresetGeminiID,
+			path:        "/gateway/" + protocol.PresetGeminiID + "/v1beta/models/group:streamGenerateContent?alt=sse",
+			requestBody: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
+		},
+		{
+			name:        "gemini_from_chat",
+			ingressID:   protocol.PresetGeminiID,
+			upstreamID:  protocol.PresetChatCompletionsID,
+			path:        "/gateway/" + protocol.PresetGeminiID + "/v1beta/models/group:streamGenerateContent?alt=sse",
+			requestBody: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for _, frame := range sseBody[tc.upstreamID] {
+					_, _ = io.WriteString(w, "data: "+frame+"\n\n")
+				}
+				if tc.upstreamID == protocol.PresetChatCompletionsID {
+					_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				}
+			}))
+			defer provider.Close()
+
+			s, _ := newProtocolAdminTestServer(t)
+			activateDiscoveryPresets(t, s)
+			service, err := s.protocolService()
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream, ok := service.Pin(tc.upstreamID)
+			if !ok {
+				t.Fatalf("missing upstream preset %s", tc.upstreamID)
+			}
+			setupGatewayModel(t, s, upstream, provider.URL)
+
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.requestBody))
+			req.Header.Set("Authorization", "Bearer gateway-test-token")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			serveTestHTTP(s.engine, rec, req)
+			if rec.Code != http.StatusOK || rec.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+				t.Fatalf("HTTP %d trailer=%q body=%s", rec.Code, rec.Result().Trailer.Get(gatewayStreamErrorTrailer), rec.Body.String())
+			}
+
+			body := rec.Body.String()
+			if strings.Contains(body, upstreamModel) {
+				t.Fatalf("stream leaked upstream model %q instead of client alias %q:\n%s", upstreamModel, clientAlias, body)
+			}
+			frames := parseSSEDataFrames(body)
+			if len(frames) == 0 {
+				t.Fatalf("expected SSE frames, got empty body: %s", body)
+			}
+			seenAlias := false
+			for _, frame := range frames {
+				var obj map[string]any
+				if err := sonic.ConfigStd.Unmarshal([]byte(frame), &obj); err != nil {
+					t.Fatalf("invalid JSON SSE frame %q: %v", frame, err)
+				}
+				for _, key := range []string{"model", "modelVersion"} {
+					if v, ok := obj[key].(string); ok && v != "" {
+						if v != clientAlias {
+							t.Fatalf("frame %s=%q, want %q: %s", key, v, clientAlias, frame)
+						}
+						seenAlias = true
+					}
+				}
+				for _, envKey := range []string{"response", "message"} {
+					if nested, ok := obj[envKey].(map[string]any); ok {
+						if v, ok := nested["model"].(string); ok && v != "" {
+							if v != clientAlias {
+								t.Fatalf("frame %s.model=%q, want %q: %s", envKey, v, clientAlias, frame)
+							}
+							seenAlias = true
+						}
+					}
+				}
+			}
+			if !seenAlias {
+				t.Fatalf("expected at least one SSE frame reporting client model alias %q:\n%s", clientAlias, body)
+			}
+		})
+	}
+}

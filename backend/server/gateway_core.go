@@ -214,9 +214,17 @@ func (plan *gatewayPlan) releasePreparation() {
 
 // --- gateway_model.go ---
 
+func shouldApplyClientModelAlias(response *protocol.Response, alias protocol.Value) bool {
+	if response == nil || alias.IsZero() {
+		return false
+	}
+	var current, target string
+	return response.Model.Decode(&current) == nil && current != "" &&
+		alias.Decode(&target) == nil && target != "" && current != target
+}
+
 func applyClientModelAlias(response *protocol.Response, alias protocol.Value) {
-	var model string
-	if response.Model.Decode(&model) == nil && model != "" {
+	if shouldApplyClientModelAlias(response, alias) {
 		response.Model = alias
 	}
 }
@@ -680,7 +688,7 @@ func (s *Server) forwardGatewayResponse(ctx context.Context, c *app.RequestConte
 		return err
 	}
 	applyClientModelAlias(semantic, plan.clientModel)
-	before, err := plan.ingress.EncodeResponseValue(ctx, semantic, options)
+	before, err := plan.ingress.EncodeResponseValue(ctx, semantic, options.WithClientModel(plan.clientModel))
 	if err != nil {
 		return err
 	}
