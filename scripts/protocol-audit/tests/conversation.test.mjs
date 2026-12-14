@@ -256,4 +256,12 @@ test('Gemini string tool-result wrappers and redacted thoughtSignature carriers 
   const geminiRedacted = structuredClone(geminiClient)
   geminiRedacted.contents[3].parts[0].thoughtSignature = '[REDACTED]'
   assert.deepEqual(outgoingIssues({ ingress: 'gemini', upstream: 'gemini', clientBody: geminiClient, outgoing: geminiRedacted, markers, spec: { image: false }, round: 1 }), [])
+
+  const idlessReply = {
+    history: [{ role: 'model', parts: [{ functionCall: { name: 'audit_echo', args: { value: 7 } } }, { functionCall: { name: 'audit_echo', args: { value: 8 } } }] }],
+    calls: [{ id: undefined, name: 'audit_echo', args: { value: 7 } }, { id: undefined, name: 'audit_echo', args: { value: 8 } }],
+  }
+  const followUp = conversationFollowUp('gemini', geminiClient, idlessReply, markers)
+  const serialized = JSON.parse(JSON.stringify(followUp))
+  assert.deepEqual(outgoingIssues({ ingress: 'gemini', upstream: 'gemini', clientBody: followUp, outgoing: serialized, markers, spec: { image: false }, round: 2 }), [])
 })

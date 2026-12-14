@@ -42,7 +42,7 @@ export function callsTurn(protocol, calls) {
   if (protocol === 'chat') return [{ role: 'assistant', content: null, tool_calls: calls.map(call => ({ id: call.id, type: 'function', function: { name, arguments: echoArgs(call.value) } })) }]
   if (protocol === 'responses') return calls.map(call => ({ type: 'function_call', call_id: call.id, name, arguments: echoArgs(call.value) }))
   if (protocol === 'anthropic') return [{ role: 'assistant', content: calls.map(call => ({ type: 'tool_use', id: call.id, name, input: { value: call.value } })) }]
-  return [{ role: 'model', parts: calls.map(call => ({ functionCall: { id: call.id, name, args: { value: call.value } } })) }]
+  return [{ role: 'model', parts: calls.map(call => ({ functionCall: { ...(call.id !== undefined ? { id: call.id } : {}), name, args: { value: call.value } } })) }]
 }
 
 /** The client's half of a tool exchange: one marked result per call, in the order the calls were made. */
@@ -50,7 +50,7 @@ export function resultsTurn(protocol, calls, markers) {
   if (protocol === 'chat') return calls.map(call => ({ role: 'tool', tool_call_id: call.id, content: resultFor(call.value, markers) }))
   if (protocol === 'responses') return calls.map(call => ({ type: 'function_call_output', call_id: call.id, output: resultFor(call.value, markers) }))
   if (protocol === 'anthropic') return [{ role: 'user', content: calls.map(call => ({ type: 'tool_result', tool_use_id: call.id, content: resultFor(call.value, markers) })) }]
-  return [{ role: 'user', parts: calls.map(call => ({ functionResponse: { id: call.id, name: auditTool.name, response: { value: call.value, marker: markers.results[call.value] } } })) }]
+  return [{ role: 'user', parts: calls.map(call => ({ functionResponse: { ...(call.id !== undefined ? { id: call.id } : {}), name: auditTool.name, response: { value: call.value, marker: markers.results[call.value] } } })) }]
 }
 
 // Gemini 3 takes a level and the 2.5 family takes a budget. The level is the
