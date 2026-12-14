@@ -25645,6 +25645,64 @@
         "value": false
       }
     },
+    "is-gemini-carrier-only-part": {
+      "op": "all",
+      "items": [
+        {
+          "op": "equal",
+          "items": [
+            {
+              "op": "project",
+              "source": {
+                "op": "read",
+                "from": "item",
+                "path": ""
+              },
+              "keys": [
+                "thoughtSignature",
+                "thought",
+                "text"
+              ],
+              "policy": "exclude"
+            },
+            {
+              "op": "literal",
+              "value": {}
+            }
+          ]
+        },
+        {
+          "op": "any",
+          "items": [
+            {
+              "op": "not",
+              "source": {
+                "op": "exists",
+                "source": {
+                  "op": "read",
+                  "from": "item",
+                  "path": "/text"
+                }
+              }
+            },
+            {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "read",
+                  "from": "item",
+                  "path": "/text"
+                },
+                {
+                  "op": "literal",
+                  "value": ""
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
     "gemini-continuation-parts": {
       "op": "map",
       "source": {
@@ -25655,10 +25713,6 @@
       "body": {
         "op": "object",
         "fields": {
-          "thought": {
-            "op": "literal",
-            "value": true
-          },
           "text": {
             "op": "literal",
             "value": ""
@@ -50117,12 +50171,28 @@
                     }
                   },
                   "remove": {
-                    "region": "wire",
-                    "op": "capture_source",
-                    "source": {
-                      "op": "read",
-                      "from": "item",
-                      "path": ""
+                    "op": "if",
+                    "when": {
+                      "op": "ref",
+                      "ref": "is-gemini-carrier-only-part"
+                    },
+                    "then": {
+                      "region": "wire",
+                      "op": "capture_source",
+                      "source": {
+                        "op": "read",
+                        "from": "item",
+                        "path": ""
+                      }
+                    },
+                    "otherwise": {
+                      "region": "wire",
+                      "op": "capture_source",
+                      "source": {
+                        "op": "read",
+                        "from": "item",
+                        "path": "/thoughtSignature"
+                      }
                     }
                   }
                 }

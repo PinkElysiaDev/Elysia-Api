@@ -1045,3 +1045,290 @@ func TestAnthropicIngressResponsesEmptyEncryptedReasoningToolRoundtrip(t *testin
 		})
 	}
 }
+
+func TestChatIngressAnthropicSSEEmptyThinkingContinuationRoundtrip(t *testing.T) {
+	t.Parallel()
+	const (
+		emptyThinkingSig = "sig_claude_empty_thinking_v1"
+		turn1ReqBody     = `{"model":"group","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"low","messages":[{"role":"user","content":"Call audit_echo twice"}],"tools":[{"type":"function","function":{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}}]}`
+	)
+	s, _ := newProtocolAdminTestServer(t)
+	activateDiscoveryPresets(t, s)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream, ok := service.Pin(protocol.PresetAnthropicID)
+	if !ok {
+		t.Fatal("missing anthropic preset")
+	}
+
+	var calls atomic.Int32
+	var capturedTurn2Req string
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), protocol.ContinuationPrefix) {
+			t.Errorf("continuation carrier leaked upstream on call %d: %s", call, string(raw))
+		}
+		if call == 2 {
+			capturedTurn2Req = string(raw)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if call == 1 {
+			frames := []string{
+				`{"type":"message_start","message":{"id":"msg_empty_think_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}`,
+				`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+				fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, emptyThinkingSig),
+				`{"type":"content_block_stop","index":0}`,
+				`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_7","name":"audit_echo","input":{}}}`,
+				`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"value\":7}"}}`,
+				`{"type":"content_block_stop","index":1}`,
+				`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_8","name":"audit_echo","input":{}}}`,
+				`{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"value\":8}"}}`,
+				`{"type":"content_block_stop","index":2}`,
+				`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":30}}`,
+				`{"type":"message_stop"}`,
+			}
+			for _, f := range frames {
+				_, _ = io.WriteString(w, "data: "+f+"\n\n")
+			}
+			return
+		}
+		frames := []string{
+			`{"type":"message_start","message":{"id":"msg_empty_think_2","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":20,"output_tokens":1}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":4}}`,
+			`{"type":"message_stop"}`,
+		}
+		for _, f := range frames {
+			_, _ = io.WriteString(w, "data: "+f+"\n\n")
+		}
+	}))
+	defer provider.Close()
+	setupGatewayModel(t, s, upstream, provider.URL)
+	enableGatewayTestModelTools(t, s)
+
+	callChat := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/gateway/openai-chat-completions/v1/chat/completions", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer gateway-test-token")
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		serveTestHTTP(s.engine, rec, req)
+		return rec
+	}
+
+	first := callChat(turn1ReqBody)
+	if first.Code != http.StatusOK || first.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+		t.Fatalf("turn 1 failed: HTTP %d trailer=%q body=%s", first.Code, first.Result().Trailer.Get(gatewayStreamErrorTrailer), first.Body.String())
+	}
+	var carriers []string
+	for _, frame := range parseSSEDataFrames(first.Body.String()) {
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Continuation []string `json:"elysia_continuation"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := sonic.ConfigStd.Unmarshal([]byte(frame), &chunk); err != nil {
+			t.Fatal(err)
+		}
+		if len(chunk.Choices) > 0 && len(chunk.Choices[0].Delta.Continuation) > 0 {
+			carriers = append(carriers, chunk.Choices[0].Delta.Continuation...)
+		}
+	}
+	if len(carriers) == 0 {
+		t.Fatalf("expected elysia_continuation carrier in chat SSE response: %s", first.Body.String())
+	}
+	carriersJSON, err := sonic.ConfigStd.Marshal(carriers)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	turn2Body := fmt.Sprintf(`{"model":"group","stream":true,"stream_options":{"include_usage":true},"reasoning_effort":"low","messages":[{"role":"user","content":"Call audit_echo twice"},{"role":"assistant","content":"","elysia_continuation":%s,"tool_calls":[{"id":"toolu_7","type":"function","function":{"name":"audit_echo","arguments":"{\"value\":7}"}},{"id":"toolu_8","type":"function","function":{"name":"audit_echo","arguments":"{\"value\":8}"}}]},{"role":"tool","tool_call_id":"toolu_7","content":"{\"value\":7}"},{"role":"tool","tool_call_id":"toolu_8","content":"{\"value\":8}"}],"tools":[{"type":"function","function":{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}}]}`, string(carriersJSON))
+	second := callChat(turn2Body)
+	if second.Code != http.StatusOK || second.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+		t.Fatalf("turn 2 failed: HTTP %d trailer=%q body=%s", second.Code, second.Result().Trailer.Get(gatewayStreamErrorTrailer), second.Body.String())
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("expected 2 upstream calls, got %d", calls.Load())
+	}
+	if !strings.Contains(capturedTurn2Req, fmt.Sprintf(`"signature":%q`, emptyThinkingSig)) {
+		t.Fatalf("expected restored thinking signature %q in upstream turn 2 request, got: %s", emptyThinkingSig, capturedTurn2Req)
+	}
+	sigIdx := strings.Index(capturedTurn2Req, fmt.Sprintf(`"signature":%q`, emptyThinkingSig))
+	toolIdx := strings.Index(capturedTurn2Req, `"toolu_7"`)
+	if sigIdx == -1 || toolIdx == -1 || sigIdx > toolIdx {
+		t.Fatalf("expected restored thinking block before tool_use in upstream request: %s", capturedTurn2Req)
+	}
+}
+
+func TestGeminiIngressAnthropicSSEFoldedSignatureAndEmptyThinking(t *testing.T) {
+	t.Parallel()
+	const turn1ReqBody = `{"contents":[{"role":"user","parts":[{"text":"Call audit_echo"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":1024}},"tools":[{"functionDeclarations":[{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}]}`
+
+	for _, tc := range []struct {
+		name         string
+		thinkingText string
+		signature    string
+	}{
+		{name: "nonempty_thinking_folded_onto_functionCall", thinkingText: "planning tool call", signature: "sig_gemini_folded_v1"},
+		{name: "empty_thinking_folded_onto_functionCall", thinkingText: "", signature: "sig_gemini_empty_v1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _ := newProtocolAdminTestServer(t)
+			activateDiscoveryPresets(t, s)
+			service, err := s.protocolService()
+			if err != nil {
+				t.Fatal(err)
+			}
+			upstream, ok := service.Pin(protocol.PresetAnthropicID)
+			if !ok {
+				t.Fatal("missing anthropic preset")
+			}
+
+			var calls atomic.Int32
+			var capturedTurn2Req string
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				call := calls.Add(1)
+				raw, _ := io.ReadAll(r.Body)
+				if strings.Contains(string(raw), protocol.ContinuationPrefix) {
+					t.Errorf("continuation carrier leaked upstream on call %d: %s", call, string(raw))
+				}
+				if call == 2 {
+					capturedTurn2Req = string(raw)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				if call == 1 {
+					frames := []string{
+						`{"type":"message_start","message":{"id":"msg_gem_1","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":10,"output_tokens":1}}}`,
+						`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
+					}
+					if tc.thinkingText != "" {
+						frames = append(frames, fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":%q}}`, tc.thinkingText))
+					}
+					frames = append(frames,
+						fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, tc.signature),
+						`{"type":"content_block_stop","index":0}`,
+						`{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_g1","name":"audit_echo","input":{}}}`,
+						`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"value\":7}"}}`,
+						`{"type":"content_block_stop","index":1}`,
+						`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":20}}`,
+						`{"type":"message_stop"}`,
+					)
+					for _, f := range frames {
+						_, _ = io.WriteString(w, "data: "+f+"\n\n")
+					}
+					return
+				}
+				frames := []string{
+					`{"type":"message_start","message":{"id":"msg_gem_2","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":20,"output_tokens":1}}}`,
+					`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+					`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"all done"}}`,
+					`{"type":"content_block_stop","index":0}`,
+					`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":3}}`,
+					`{"type":"message_stop"}`,
+				}
+				for _, f := range frames {
+					_, _ = io.WriteString(w, "data: "+f+"\n\n")
+				}
+			}))
+			defer provider.Close()
+			setupGatewayModel(t, s, upstream, provider.URL)
+			enableGatewayTestModelTools(t, s)
+
+			callGemini := func(body string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodPost, "/gateway/google-generate-content/v1beta/models/group:streamGenerateContent?alt=sse", strings.NewReader(body))
+				req.Header.Set("Authorization", "Bearer gateway-test-token")
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				serveTestHTTP(s.engine, rec, req)
+				return rec
+			}
+
+			first := callGemini(turn1ReqBody)
+			if first.Code != http.StatusOK || first.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+				t.Fatalf("turn 1 failed: HTTP %d trailer=%q body=%s", first.Code, first.Result().Trailer.Get(gatewayStreamErrorTrailer), first.Body.String())
+			}
+
+			// Aggregate Gemini SSE parts the exact way protocol-audit / Gemini clients fold
+			// trailing empty-text thoughtSignature parts onto the preceding part.
+			type geminiPart struct {
+				Text             *string          `json:"text,omitempty"`
+				Thought          *bool            `json:"thought,omitempty"`
+				ThoughtSignature string           `json:"thoughtSignature,omitempty"`
+				FunctionCall     *json.RawMessage `json:"functionCall,omitempty"`
+			}
+			var assembled []geminiPart
+			for _, frame := range parseSSEDataFrames(first.Body.String()) {
+				var chunk struct {
+					Candidates []struct {
+						Content struct {
+							Parts []geminiPart `json:"parts"`
+						} `json:"content"`
+					} `json:"candidates"`
+				}
+				if err := sonic.ConfigStd.Unmarshal([]byte(frame), &chunk); err != nil {
+					t.Fatal(err)
+				}
+				if len(chunk.Candidates) == 0 {
+					continue
+				}
+				for _, part := range chunk.Candidates[0].Content.Parts {
+					isEmptyText := part.Text == nil || *part.Text == ""
+					if part.FunctionCall == nil && isEmptyText && part.ThoughtSignature != "" {
+						if len(assembled) == 0 {
+							t.Fatalf("carrier arrived with no preceding part: %s", frame)
+						}
+						prev := &assembled[len(assembled)-1]
+						if part.Thought != nil && (prev.Thought == nil || *part.Thought != *prev.Thought) {
+							t.Fatalf("carrier thought=%v disagrees with previous part thought=%v", *part.Thought, prev.Thought)
+						}
+						prev.ThoughtSignature = part.ThoughtSignature
+						continue
+					}
+					if part.FunctionCall == nil && isEmptyText && part.ThoughtSignature == "" {
+						continue
+					}
+					if part.Text != nil && part.FunctionCall == nil && len(assembled) > 0 {
+						prev := &assembled[len(assembled)-1]
+						prevThought := prev.Thought != nil && *prev.Thought
+						curThought := part.Thought != nil && *part.Thought
+						if prev.Text != nil && prev.FunctionCall == nil && prev.ThoughtSignature == "" && prevThought == curThought {
+							combined := *prev.Text + *part.Text
+							prev.Text = &combined
+							continue
+						}
+					}
+					assembled = append(assembled, part)
+				}
+			}
+			partsJSON, err := sonic.ConfigStd.Marshal(assembled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(partsJSON), protocol.ContinuationPrefix) {
+				t.Fatalf("expected folded continuation carrier in assembled Gemini parts: %s", string(partsJSON))
+			}
+
+			turn2Body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"Call audit_echo"}]},{"role":"model","parts":%s},{"role":"user","parts":[{"functionResponse":{"id":"toolu_g1","name":"audit_echo","response":{"value":7}}}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":1024}},"tools":[{"functionDeclarations":[{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}]}`, string(partsJSON))
+			second := callGemini(turn2Body)
+			if second.Code != http.StatusOK || second.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+				t.Fatalf("turn 2 failed: HTTP %d trailer=%q body=%s", second.Code, second.Result().Trailer.Get(gatewayStreamErrorTrailer), second.Body.String())
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("expected 2 upstream calls, got %d", calls.Load())
+			}
+			if !strings.Contains(capturedTurn2Req, fmt.Sprintf(`"signature":%q`, tc.signature)) {
+				t.Fatalf("expected restored signature %q in upstream turn 2 request, got: %s", tc.signature, capturedTurn2Req)
+			}
+			if !strings.Contains(capturedTurn2Req, `"toolu_g1"`) {
+				t.Fatalf("expected functionCall preserved after stripping folded thoughtSignature carrier, got: %s", capturedTurn2Req)
+			}
+		})
+	}
+}

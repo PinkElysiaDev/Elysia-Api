@@ -122,6 +122,12 @@ func hasSignificantReasoningPayload(node Node) bool {
 	return !node.Payload.IsZero() && !node.Payload.IsString("")
 }
 
+// HasVisibleReasoningPayload reports whether a reasoning node carries any
+// visible text or structured reasoning children that must match client history.
+func HasVisibleReasoningPayload(node Node) bool {
+	return hasSignificantReasoningPayload(node) || len(node.ReasoningContent) > 0 || len(node.Children) > 0
+}
+
 func normalizeContinuationReasoningPayload(node *Node) {
 	if node.Kind == ReasoningNode && !hasSignificantReasoningPayload(*node) {
 		node.Payload = Value{}
@@ -196,11 +202,27 @@ func HasSignature(node Node) bool {
 	return false
 }
 
+func validateContinuationTarget(record ContinuationRecord, owner string, scope Scope, target Identity) error {
+	if record.Owner != owner || !CheckScope(record.Scope, scope) || record.Protocol.Family != target.Family || record.Protocol.WireVersion != target.WireVersion {
+		return fmt.Errorf("continuation owner, account, model or protocol differs")
+	}
+	return nil
+}
+
+func appendContinuationResources(dst []Resource, src []Resource) []Resource {
+	for _, r := range src {
+		if IsContinuationResource(r) {
+			dst = append(dst, r)
+		}
+	}
+	return dst
+}
+
 // RestoreContinuation attaches only authenticated state to an unchanged owner.
 // Never replace visible client content with a stored "similar" reply.
 func RestoreContinuation(node *Node, record ContinuationRecord, owner string, scope Scope, target Identity) error {
-	if record.Owner != owner || !CheckScope(record.Scope, scope) || record.Protocol.Family != target.Family || record.Protocol.WireVersion != target.WireVersion {
-		return fmt.Errorf("continuation owner, account, model or protocol differs")
+	if err := validateContinuationTarget(record, owner, scope, target); err != nil {
+		return err
 	}
 	if ContinuationNodeDigest(*node) != record.Digest {
 		return fmt.Errorf("continuation content changed")
@@ -208,14 +230,36 @@ func RestoreContinuation(node *Node, record ContinuationRecord, owner string, sc
 	if HasContinuationState(*node) {
 		return nil
 	}
-	for _, r := range record.Node.Resources {
-		if IsContinuationResource(r) {
-			node.Resources = append(node.Resources, r)
-		}
-	}
+	node.Resources = appendContinuationResources(node.Resources, record.Node.Resources)
 	node.Source = record.Node.Source
 	node.Native = record.Node.Native
 	return nil
+}
+
+// RestoreEmptyReasoningContinuation reconstructs an authenticated opaque
+// reasoning node (carrying no visible text or children) when the client wire
+// protocol cannot represent an empty reasoning block on the wire.
+func RestoreEmptyReasoningContinuation(record ContinuationRecord, owner string, scope Scope, target Identity) (Node, error) {
+	if err := validateContinuationTarget(record, owner, scope, target); err != nil {
+		return Node{}, err
+	}
+	if record.Node.Kind != ReasoningNode || HasVisibleReasoningPayload(record.Node) {
+		return Node{}, fmt.Errorf("continuation requires an unchanged visible history node")
+	}
+	if ContinuationNodeDigest(record.Node) != record.Digest {
+		return Node{}, fmt.Errorf("continuation content changed")
+	}
+	resources := appendContinuationResources(nil, record.Node.Resources)
+	if len(resources) == 0 {
+		return Node{}, fmt.Errorf("continuation carries no protected state")
+	}
+	return Node{
+		Kind:          ReasoningNode,
+		ReasoningForm: record.Node.ReasoningForm,
+		Resources:     resources,
+		Source:        record.Node.Source,
+		Native:        record.Node.Native,
+	}, nil
 }
 
 // --- continuation_binding.go ---

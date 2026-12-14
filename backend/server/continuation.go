@@ -135,20 +135,20 @@ func (s *Server) restoreGatewayContinuation(ctx context.Context, g *gatewayConti
 	if g == nil {
 		return nil
 	}
-	if err := s.restoreContinuationRegions(ctx, g, slices.Values(request.Content), func(edit func(int, *protocol.Node) error) error {
-		for index := range request.Content {
-			if err := edit(index, &request.Content[index]); err != nil {
-				return err
-			}
-		}
-		return nil
-	}, tokens, history); err != nil {
+	if err := s.restoreContinuationRegions(ctx, g, &request.Content, tokens, history); err != nil {
 		return err
 	}
 	return request.AcceptContinuations(tokens)
 }
 
-func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayContinuation, nodes iter.Seq[protocol.Node], editRoots func(func(int, *protocol.Node) error) error, tokens []string, history *continuationHistory) error {
+type assistantTurnSpan struct {
+	parent     string
+	startIndex int
+	endIndex   int
+	isMessage  bool
+}
+
+func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayContinuation, content *[]protocol.Node, tokens []string, history *continuationHistory) error {
 	if !g.needsRecovery(tokens) {
 		return nil
 	}
@@ -174,7 +174,7 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 	if history == nil {
 		history = &continuationHistory{}
 	}
-	if err := history.prepareRegions(ctx, nodes); err != nil {
+	if err := history.prepareRegions(ctx, slices.Values(*content)); err != nil {
 		return err
 	}
 	parents := history.parents(g.codec)
@@ -240,7 +240,9 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 	parent := ""
 	ordinal := 0
 	inAssistant := false
-	if err := editRoots(func(index int, node *protocol.Node) error {
+	var turns []assistantTurnSpan
+	for index := range *content {
+		node := &(*content)[index]
 		var role string
 		_ = node.Role.Decode(&role)
 		if node.Kind == protocol.ToolCallNode || node.Kind == protocol.ReasoningNode {
@@ -248,15 +250,26 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 		}
 		if role != "assistant" {
 			inAssistant = false
-			return nil
+			continue
 		}
 		if !inAssistant {
 			parent = parents[index]
 			ordinal = 0
 			inAssistant = true
+			turns = append(turns, assistantTurnSpan{
+				parent:     parent,
+				startIndex: index,
+				endIndex:   index + 1,
+				isMessage:  node.Kind == protocol.MessageNode,
+			})
+		} else {
+			turns[len(turns)-1].endIndex = index + 1
 		}
-		return visit(node, history.nodes[index], parent, &ordinal)
-	}); err != nil {
+		if err := visit(node, history.nodes[index], parent, &ordinal); err != nil {
+			return err
+		}
+	}
+	if err := reinsertEmptyReasoningContinuations(g, content, turns, records, used); err != nil {
 		return err
 	}
 	for _, r := range records {
@@ -267,6 +280,62 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 	g.parent = parents[len(parents)-1]
 	history.parentDigest = g.parent
 	history.parentCodec = g.codec
+	return nil
+}
+
+// reinsertEmptyReasoningContinuations restores authenticated empty-payload
+// reasoning continuations (such as summarized thinking with signature only or
+// encrypted reasoning without visible text) when the client wire format could
+// not echo an empty reasoning block.
+func reinsertEmptyReasoningContinuations(g *gatewayContinuation, content *[]protocol.Node, turns []assistantTurnSpan, records []protocol.ContinuationRecord, used map[string]bool) error {
+	pendingByParent := map[string][]protocol.ContinuationRecord{}
+	for _, r := range records {
+		if used[r.ID] || r.Node.Kind != protocol.ReasoningNode || protocol.HasVisibleReasoningPayload(r.Node) {
+			continue
+		}
+		pendingByParent[r.Parent] = append(pendingByParent[r.Parent], r)
+	}
+	if len(pendingByParent) == 0 {
+		return nil
+	}
+	turnsByParent := map[string][]assistantTurnSpan{}
+	for _, turn := range turns {
+		turnsByParent[turn.parent] = append(turnsByParent[turn.parent], turn)
+	}
+	// Apply flat root insertions from right to left so earlier indices remain valid.
+	slices.SortFunc(turns, func(a, b assistantTurnSpan) int {
+		return b.startIndex - a.startIndex
+	})
+	for _, turn := range turns {
+		pending := pendingByParent[turn.parent]
+		if len(pending) == 0 {
+			continue
+		}
+		if len(turnsByParent[turn.parent]) > 1 {
+			return g.recoveryFailure("continuation association is ambiguous")
+		}
+		slices.SortFunc(pending, func(a, b protocol.ContinuationRecord) int {
+			return a.Ordinal - b.Ordinal
+		})
+		for _, r := range pending {
+			restored, err := protocol.RestoreEmptyReasoningContinuation(r, g.owner, g.scope, g.identity)
+			if err != nil {
+				return g.recoveryFailure(err.Error())
+			}
+			if turn.isMessage {
+				msg := &(*content)[turn.startIndex]
+				insertAt := min(max(r.Ordinal, 0), len(msg.Children))
+				msg.Children = slices.Insert(msg.Children, insertAt, restored)
+			} else {
+				insertAt := min(max(turn.startIndex+r.Ordinal, turn.startIndex), turn.endIndex)
+				*content = slices.Insert(*content, insertAt, restored)
+				turn.endIndex++
+			}
+			g.restored[r.Digest] = true
+			used[r.ID] = true
+		}
+		delete(pendingByParent, turn.parent)
+	}
 	return nil
 }
 
