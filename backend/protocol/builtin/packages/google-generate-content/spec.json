@@ -558,6 +558,15 @@
           "modelVersion": {
             "type": "string"
           },
+          "turnToken": {
+            "type": "string",
+            "nullable": true
+          },
+          "promptFeedback": {
+            "type": "object",
+            "allowUnknown": true,
+            "nullable": true
+          },
           "error": {
             "type": "object",
             "allowUnknown": true
@@ -2514,6 +2523,15 @@
           },
           "modelVersion": {
             "type": "string"
+          },
+          "turnToken": {
+            "type": "string",
+            "nullable": true
+          },
+          "promptFeedback": {
+            "type": "object",
+            "allowUnknown": true,
+            "nullable": true
           },
           "error": {
             "type": "object",

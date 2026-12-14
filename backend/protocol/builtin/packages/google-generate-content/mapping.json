@@ -11659,7 +11659,9 @@
                             "responseId",
                             "modelVersion",
                             "usageMetadata",
-                            "createTime"
+                            "createTime",
+                            "turnToken",
+                            "promptFeedback"
                           ],
                           "policy": "exclude"
                         },
@@ -13664,7 +13666,9 @@
             "path": ""
           },
           "keys": [
-            "createTime"
+            "createTime",
+            "turnToken",
+            "promptFeedback"
           ],
           "policy": "include"
         }
@@ -13919,7 +13923,9 @@
                   "candidates",
                   "usageMetadata",
                   "error",
-                  "createTime"
+                  "createTime",
+                  "turnToken",
+                  "promptFeedback"
                 ],
                 "policy": "exclude"
               },
@@ -22176,6 +22182,8 @@
         },
         "values": {
           "[\"gemini\",\"response\",\"createTime\"]": "string",
+          "[\"gemini\",\"response\",\"turnToken\"]": "string",
+          "[\"gemini\",\"response\",\"promptFeedback\"]": "object",
           "[\"gemini\",\"candidate\",\"finishMessage\"]": "string",
           "[\"gemini\",\"candidate\",\"avgLogprobs\"]": "number",
           "[\"gemini\",\"candidate\",\"logprobsResult\"]": "object",
@@ -47564,185 +47572,6 @@
               }
             ]
           }
-        },
-        {
-          "when": {
-            "op": "if",
-            "when": {
-              "op": "all",
-              "items": [
-                {
-                  "op": "present",
-                  "source": {
-                    "op": "read",
-                    "from": "input",
-                    "path": "/error"
-                  }
-                },
-                {
-                  "op": "present",
-                  "source": {
-                    "op": "read",
-                    "from": "input",
-                    "path": "/attributes"
-                  }
-                },
-                {
-                  "op": "not",
-                  "source": {
-                    "op": "all",
-                    "items": [
-                      {
-                        "op": "equal",
-                        "items": [
-                          {
-                            "op": "read",
-                            "from": "input",
-                            "path": "/source/family"
-                          },
-                          {
-                            "op": "literal",
-                            "value": "gemini"
-                          }
-                        ]
-                      },
-                      {
-                        "op": "equal",
-                        "items": [
-                          {
-                            "op": "read",
-                            "from": "input",
-                            "path": "/source/wireVersion"
-                          },
-                          {
-                            "op": "literal",
-                            "value": "v2"
-                          }
-                        ]
-                      }
-                    ]
-                  }
-                }
-              ]
-            },
-            "then": {
-              "op": "not",
-              "source": {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "filter",
-                    "source": {
-                      "op": "entries",
-                      "source": {
-                        "op": "read",
-                        "from": "input",
-                        "path": "/attributes"
-                      }
-                    },
-                    "when": {
-                      "op": "all",
-                      "items": [
-                        {
-                          "op": "has_prefix",
-                          "source": {
-                            "op": "read",
-                            "from": "item",
-                            "path": "/key"
-                          },
-                          "value": "wire:"
-                        },
-                        {
-                          "op": "not",
-                          "source": {
-                            "op": "equal",
-                            "items": [
-                              {
-                                "op": "read",
-                                "from": "item",
-                                "path": "/key"
-                              },
-                              {
-                                "op": "literal",
-                                "value": "wire:gemini"
-                              }
-                            ]
-                          }
-                        }
-                      ]
-                    }
-                  },
-                  {
-                    "op": "literal",
-                    "value": []
-                  }
-                ]
-              }
-            },
-            "otherwise": {
-              "op": "literal",
-              "value": false
-            }
-          },
-          "set": {
-            "/attributes": {
-              "op": "from_entries",
-              "policy": "reject",
-              "source": {
-                "op": "filter",
-                "source": {
-                  "op": "entries",
-                  "source": {
-                    "op": "read",
-                    "from": "input",
-                    "path": "/attributes"
-                  }
-                },
-                "when": {
-                  "op": "not",
-                  "source": {
-                    "op": "all",
-                    "items": [
-                      {
-                        "op": "has_prefix",
-                        "source": {
-                          "op": "read",
-                          "from": "item",
-                          "path": "/key"
-                        },
-                        "value": "wire:"
-                      },
-                      {
-                        "op": "not",
-                        "source": {
-                          "op": "equal",
-                          "items": [
-                            {
-                              "op": "read",
-                              "from": "item",
-                              "path": "/key"
-                            },
-                            {
-                              "op": "literal",
-                              "value": "wire:gemini"
-                            }
-                          ]
-                        }
-                      }
-                    ]
-                  }
-                }
-              }
-            }
-          },
-          "diagnostic": {
-            "kind": "degrade",
-            "path": "/attributes",
-            "reason": {
-              "op": "literal",
-              "value": "target omits source-specific error envelope fields"
-            }
-          }
         }
       ]
     },
@@ -48444,81 +48273,325 @@
               }
             ]
           }
-        },
+        }
+      ]
+    },
+    {
+      "id": "response-foreign-attributes",
+      "order": 221,
+      "enabled": true,
+      "phase": "response",
+      "steps": [
         {
           "when": {
             "op": "if",
             "when": {
-              "op": "all",
-              "items": [
-                {
-                  "op": "present",
+              "op": "present",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/attributes"
+              }
+            },
+            "then": {
+              "op": "not",
+              "source": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "filter",
+                    "source": {
+                      "op": "entries",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/attributes"
+                      }
+                    },
+                    "when": {
+                      "op": "all",
+                      "items": [
+                        {
+                          "op": "has_prefix",
+                          "source": {
+                            "op": "read",
+                            "from": "item",
+                            "path": "/key"
+                          },
+                          "value": "wire:"
+                        },
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "equal",
+                            "items": [
+                              {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              {
+                                "op": "literal",
+                                "value": "wire:gemini"
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": []
+                  }
+                ]
+              }
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "set": {
+            "/attributes": {
+              "op": "from_entries",
+              "policy": "reject",
+              "source": {
+                "op": "filter",
+                "source": {
+                  "op": "entries",
                   "source": {
                     "op": "read",
                     "from": "input",
-                    "path": "/response"
+                    "path": "/attributes"
                   }
                 },
-                {
+                "when": {
                   "op": "not",
                   "source": {
                     "op": "all",
                     "items": [
                       {
-                        "op": "equal",
-                        "items": [
-                          {
-                            "op": "read",
-                            "from": "input",
-                            "path": "/source/family"
-                          },
-                          {
-                            "op": "literal",
-                            "value": "gemini"
-                          }
-                        ]
+                        "op": "has_prefix",
+                        "source": {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/key"
+                        },
+                        "value": "wire:"
                       },
                       {
-                        "op": "equal",
-                        "items": [
-                          {
-                            "op": "read",
-                            "from": "input",
-                            "path": "/source/wireVersion"
-                          },
-                          {
-                            "op": "literal",
-                            "value": "v2"
-                          }
-                        ]
+                        "op": "not",
+                        "source": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "read",
+                              "from": "item",
+                              "path": "/key"
+                            },
+                            {
+                              "op": "literal",
+                              "value": "wire:gemini"
+                            }
+                          ]
+                        }
                       }
                     ]
                   }
                 }
-              ]
+              }
+            }
+          },
+          "diagnostic": {
+            "kind": "degrade",
+            "path": "/attributes",
+            "reason": {
+              "op": "literal",
+              "value": "target omits source-specific response extension fields"
+            }
+          }
+        },
+        {
+          "each": {
+            "select": "node",
+            "pathBinding": "node-path",
+            "steps": [
+              {
+                "when": {
+                  "op": "if",
+                  "when": {
+                    "op": "present",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/attributes"
+                    }
+                  },
+                  "then": {
+                    "op": "not",
+                    "source": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "filter",
+                          "source": {
+                            "op": "entries",
+                            "source": {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/attributes"
+                            }
+                          },
+                          "when": {
+                            "op": "all",
+                            "items": [
+                              {
+                                "op": "has_prefix",
+                                "source": {
+                                  "op": "read",
+                                  "from": "item",
+                                  "path": "/key"
+                                },
+                                "value": "wire:"
+                              },
+                              {
+                                "op": "not",
+                                "source": {
+                                  "op": "equal",
+                                  "items": [
+                                    {
+                                      "op": "read",
+                                      "from": "item",
+                                      "path": "/key"
+                                    },
+                                    {
+                                      "op": "literal",
+                                      "value": "wire:gemini"
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "op": "literal",
+                          "value": []
+                        }
+                      ]
+                    }
+                  },
+                  "otherwise": {
+                    "op": "literal",
+                    "value": false
+                  }
+                },
+                "set": {
+                  "/attributes": {
+                    "op": "from_entries",
+                    "policy": "reject",
+                    "source": {
+                      "op": "filter",
+                      "source": {
+                        "op": "entries",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/attributes"
+                        }
+                      },
+                      "when": {
+                        "op": "not",
+                        "source": {
+                          "op": "all",
+                          "items": [
+                            {
+                              "op": "has_prefix",
+                              "source": {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              "value": "wire:"
+                            },
+                            {
+                              "op": "not",
+                              "source": {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/key"
+                                  },
+                                  {
+                                    "op": "literal",
+                                    "value": "wire:gemini"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "node-path",
+                      "path": ""
+                    },
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "attributes"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target omits source-specific node extension fields"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-foreign-attributes",
+      "order": 221,
+      "enabled": true,
+      "phase": "event",
+      "steps": [
+        {
+          "when": {
+            "op": "if",
+            "when": {
+              "op": "present",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/response"
+              }
             },
             "then": {
               "op": "if",
               "when": {
-                "op": "all",
-                "items": [
-                  {
-                    "op": "present",
-                    "source": {
-                      "op": "read",
-                      "from": "input",
-                      "path": "/response/error"
-                    }
-                  },
-                  {
-                    "op": "present",
-                    "source": {
-                      "op": "read",
-                      "from": "input",
-                      "path": "/response/attributes"
-                    }
-                  }
-                ]
+                "op": "present",
+                "source": {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/response/attributes"
+                }
               },
               "then": {
                 "op": "not",
@@ -48640,8 +48713,160 @@
             "path": "/response/attributes",
             "reason": {
               "op": "literal",
-              "value": "target omits source-specific error envelope fields"
+              "value": "target omits source-specific response extension fields"
             }
+          }
+        },
+        {
+          "each": {
+            "select": "node",
+            "pathBinding": "node-path",
+            "steps": [
+              {
+                "when": {
+                  "op": "if",
+                  "when": {
+                    "op": "present",
+                    "source": {
+                      "op": "read",
+                      "from": "input",
+                      "path": "/attributes"
+                    }
+                  },
+                  "then": {
+                    "op": "not",
+                    "source": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "filter",
+                          "source": {
+                            "op": "entries",
+                            "source": {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/attributes"
+                            }
+                          },
+                          "when": {
+                            "op": "all",
+                            "items": [
+                              {
+                                "op": "has_prefix",
+                                "source": {
+                                  "op": "read",
+                                  "from": "item",
+                                  "path": "/key"
+                                },
+                                "value": "wire:"
+                              },
+                              {
+                                "op": "not",
+                                "source": {
+                                  "op": "equal",
+                                  "items": [
+                                    {
+                                      "op": "read",
+                                      "from": "item",
+                                      "path": "/key"
+                                    },
+                                    {
+                                      "op": "literal",
+                                      "value": "wire:gemini"
+                                    }
+                                  ]
+                                }
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "op": "literal",
+                          "value": []
+                        }
+                      ]
+                    }
+                  },
+                  "otherwise": {
+                    "op": "literal",
+                    "value": false
+                  }
+                },
+                "set": {
+                  "/attributes": {
+                    "op": "from_entries",
+                    "policy": "reject",
+                    "source": {
+                      "op": "filter",
+                      "source": {
+                        "op": "entries",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/attributes"
+                        }
+                      },
+                      "when": {
+                        "op": "not",
+                        "source": {
+                          "op": "all",
+                          "items": [
+                            {
+                              "op": "has_prefix",
+                              "source": {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/key"
+                              },
+                              "value": "wire:"
+                            },
+                            {
+                              "op": "not",
+                              "source": {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/key"
+                                  },
+                                  {
+                                    "op": "literal",
+                                    "value": "wire:gemini"
+                                  }
+                                ]
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "node-path",
+                      "path": ""
+                    },
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "attributes"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target omits source-specific node extension fields"
+                  }
+                }
+              }
+            ]
           }
         }
       ]

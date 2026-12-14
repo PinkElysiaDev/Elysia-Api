@@ -1085,6 +1085,11 @@ func partitionContent(input []Node, selected []bool, start int) []Node {
 // --- core_control_node.go ---
 
 func compileNodeControlSetter(path string) (func(any, JSONOutput, *valueReader) error, JSONType, error) {
+	if path == "/attributes" {
+		return func(document any, output JSONOutput, reader *valueReader) error {
+			return replaceControlObject(output, &document.(*Node).Attributes, reader)
+		}, ObjectType, nil
+	}
 	var selectField func(*Node) *Value
 	switch path {
 	case "/id":
@@ -1094,7 +1099,7 @@ func compileNodeControlSetter(path string) (func(any, JSONOutput, *valueReader) 
 	case "/payload":
 		selectField = func(node *Node) *Value { return &node.Payload }
 	default:
-		return nil, "", fmt.Errorf("node controls can update only id, status or payload")
+		return nil, "", fmt.Errorf("node controls can update only id, status, payload or attributes")
 	}
 	return func(document any, output JSONOutput, reader *valueReader) error {
 		return replaceControlValue(output, selectField(document.(*Node)), reader)

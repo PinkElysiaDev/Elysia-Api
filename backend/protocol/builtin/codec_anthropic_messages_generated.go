@@ -38,7 +38,7 @@ var nativeAnthropicMessagesStreamCfg = p.NativeAnthropicStreamConfig{
 
 func init() {
 	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:             "f5e9025d92c05291a0804d1d843448f9435f9a0f7a5b0d2f5fb250b8893cb58a",
+		PackageHash:             "77ee04b2c0589b005ed1f467a77cbbe73feb44cd3b9f55fc4fabad1614de77a3",
 		ProtocolID:              "anthropic-messages",
 		ContinuationMarker:      "signature",
 		SameProtocolPassthrough: true,

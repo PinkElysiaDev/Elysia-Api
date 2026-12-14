@@ -1228,3 +1228,203 @@ func TestNativeCodecSpecAndMappingContracts(t *testing.T) {
 		}
 	})
 }
+
+func TestForeignWireAttributesDegradedInCompatibleAndRejectedInStrict(t *testing.T) {
+	ctx := t.Context()
+	chat := compileBuiltinForTest(t, "openai-chat-completions")
+	responses := compileBuiltinForTest(t, "openai-responses")
+	anthropic := compileBuiltinForTest(t, "anthropic-messages")
+	gemini := compileBuiltinForTest(t, "google-generate-content")
+
+	responsesWithExtra := []byte(`{
+		"id":"resp_ext_1",
+		"object":"response",
+		"status":"completed",
+		"model":"gpt-6.1-sol",
+		"created_at":1797226696,
+		"service_tier":"priority",
+		"service_tier_source":"gateway_dispatch",
+		"output":[{
+			"type":"function_call",
+			"id":"fc_1",
+			"call_id":"call_1",
+			"name":"audit_echo",
+			"arguments":"{\"value\":7}",
+			"status":"completed",
+			"encrypted_function_args":[]
+		}],
+		"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}
+	}`)
+
+	for _, ingress := range []*p.Compiled{chat, anthropic, gemini} {
+		t.Run("compatible_responses_to_"+ingress.Identity().DefinitionID, func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(ingress, responses)
+			conv, err := p.ResolveConversionForPair(ingress, responses, policy)
+			if err != nil {
+				t.Fatalf("ResolveConversionForPair: %v", err)
+			}
+			decoded, err := responses.DecodeResponse(ctx, responsesWithExtra, p.EvaluationContext{})
+			if err != nil {
+				t.Fatalf("DecodeResponse: %v", err)
+			}
+			sink := &p.DiagnosticSink{}
+			route := p.ConversionContext{Source: responses.Identity(), Target: ingress.Identity(), Operation: "generate", Transport: p.HTTPJSON}
+			converted, err := conv.Response(ctx, decoded, route, sink)
+			if err != nil {
+				t.Fatalf("Response compatible: %v", err)
+			}
+			if _, err := ingress.EncodeResponse(ctx, converted, p.EvaluationContext{}); err != nil {
+				t.Fatalf("EncodeResponse compatible: %v", err)
+			}
+			hasForeignAttrDiag := false
+			for _, issue := range sink.Issues() {
+				if issue.RuleID == "response-foreign-attributes" {
+					hasForeignAttrDiag = true
+					break
+				}
+			}
+			if !hasForeignAttrDiag {
+				t.Fatalf("expected response-foreign-attributes diagnostic, got %+v", sink.Issues())
+			}
+		})
+
+		t.Run("strict_responses_to_"+ingress.Identity().DefinitionID, func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(ingress, responses)
+			policy.Mode = "strict"
+			conv, err := p.ResolveConversionForPair(ingress, responses, policy)
+			if err != nil {
+				t.Fatalf("ResolveConversionForPair: %v", err)
+			}
+			decoded, err := responses.DecodeResponse(ctx, responsesWithExtra, p.EvaluationContext{})
+			if err != nil {
+				t.Fatalf("DecodeResponse: %v", err)
+			}
+			sink := &p.DiagnosticSink{}
+			route := p.ConversionContext{Source: responses.Identity(), Target: ingress.Identity(), Operation: "generate", Transport: p.HTTPJSON}
+			if _, err := conv.Response(ctx, decoded, route, sink); err == nil {
+				t.Fatalf("expected strict rejection for foreign wire attributes targeting %s", ingress.Identity().DefinitionID)
+			}
+		})
+	}
+}
+
+func TestGeminiTurnTokenAndPromptFeedbackHandling(t *testing.T) {
+	ctx := t.Context()
+	chat := compileBuiltinForTest(t, "openai-chat-completions")
+	responses := compileBuiltinForTest(t, "openai-responses")
+	anthropic := compileBuiltinForTest(t, "anthropic-messages")
+	gemini := compileBuiltinForTest(t, "google-generate-content")
+
+	geminiResp := []byte(`{
+		"responseId":"resp_g_1",
+		"modelVersion":"gemini-3.8-flash",
+		"promptFeedback":{"blockReason":"","safetyRatings":null},
+		"turnToken":"v1_turn_abc",
+		"candidates":[{
+			"index":0,
+			"finishReason":"STOP",
+			"content":{"role":"model","parts":[{"text":"hello"}]}
+		}],
+		"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}
+	}`)
+
+	t.Run("same_protocol_json_preserves_turnToken_and_promptFeedback", func(t *testing.T) {
+		decoded, err := gemini.DecodeResponse(ctx, geminiResp, p.EvaluationContext{})
+		if err != nil {
+			t.Fatalf("DecodeResponse: %v", err)
+		}
+		encoded, err := gemini.EncodeResponse(ctx, decoded, p.EvaluationContext{})
+		if err != nil {
+			t.Fatalf("EncodeResponse: %v", err)
+		}
+		raw := string(encoded)
+		if !strings.Contains(raw, `"turnToken":"v1_turn_abc"`) || !strings.Contains(raw, `"promptFeedback"`) {
+			t.Fatalf("expected turnToken and promptFeedback preserved, got %s", raw)
+		}
+	})
+
+	opOpts, err := (p.EvaluationContext{Scope: p.Scope{Model: "gemini-3.8-flash"}}).WithOperation("req-gemini-meta", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ingress := range []*p.Compiled{chat, responses, anthropic} {
+		t.Run("cross_protocol_json_to_"+ingress.Identity().DefinitionID, func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(ingress, gemini)
+			conv, err := p.ResolveConversionForPair(ingress, gemini, policy)
+			if err != nil {
+				t.Fatalf("ResolveConversionForPair: %v", err)
+			}
+			decoded, err := gemini.DecodeResponse(ctx, geminiResp, opOpts)
+			if err != nil {
+				t.Fatalf("DecodeResponse: %v", err)
+			}
+			route := (p.ConversionContext{Source: gemini.Identity(), Target: ingress.Identity(), Operation: "generate", Transport: p.HTTPJSON}).WithOperation(opOpts)
+			converted, err := conv.Response(ctx, decoded, route, &p.DiagnosticSink{})
+			if err != nil {
+				t.Fatalf("Response: %v", err)
+			}
+			if _, err := ingress.EncodeResponse(ctx, converted, opOpts); err != nil {
+				t.Fatalf("EncodeResponse: %v", err)
+			}
+		})
+	}
+
+	geminiChunk := mustVal(t, `{
+		"responseId":"resp_g_sse_1",
+		"modelVersion":"gemini-3.8-flash",
+		"turnToken":"v1_sse_token",
+		"candidates":[{
+			"index":0,
+			"finishReason":"STOP",
+			"content":{"role":"model","parts":[{"text":"hi"}]}
+		}],
+		"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}
+	}`)
+
+	for _, ingress := range []*p.Compiled{gemini, chat, responses, anthropic} {
+		t.Run("sse_turnToken_to_"+ingress.Identity().DefinitionID, func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(ingress, gemini)
+			conv, err := p.ResolveConversionForPair(ingress, gemini, policy)
+			if err != nil {
+				t.Fatalf("ResolveConversionForPair: %v", err)
+			}
+			decodeOpts := opOpts
+			decodeOpts.State = p.NewEvaluationState()
+			encodeOpts := opOpts
+			encodeOpts.State = p.NewEvaluationState()
+			if out, err := ingress.NewWireStreamValidation(encodeOpts.Scope); err == nil && out != nil {
+				defer out.Release()
+				encodeOpts = encodeOpts.WithOutputStream(out)
+			}
+			frame, err := gemini.DecodeFrame(ctx, geminiChunk, decodeOpts)
+			if err != nil {
+				t.Fatalf("DecodeFrame: %v", err)
+			}
+			route := (p.ConversionContext{Source: gemini.Identity(), Target: ingress.Identity(), Operation: "generate", Transport: p.SSE}).WithOperation(opOpts)
+			route, err = conv.WithFrameUsage(route, frame.Events)
+			if err != nil {
+				t.Fatalf("WithFrameUsage: %v", err)
+			}
+			encodeOpts = encodeOpts.WithConversion(conv, route)
+			convertedFrame := &p.EventFrame{Events: make([]p.Event, 0, len(frame.Events))}
+			for _, ev := range frame.Events {
+				next, err := conv.Event(ctx, ev, route, &p.DiagnosticSink{})
+				if err != nil {
+					t.Fatalf("Event: %v", err)
+				}
+				convertedFrame.Events = append(convertedFrame.Events, next)
+			}
+			frames, err := ingress.EncodeFrame(ctx, convertedFrame, encodeOpts)
+			if err != nil {
+				t.Fatalf("EncodeFrame: %v", err)
+			}
+			var combined strings.Builder
+			for _, f := range frames {
+				combined.WriteString(f.JSONString())
+			}
+			if ingress == gemini && !strings.Contains(combined.String(), `"turnToken":"v1_sse_token"`) {
+				t.Fatalf("same-protocol Gemini SSE dropped turnToken: %s", combined.String())
+			}
+		})
+	}
+}
