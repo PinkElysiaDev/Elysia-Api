@@ -1428,3 +1428,63 @@ func TestGeminiTurnTokenAndPromptFeedbackHandling(t *testing.T) {
 		})
 	}
 }
+
+func TestGeminiParallelIdlessSameNameToolCallsFIFOLinking(t *testing.T) {
+	ctx := t.Context()
+	gemini := compileBuiltinForTest(t, "google-generate-content")
+	opOpts, err := (p.EvaluationContext{Scope: p.Scope{Model: "gemini-3.8-flash"}}).WithOperation("req-gemini-fifo", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	validReq := []byte(`{
+		"contents":[
+			{"role":"user","parts":[{"text":"call audit_echo twice"}]},
+			{"role":"model","parts":[
+				{"functionCall":{"name":"audit_echo","args":{"value":7}}},
+				{"functionCall":{"name":"audit_echo","args":{"value":8}}}
+			]},
+			{"role":"user","parts":[
+				{"functionResponse":{"name":"audit_echo","response":{"value":7,"marker":"M7"}}},
+				{"functionResponse":{"name":"audit_echo","response":{"value":8,"marker":"M8"}}}
+			]}
+		],
+		"tools":[{"functionDeclarations":[{"name":"audit_echo","description":"echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}]
+	}`)
+
+	decoded, err := gemini.DecodeRequest(ctx, validReq, opOpts)
+	if err != nil {
+		t.Fatalf("DecodeRequest parallel idless same-name calls: %v", err)
+	}
+	if len(decoded.Content) != 3 {
+		t.Fatalf("len(decoded.Content) = %d, want 3", len(decoded.Content))
+	}
+	calls := decoded.Content[1].Children
+	results := decoded.Content[2].Children
+	if len(calls) != 2 || len(results) != 2 {
+		t.Fatalf("calls=%d results=%d, want 2/2", len(calls), len(results))
+	}
+	if calls[0].CallID.JSONString() == calls[1].CallID.JSONString() {
+		t.Fatalf("parallel calls must receive distinct call IDs: %s", calls[0].CallID.JSONString())
+	}
+	if results[0].CallID.JSONString() != calls[0].CallID.JSONString() || results[1].CallID.JSONString() != calls[1].CallID.JSONString() {
+		t.Fatalf("FIFO call ID linking mismatch: calls=(%s,%s) results=(%s,%s)",
+			calls[0].CallID.JSONString(), calls[1].CallID.JSONString(),
+			results[0].CallID.JSONString(), results[1].CallID.JSONString())
+	}
+
+	extraResultReq := []byte(`{
+		"contents":[
+			{"role":"user","parts":[{"text":"call audit_echo once"}]},
+			{"role":"model","parts":[{"functionCall":{"name":"audit_echo","args":{"value":7}}}]},
+			{"role":"user","parts":[
+				{"functionResponse":{"name":"audit_echo","response":{"value":7}}},
+				{"functionResponse":{"name":"audit_echo","response":{"value":8}}}
+			]}
+		],
+		"tools":[{"functionDeclarations":[{"name":"audit_echo","description":"echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}]
+	}`)
+	if _, err := gemini.DecodeRequest(ctx, extraResultReq, opOpts); err == nil {
+		t.Fatalf("expected invalid_association when functionResponse count exceeds pending idless calls")
+	}
+}

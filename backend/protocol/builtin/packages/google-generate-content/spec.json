@@ -4890,7 +4890,7 @@
         "op": "ref",
         "ref": "request-tool-records"
       },
-      "policy": "unique_group"
+      "policy": "fifo_group"
     },
     "has-unique-safety-categories": {
       "op": "with_index",

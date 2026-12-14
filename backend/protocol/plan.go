@@ -1720,13 +1720,22 @@ type linkDefinition struct {
 	isConsumed  bool
 }
 
+func removeLinkFromGroup(pending []*linkDefinition, target *linkDefinition) []*linkDefinition {
+	for index, entry := range pending {
+		if entry == target {
+			return append(pending[:index], pending[index+1:]...)
+		}
+	}
+	return pending
+}
+
 func (expression *expressionOperands) checkPlannedLinks(state evaluation, input plannedOutput) (plannedOutput, error) {
 	records, err := newScalarArrayReader(input.output)
 	if err != nil {
 		return plannedOutput{}, err
 	}
 	byKey := make(map[string]*linkDefinition)
-	byGroup := make(map[string]map[*linkDefinition]struct{})
+	byGroup := make(map[string][]*linkDefinition)
 	var definitions []*linkDefinition
 	retainedBytes, pendingCount := 0, 0
 	for value, more := records.next(); more; value, more = records.next() {
@@ -1762,21 +1771,22 @@ func (expression *expressionOperands) checkPlannedLinks(state evaluation, input 
 				byKey[record.key] = definition
 			}
 			if record.group != "" {
-				if byGroup[record.group] == nil {
-					byGroup[record.group] = make(map[*linkDefinition]struct{})
-				}
-				byGroup[record.group][definition] = struct{}{}
+				byGroup[record.group] = append(byGroup[record.group], definition)
 			}
 			continue
 		}
 		definition := byKey[record.key]
 		if record.key == "" {
 			pending := byGroup[record.group]
-			if len(pending) != 1 {
-				return plannedOutput{}, linkFailure(record.path, "link group must identify exactly one pending definition", nil)
-			}
-			for entry := range pending {
-				definition = entry
+			if expression.policy == "fifo_group" {
+				if len(pending) > 0 {
+					definition = pending[0]
+				}
+			} else {
+				if len(pending) != 1 {
+					return plannedOutput{}, linkFailure(record.path, "link group must identify exactly one pending definition", nil)
+				}
+				definition = pending[0]
 			}
 		}
 		if definition == nil {
@@ -1788,7 +1798,7 @@ func (expression *expressionOperands) checkPlannedLinks(state evaluation, input 
 		definition.isConsumed = true
 		pendingCount--
 		if definition.group != "" {
-			delete(byGroup[definition.group], definition)
+			byGroup[definition.group] = removeLinkFromGroup(byGroup[definition.group], definition)
 		}
 	}
 	if expression.isRequired && pendingCount != 0 {

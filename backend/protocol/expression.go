@@ -632,8 +632,8 @@ func checkCompiledExpression(expression *compiledExpression, source Expression) 
 	}
 	switch expression.op {
 	case "check_links":
-		if !isAssignable(expression.source.result, ArrayType) || !slices.Contains([]string{"key", "unique_group"}, expression.policy) {
-			return fail("check_links requires an ordered record array and key or unique_group policy")
+		if !isAssignable(expression.source.result, ArrayType) || !slices.Contains([]string{"key", "unique_group", "fifo_group"}, expression.policy) {
+			return fail("check_links requires an ordered record array and key, unique_group or fifo_group policy")
 		}
 	case "check_usage":
 		if !isAssignable(expression.source.result, ObjectType) && expression.source.result != NullType {

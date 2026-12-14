@@ -4479,7 +4479,8 @@
                         "otherwise": {
                           "op": "if",
                           "when": {
-                            "op": "equal",
+                            "op": "integer",
+                            "operation": "gt",
                             "items": [
                               {
                                 "op": "length",
@@ -4492,7 +4493,7 @@
                               },
                               {
                                 "op": "literal",
-                                "value": 1
+                                "value": 0
                               }
                             ]
                           },
@@ -4505,7 +4506,7 @@
                           "otherwise": {
                             "op": "reject",
                             "path": "/functionResponse",
-                            "reason": "an idless tool result requires one unconsumed call with the same name",
+                            "reason": "an idless tool result requires at least one unconsumed call with the same name",
                             "diagnostic": {
                               "code": "invalid_association",
                               "stage": "wire"
