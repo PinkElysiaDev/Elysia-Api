@@ -540,15 +540,27 @@
     "read-chat-stream-created": {
       "op": "if",
       "when": {
-        "op": "exists",
-        "source": {
-          "op": "read",
-          "path": "/response/attributes/created_at"
-        }
+        "op": "all",
+        "items": [
+          {
+            "op": "read",
+            "from": "state",
+            "path": "/createdSynthesized"
+          },
+          {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "state",
+              "path": "/attributes/created_at"
+            }
+          }
+        ]
       },
       "then": {
         "op": "read",
-        "path": "/response/attributes/created_at"
+        "from": "state",
+        "path": "/attributes/created_at"
       },
       "otherwise": {
         "op": "if",
@@ -556,19 +568,33 @@
           "op": "exists",
           "source": {
             "op": "read",
-            "from": "state",
-            "path": "/attributes/created_at"
+            "path": "/response/attributes/created_at"
           }
         },
         "then": {
           "op": "read",
-          "from": "state",
-          "path": "/attributes/created_at"
+          "path": "/response/attributes/created_at"
         },
         "otherwise": {
-          "op": "read",
-          "from": "runtime",
-          "path": "/operation/startedAt"
+          "op": "if",
+          "when": {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "state",
+              "path": "/attributes/created_at"
+            }
+          },
+          "then": {
+            "op": "read",
+            "from": "state",
+            "path": "/attributes/created_at"
+          },
+          "otherwise": {
+            "op": "read",
+            "from": "runtime",
+            "path": "/operation/startedAt"
+          }
         }
       }
     },
@@ -33959,6 +33985,72 @@
             ]
           }
         },
+        "createdSynthesized": {
+          "schema": {
+            "type": "boolean"
+          },
+          "initial": false,
+          "update": {
+            "op": "any",
+            "items": [
+              {
+                "op": "read",
+                "from": "state",
+                "path": "/createdSynthesized"
+              },
+              {
+                "op": "all",
+                "items": [
+                  {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "read",
+                        "path": "/type"
+                      },
+                      {
+                        "op": "literal",
+                        "value": "response.started"
+                      }
+                    ]
+                  },
+                  {
+                    "op": "not",
+                    "source": {
+                      "op": "exists",
+                      "source": {
+                        "op": "read",
+                        "from": "state",
+                        "path": "/attributes/created_at"
+                      }
+                    }
+                  },
+                  {
+                    "op": "exists",
+                    "source": {
+                      "op": "read",
+                      "path": "/response/attributes/created_at"
+                    }
+                  },
+                  {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "read",
+                        "path": "/response/attributes/created_at"
+                      },
+                      {
+                        "op": "read",
+                        "from": "runtime",
+                        "path": "/operation/startedAt"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
         "usage": {
           "schema": {
             "type": "any"
@@ -35773,6 +35865,58 @@
           "diagnostic": {
             "code": "unsupported_capability",
             "stage": "evaluate"
+          }
+        },
+        {
+          "id": "synthesized-created-retained",
+          "kind": "warn",
+          "path": "/response/attributes/created_at",
+          "when": {
+            "op": "all",
+            "items": [
+              {
+                "op": "read",
+                "from": "state",
+                "path": "/createdSynthesized"
+              },
+              {
+                "op": "exists",
+                "source": {
+                  "op": "read",
+                  "from": "state",
+                  "path": "/attributes/created_at"
+                }
+              },
+              {
+                "op": "exists",
+                "source": {
+                  "op": "read",
+                  "path": "/response/attributes/created_at"
+                }
+              },
+              {
+                "op": "not",
+                "source": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "path": "/response/attributes/created_at"
+                    },
+                    {
+                      "op": "read",
+                      "from": "state",
+                      "path": "/attributes/created_at"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "reason": "retained the synthesized stream creation timestamp after a later frame supplied a different created_at",
+          "diagnostic": {
+            "code": "upstream_contract_violation",
+            "stage": "wire"
           }
         }
       ],

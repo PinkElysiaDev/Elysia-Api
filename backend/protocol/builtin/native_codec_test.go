@@ -1521,3 +1521,192 @@ func TestResponsesSSESkipsCodexRateLimitsTelemetry(t *testing.T) {
 		}
 	}
 }
+
+func runSSEConversionPipeline(t *testing.T, ingress, upstream *p.Compiled, policy p.ConversionPolicy, opOpts p.EvaluationContext, rawFrames []string, clientModel string) ([]string, *p.DiagnosticSink, error) {
+	t.Helper()
+	ctx := t.Context()
+	conv, err := p.ResolveConversionForPair(ingress, upstream, policy)
+	if err != nil {
+		return nil, nil, err
+	}
+	decodeOpts := opOpts
+	decodeOpts.State = p.NewEvaluationState()
+	sink := &p.DiagnosticSink{}
+	encodeOpts := opOpts
+	encodeOpts.State = p.NewEvaluationState()
+	encodeOpts.Diagnostics = sink
+	out, err := ingress.NewWireStreamValidation(encodeOpts.Scope)
+	if err != nil {
+		return nil, sink, err
+	}
+	if out != nil {
+		defer out.Release()
+		encodeOpts = encodeOpts.WithOutputStream(out)
+	}
+	inVal, err := upstream.NewWireInputStreamValidation(decodeOpts.Scope)
+	if err != nil {
+		return nil, sink, err
+	}
+	if inVal != nil {
+		defer inVal.Release()
+	}
+	replay, err := p.NewEventReplay(ingress.Target(p.EncodeEvent, opOpts.Scope), ingress.ResourceLimits())
+	if err != nil {
+		return nil, sink, err
+	}
+	defer replay.Release()
+	baseRoute := (p.ConversionContext{Source: upstream.Identity(), Target: ingress.Identity(), Operation: "generate", Transport: p.SSE, Model: opOpts.Scope.Model}).WithOperation(opOpts)
+	encodeOpts = encodeOpts.WithConversion(conv, baseRoute)
+
+	var emitted []string
+	for _, raw := range rawFrames {
+		wireVal := mustVal(t, raw)
+		var decoded *p.EventFrame
+		if inVal != nil {
+			decoded, err = inVal.DecodeFrame(ctx, wireVal, decodeOpts)
+		} else {
+			decoded, err = upstream.DecodeFrame(ctx, wireVal, decodeOpts)
+		}
+		if err != nil {
+			return emitted, sink, err
+		}
+		if len(decoded.Events) == 0 {
+			continue
+		}
+		route, err := conv.WithFrameUsage(baseRoute, decoded.Events)
+		if err != nil {
+			return emitted, sink, err
+		}
+		convertedEvents := make([]p.Event, 0, len(decoded.Events))
+		for idx, ev := range decoded.Events {
+			next, err := conv.Event(ctx, ev, route, sink)
+			if err != nil {
+				return emitted, sink, err
+			}
+			if clientModel != "" && next.Response != nil && !next.Response.Model.IsZero() {
+				aliased := *next.Response
+				aliased.Model = p.StringValue(clientModel)
+				next.Response = &aliased
+			}
+			keep, err := decoded.ConsumeEvent(replay, idx, next)
+			if err != nil {
+				return emitted, sink, err
+			}
+			if keep {
+				convertedEvents = append(convertedEvents, next)
+			}
+		}
+		outFrames, err := ingress.EncodeConvertedFrame(ctx, decoded, convertedEvents, encodeOpts)
+		if err != nil {
+			return emitted, sink, err
+		}
+		for _, frame := range outFrames {
+			if out != nil {
+				if err := out.ConsumeTransformed(ctx, frame, frame, encodeOpts); err != nil {
+					return emitted, sink, err
+				}
+				if err := out.CommitDelivery(); err != nil {
+					return emitted, sink, err
+				}
+			}
+			emitted = append(emitted, frame.JSONString())
+		}
+	}
+	if err := replay.Finish(); err != nil {
+		return emitted, sink, err
+	}
+	tail, err := ingress.FinishEvents(ctx, encodeOpts)
+	if err != nil {
+		return emitted, sink, err
+	}
+	for _, frame := range tail {
+		if out != nil {
+			if err := out.ConsumeTransformed(ctx, frame, frame, encodeOpts); err != nil {
+				return emitted, sink, err
+			}
+			if err := out.CommitDelivery(); err != nil {
+				return emitted, sink, err
+			}
+		}
+		emitted = append(emitted, frame.JSONString())
+	}
+	if out != nil {
+		if err := out.Finish(); err != nil {
+			return emitted, sink, err
+		}
+	}
+	return emitted, sink, nil
+}
+
+func TestResponsesSSEKeepsSynthesizedCreatedAtWhenLaterFrameSuppliesTimestamp(t *testing.T) {
+	const (
+		synthesizedCreatedAt = int64(1797233631)
+		upstreamCreatedAt    = int64(1797233645)
+	)
+	responses := compileBuiltinForTest(t, "openai-responses")
+	chat := compileBuiltinForTest(t, "openai-chat-completions")
+
+	frames := []string{
+		`{"type":"response.created","sequence_number":0,"response":{"id":"resp_ts_1","object":"response","status":"in_progress","output":[]}}`,
+		`{"type":"codex.response.metadata","sequence_number":1}`,
+		`{"type":"response.in_progress","sequence_number":2,"response":{"id":"resp_ts_1","object":"response","status":"in_progress","model":"gpt-6-sol","created_at":1797233645,"output":[]}}`,
+		`{"type":"response.output_item.added","sequence_number":3,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+		`{"type":"response.content_part.added","sequence_number":4,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}`,
+		`{"type":"response.output_text.delta","sequence_number":5,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"ok"}`,
+		`{"type":"response.output_text.done","sequence_number":6,"item_id":"msg_1","output_index":0,"content_index":0,"text":"ok"}`,
+		`{"type":"response.content_part.done","sequence_number":7,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"ok"}}`,
+		`{"type":"response.output_item.done","sequence_number":8,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}}`,
+		`{"type":"response.completed","sequence_number":9,"response":{"id":"resp_ts_1","object":"response","status":"completed","model":"gpt-6-sol","created_at":1797233645,"output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}`,
+	}
+
+	opOpts, err := (p.EvaluationContext{Scope: p.Scope{Model: "gpt-6-sol"}}).WithOperation("req-created-lock", synthesizedCreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name        string
+		ingress     *p.Compiled
+		clientModel string
+		wantField   string
+	}{
+		{name: "responses_to_responses_aliased", ingress: responses, clientModel: "audit-2", wantField: `"created_at":1797233631`},
+		{name: "responses_to_responses_native_model", ingress: responses, clientModel: "", wantField: `"created_at":1797233631`},
+		{name: "chat_to_responses", ingress: chat, clientModel: "audit-2", wantField: `"created":1797233631`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(tc.ingress, responses)
+			emitted, sink, err := runSSEConversionPipeline(t, tc.ingress, responses, policy, opOpts, frames, tc.clientModel)
+			if err != nil {
+				t.Fatalf("pipeline failed: %v", err)
+			}
+			joined := strings.Join(emitted, "\n")
+			if !strings.Contains(joined, tc.wantField) {
+				t.Fatalf("expected locked synthesized timestamp %s, got:\n%s", tc.wantField, joined)
+			}
+			if strings.Contains(joined, "1797233645") {
+				t.Fatalf("unexpected drifted upstream timestamp %d leaked downstream:\n%s", upstreamCreatedAt, joined)
+			}
+			hasWarning := false
+			for _, issue := range sink.Issues() {
+				if issue.RuleID == "synthesized-created-retained" && issue.Path == "/response/attributes/created_at" {
+					hasWarning = true
+					break
+				}
+			}
+			if !hasWarning {
+				t.Fatalf("expected synthesized-created-retained warning diagnostic, got %+v", sink.Issues())
+			}
+		})
+	}
+
+	t.Run("upstream_created_at_drift_still_rejected", func(t *testing.T) {
+		drifted := append([]string(nil), frames...)
+		drifted[len(drifted)-1] = strings.ReplaceAll(drifted[len(drifted)-1], "1797233645", "1797233999")
+		policy := p.DefaultConversionPolicy(responses, responses)
+		_, _, err := runSSEConversionPipeline(t, responses, responses, policy, opOpts, drifted, "audit-2")
+		if err == nil || !strings.Contains(err.Error(), "created_at") {
+			t.Fatalf("expected upstream created_at drift to be rejected, got: %v", err)
+		}
+	})
+}

@@ -9119,11 +9119,25 @@
     "target-response-created": {
       "op": "if",
       "when": {
-        "op": "exists",
-        "source": "$binding/target-event/response/attributes/created_at"
+        "op": "all",
+        "items": [
+          "$state/createdSynthesized",
+          {
+            "op": "exists",
+            "source": "$state/created"
+          }
+        ]
       },
-      "then": "$binding/target-event/response/attributes/created_at",
-      "otherwise": "$state/created"
+      "then": "$state/created",
+      "otherwise": {
+        "op": "if",
+        "when": {
+          "op": "exists",
+          "source": "$binding/target-event/response/attributes/created_at"
+        },
+        "then": "$binding/target-event/response/attributes/created_at",
+        "otherwise": "$state/created"
+      }
     },
     "target-terminal-status": {
       "op": "if",
@@ -28438,6 +28452,45 @@
             }
           }
         },
+        "createdSynthesized": {
+          "schema": {
+            "type": "boolean"
+          },
+          "initial": false,
+          "update": {
+            "op": "any",
+            "items": [
+              "$state/createdSynthesized",
+              {
+                "op": "all",
+                "items": [
+                  {
+                    "op": "ref",
+                    "ref": "is-input-type-response-started"
+                  },
+                  {
+                    "op": "not",
+                    "source": {
+                      "op": "exists",
+                      "source": "$state/created"
+                    }
+                  },
+                  {
+                    "op": "exists",
+                    "source": "$input/response/attributes/created_at"
+                  },
+                  {
+                    "op": "equal",
+                    "items": [
+                      "$input/response/attributes/created_at",
+                      "$runtime/operation/startedAt"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
         "usage": {
           "schema": {
             "type": "any"
@@ -29223,6 +29276,10 @@
                     "ref": "is-wire-message-item"
                   }
                 },
+                "response.in_progress": {
+                  "op": "literal",
+                  "value": false
+                },
                 "response.completed": {
                   "op": "literal",
                   "value": false
@@ -29550,6 +29607,40 @@
           "diagnostic": {
             "code": "unsupported_capability",
             "stage": "evaluate"
+          }
+        },
+        {
+          "id": "synthesized-created-retained",
+          "kind": "warn",
+          "path": "/response/attributes/created_at",
+          "when": {
+            "op": "all",
+            "items": [
+              "$state/createdSynthesized",
+              {
+                "op": "exists",
+                "source": "$state/created"
+              },
+              {
+                "op": "exists",
+                "source": "$input/response/attributes/created_at"
+              },
+              {
+                "op": "not",
+                "source": {
+                  "op": "equal",
+                  "items": [
+                    "$input/response/attributes/created_at",
+                    "$state/created"
+                  ]
+                }
+              }
+            ]
+          },
+          "reason": "retained the synthesized stream creation timestamp after a later frame supplied a different created_at",
+          "diagnostic": {
+            "code": "upstream_contract_violation",
+            "stage": "wire"
           }
         }
       ]

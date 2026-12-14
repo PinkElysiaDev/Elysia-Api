@@ -26,11 +26,11 @@ var nativeOpenaiChatCompletionsStreamCfg = p.NativeOpenAIChatStreamConfig{
 	DecodeNSChoiceContent: 0,
 	DecodeEntContent:      0,
 	EncodeSlotAttributes:  0,
-	EncodeSlotHasFailed:   1,
-	EncodeSlotHasGlobalM:  2,
-	EncodeSlotHasStarted:  3,
-	EncodeSlotModel:       5,
-	EncodeSlotResponse:    7,
+	EncodeSlotHasFailed:   2,
+	EncodeSlotHasGlobalM:  3,
+	EncodeSlotHasStarted:  4,
+	EncodeSlotModel:       6,
+	EncodeSlotResponse:    8,
 	EncodeIdxTargetItems:  2,
 	EncodeNSChoiceContent: 0,
 	EncodeEntContent:      0,
@@ -39,7 +39,7 @@ var nativeOpenaiChatCompletionsStreamCfg = p.NativeOpenAIChatStreamConfig{
 
 func init() {
 	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:             "48b31bbf0d28b0b88c0404c88fe2ca11436a2258e813011fe8d4875a3d34c7da",
+		PackageHash:             "591675b4c067e7ed0fd203de12cc920ca8aca6e986a10c095fc63648774b5071",
 		ProtocolID:              "openai-chat-completions",
 		ContinuationMarker:      "elysia_continuation",
 		SameProtocolPassthrough: true,
