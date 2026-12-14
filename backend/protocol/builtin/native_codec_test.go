@@ -1502,21 +1502,22 @@ func TestResponsesSSESkipsCodexRateLimitsTelemetry(t *testing.T) {
 	frames := []string{
 		`{"type":"response.created","sequence_number":0,"response":{"id":"resp_rl_1","object":"response","status":"in_progress","model":"gpt-6.1-sol","output":[]}}`,
 		`{"type":"codex.rate_limits","sequence_number":1,"plan_type":"team","rate_limits":{"allowed":true,"limit_reached":false},"additional_rate_limits":null}`,
-		`{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
-		`{"type":"response.content_part.added","sequence_number":3,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}`,
-		`{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"ok"}`,
-		`{"type":"response.output_text.done","sequence_number":5,"item_id":"msg_1","output_index":0,"content_index":0,"text":"ok"}`,
-		`{"type":"response.content_part.done","sequence_number":6,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"ok"}}`,
-		`{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}}`,
-		`{"type":"response.completed","sequence_number":8,"response":{"id":"resp_rl_1","object":"response","status":"completed","model":"gpt-6.1-sol","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}`,
+		`{"type":"codex.response.metadata","sequence_number":2}`,
+		`{"type":"response.output_item.added","sequence_number":3,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+		`{"type":"response.content_part.added","sequence_number":4,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}`,
+		`{"type":"response.output_text.delta","sequence_number":5,"item_id":"msg_1","output_index":0,"content_index":0,"delta":"ok"}`,
+		`{"type":"response.output_text.done","sequence_number":6,"item_id":"msg_1","output_index":0,"content_index":0,"text":"ok"}`,
+		`{"type":"response.content_part.done","sequence_number":7,"item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"ok"}}`,
+		`{"type":"response.output_item.done","sequence_number":8,"output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}}`,
+		`{"type":"response.completed","sequence_number":9,"response":{"id":"resp_rl_1","object":"response","status":"completed","model":"gpt-6.1-sol","output":[{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}}`,
 	}
 	for i, raw := range frames {
 		evFrame, err := responses.DecodeFrame(ctx, mustVal(t, raw), decodeOpts)
 		if err != nil {
 			t.Fatalf("frame %d (%s) DecodeFrame failed: %v", i, raw, err)
 		}
-		if i == 1 && len(evFrame.Events) != 0 {
-			t.Fatalf("expected codex.rate_limits telemetry frame to emit 0 core events, got %d", len(evFrame.Events))
+		if (i == 1 || i == 2) && len(evFrame.Events) != 0 {
+			t.Fatalf("expected codex telemetry frame %d to emit 0 core events, got %d", i, len(evFrame.Events))
 		}
 	}
 }

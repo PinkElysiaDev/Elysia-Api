@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"iter"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/elysia-api/backend/protocol"
@@ -269,6 +270,9 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 			return err
 		}
 	}
+	if err := coalesceSplitReasoningContinuations(g, content, turns, records, used); err != nil {
+		return err
+	}
 	if err := reinsertEmptyReasoningContinuations(g, content, turns, records, used); err != nil {
 		return err
 	}
@@ -280,6 +284,117 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 	g.parent = parents[len(parents)-1]
 	history.parentDigest = g.parent
 	history.parentCodec = g.codec
+	return nil
+}
+
+func isPlainReasoningFragment(node protocol.Node) (string, bool) {
+	if node.Kind != protocol.ReasoningNode || protocol.HasContinuationState(node) || len(node.Children) > 0 || len(node.ReasoningContent) > 0 {
+		return "", false
+	}
+	if node.Payload.IsZero() {
+		return "", true
+	}
+	var text string
+	if err := node.Payload.Decode(&text); err != nil {
+		return "", false
+	}
+	return text, true
+}
+
+func coalesceReasoningSlice(nodes []protocol.Node, record protocol.ContinuationRecord, g *gatewayContinuation) ([]protocol.Node, bool, error) {
+	if record.Ordinal < 0 || record.Ordinal >= len(nodes) {
+		return nodes, false, nil
+	}
+	var combined strings.Builder
+	end := record.Ordinal
+	for end < len(nodes) {
+		fragment, ok := isPlainReasoningFragment(nodes[end])
+		if !ok {
+			break
+		}
+		combined.WriteString(fragment)
+		end++
+		if end-record.Ordinal < 2 {
+			continue
+		}
+		candidate := protocol.Node{
+			Kind:          protocol.ReasoningNode,
+			ReasoningForm: record.Node.ReasoningForm,
+			Payload:       protocol.StringValue(combined.String()),
+		}
+		if protocol.ContinuationNodeDigest(candidate) != record.Digest {
+			continue
+		}
+		if err := protocol.RestoreContinuation(&candidate, record, g.owner, g.scope, g.identity); err != nil {
+			return nodes, false, g.recoveryFailure(err.Error())
+		}
+		replaced := make([]protocol.Node, 0, len(nodes)-(end-record.Ordinal)+1)
+		replaced = append(replaced, nodes[:record.Ordinal]...)
+		replaced = append(replaced, candidate)
+		replaced = append(replaced, nodes[end:]...)
+		return replaced, true, nil
+	}
+	return nodes, false, nil
+}
+
+// coalesceSplitReasoningContinuations handles streaming clients (such as Gemini
+// SSE clients) that echo unmerged thought chunks as adjacent reasoning parts
+// without altering any character of the original sealed reasoning text.
+func coalesceSplitReasoningContinuations(g *gatewayContinuation, content *[]protocol.Node, turns []assistantTurnSpan, records []protocol.ContinuationRecord, used map[string]bool) error {
+	pendingByParent := map[string][]protocol.ContinuationRecord{}
+	for _, r := range records {
+		if used[r.ID] || r.Node.Kind != protocol.ReasoningNode || !protocol.HasVisibleReasoningPayload(r.Node) {
+			continue
+		}
+		pendingByParent[r.Parent] = append(pendingByParent[r.Parent], r)
+	}
+	if len(pendingByParent) == 0 {
+		return nil
+	}
+	turnsByParent := map[string]int{}
+	for _, turn := range turns {
+		turnsByParent[turn.parent]++
+	}
+	for i := len(turns) - 1; i >= 0; i-- {
+		turn := turns[i]
+		pending := pendingByParent[turn.parent]
+		if len(pending) == 0 {
+			continue
+		}
+		if turnsByParent[turn.parent] > 1 {
+			return g.recoveryFailure("continuation association is ambiguous")
+		}
+		slices.SortFunc(pending, func(a, b protocol.ContinuationRecord) int {
+			return a.Ordinal - b.Ordinal
+		})
+		for _, r := range pending {
+			if turn.isMessage {
+				msg := &(*content)[turn.startIndex]
+				updated, matched, err := coalesceReasoningSlice(msg.Children, r, g)
+				if err != nil {
+					return err
+				}
+				if matched {
+					msg.Children = updated
+					g.restored[r.Digest] = true
+					used[r.ID] = true
+				}
+				continue
+			}
+			sliceCopy := slices.Clone((*content)[turn.startIndex:turn.endIndex])
+			updated, matched, err := coalesceReasoningSlice(sliceCopy, r, g)
+			if err != nil {
+				return err
+			}
+			if matched {
+				delta := len(sliceCopy) - len(updated)
+				*content = slices.Replace(*content, turn.startIndex, turn.endIndex, updated...)
+				turns[i].endIndex -= delta
+				g.restored[r.Digest] = true
+				used[r.ID] = true
+			}
+		}
+	}
 	return nil
 }
 

@@ -8,7 +8,7 @@ import (
 
 func init() {
 	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:        "4e87ba86ddab3487f50fe7e0842ea32a8a938638caeb2c2f7d3576a78163186a",
+		PackageHash:        "96437f341543f60bc7933be97aa07fe429467a495841e3ebde34b2fcb56d87f0",
 		ProtocolID:         "openai-responses",
 		ContinuationMarker: "encrypted_content",
 	})

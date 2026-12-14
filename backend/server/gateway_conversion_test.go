@@ -1174,9 +1174,11 @@ func TestGeminiIngressAnthropicSSEFoldedSignatureAndEmptyThinking(t *testing.T) 
 		name         string
 		thinkingText string
 		signature    string
+		mergeThought bool
 	}{
-		{name: "nonempty_thinking_folded_onto_functionCall", thinkingText: "planning tool call", signature: "sig_gemini_folded_v1"},
-		{name: "empty_thinking_folded_onto_functionCall", thinkingText: "", signature: "sig_gemini_empty_v1"},
+		{name: "nonempty_thinking_folded_onto_functionCall", thinkingText: "planning tool call", signature: "sig_gemini_folded_v1", mergeThought: true},
+		{name: "unmerged_thought_chunks_folded_onto_functionCall", thinkingText: "part one of thinking|part two of thinking", signature: "sig_gemini_split_v1", mergeThought: false},
+		{name: "empty_thinking_folded_onto_functionCall", thinkingText: "", signature: "sig_gemini_empty_v1", mergeThought: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1209,7 +1211,9 @@ func TestGeminiIngressAnthropicSSEFoldedSignatureAndEmptyThinking(t *testing.T) 
 						`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}`,
 					}
 					if tc.thinkingText != "" {
-						frames = append(frames, fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":%q}}`, tc.thinkingText))
+						for _, chunk := range strings.Split(tc.thinkingText, "|") {
+							frames = append(frames, fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":%q}}`, chunk))
+						}
 					}
 					frames = append(frames,
 						fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, tc.signature),
@@ -1294,7 +1298,7 @@ func TestGeminiIngressAnthropicSSEFoldedSignatureAndEmptyThinking(t *testing.T) 
 					if part.FunctionCall == nil && isEmptyText && part.ThoughtSignature == "" {
 						continue
 					}
-					if part.Text != nil && part.FunctionCall == nil && len(assembled) > 0 {
+					if tc.mergeThought && part.Text != nil && part.FunctionCall == nil && len(assembled) > 0 {
 						prev := &assembled[len(assembled)-1]
 						prevThought := prev.Thought != nil && *prev.Thought
 						curThought := part.Thought != nil && *part.Thought

@@ -27113,6 +27113,10 @@
                       "op": "ref",
                       "ref": "read-empty-array"
                     },
+                    "codex.response.metadata": {
+                      "op": "ref",
+                      "ref": "read-empty-array"
+                    },
                     "response.failed": {
                       "op": "ref",
                       "ref": "decode-failed-response-event"
@@ -27845,6 +27849,10 @@
                           }
                         },
                         "codex.rate_limits": {
+                          "op": "ref",
+                          "ref": "read-events"
+                        },
+                        "codex.response.metadata": {
                           "op": "ref",
                           "ref": "read-events"
                         },
