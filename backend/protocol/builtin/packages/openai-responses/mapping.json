@@ -27915,18 +27915,44 @@
                                   "source": {
                                     "op": "if",
                                     "when": {
-                                      "op": "ref",
-                                      "ref": "is-buffering-event"
+                                      "op": "enum",
+                                      "source": "$input/type",
+                                      "values": {
+                                        "response.function_call_arguments.delta": true,
+                                        "response.function_call_arguments.done": true,
+                                        "response.custom_tool_call_input.delta": true,
+                                        "response.custom_tool_call_input.done": true
+                                      },
+                                      "otherwise": {
+                                        "op": "literal",
+                                        "value": false
+                                      }
                                     },
                                     "then": {
                                       "op": "project",
                                       "source": "$input",
                                       "keys": [
-                                        "safety_buffering"
+                                        "call_id",
+                                        "name"
                                       ],
                                       "policy": "exclude"
                                     },
-                                    "otherwise": "$input"
+                                    "otherwise": {
+                                      "op": "if",
+                                      "when": {
+                                        "op": "ref",
+                                        "ref": "is-buffering-event"
+                                      },
+                                      "then": {
+                                        "op": "project",
+                                        "source": "$input",
+                                        "keys": [
+                                          "safety_buffering"
+                                        ],
+                                        "policy": "exclude"
+                                      },
+                                      "otherwise": "$input"
+                                    }
                                   },
                                   "keys": [
                                     "type",
