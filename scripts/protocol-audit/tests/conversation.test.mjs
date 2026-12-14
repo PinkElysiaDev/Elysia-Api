@@ -239,3 +239,21 @@ test('Gemini names its model in modelVersion and has no alias to enforce', () =>
   assert.deepEqual(reply.issues, [])
   assert.equal(reply.model, 'gemini-test')
 })
+
+test('Gemini string tool-result wrappers and redacted thoughtSignature carriers pass outgoingIssues', () => {
+  const markers = createMarkers()
+  const chatBody = conversationBody('chat', 'group', false, markers, { maxOutputTokens: 512, image: false })
+  const geminiOutgoing = encodeView('gemini', outgoingView('chat', chatBody), { model: 'gemini-test', stream: false, maxOutputTokens: 512, image: false })
+  for (const content of geminiOutgoing.contents) {
+    for (const part of content.parts ?? []) {
+      if (part.functionResponse) part.functionResponse.response = { result: JSON.stringify(part.functionResponse.response) }
+    }
+  }
+  assert.deepEqual(outgoingIssues({ ingress: 'chat', upstream: 'gemini', clientBody: chatBody, outgoing: geminiOutgoing, markers, spec: { image: false }, round: 1 }), [])
+
+  const geminiClient = conversationBody('gemini', 'group', false, markers, { maxOutputTokens: 512, image: false })
+  geminiClient.contents[3].parts[0].thoughtSignature = 'raw_secret_sig_value'
+  const geminiRedacted = structuredClone(geminiClient)
+  geminiRedacted.contents[3].parts[0].thoughtSignature = '[REDACTED]'
+  assert.deepEqual(outgoingIssues({ ingress: 'gemini', upstream: 'gemini', clientBody: geminiClient, outgoing: geminiRedacted, markers, spec: { image: false }, round: 1 }), [])
+})

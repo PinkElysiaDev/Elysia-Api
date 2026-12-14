@@ -274,7 +274,18 @@ function sameSchema(a, b) {
 }
 const equal = (a, b) => { try { assert.deepEqual(a, b); return true } catch { return false } }
 const sameCall = (a, b) => !!b && a.name === b.name && equal(a.args, b.args)
-const parseResult = result => { try { return JSON.parse(result?.text) } catch { return result?.text } }
+const parseResult = result => {
+  try {
+    const parsed = JSON.parse(result?.text)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const keys = Object.keys(parsed)
+      if (keys.length === 1 && keys[0] === 'result' && typeof parsed.result === 'string') {
+        try { return JSON.parse(parsed.result) } catch { return parsed.result }
+      }
+    }
+    return parsed
+  } catch { return result?.text }
+}
 const clip = (value, limit = 600) => (JSON.stringify(value) ?? String(value)).slice(0, limit)
 
 function choiceView(upstream, choice, toolNames) {
@@ -296,6 +307,10 @@ function stripCarriers(protocol, body) {
   if (protocol === 'responses') for (const item of copy.input ?? []) if (item?.type === 'reasoning') delete item.encrypted_content
   if (protocol === 'anthropic') for (const message of copy.messages ?? []) for (const part of blocks(message.content)) {
     if (typeof part?.signature === 'string' && part.signature.startsWith('elysia-continuation.')) delete part.signature
+  }
+  if (protocol === 'gemini') for (const message of copy.contents ?? []) for (const part of message.parts ?? []) {
+    delete part?.thoughtSignature
+    if (part?.functionCall) delete part.functionCall.thoughtSignature
   }
   return copy
 }
