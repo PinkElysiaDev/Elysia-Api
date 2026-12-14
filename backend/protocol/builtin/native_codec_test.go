@@ -1761,7 +1761,11 @@ func TestResponsesReasoningSummaryProjectedInCompatibleAndRejectedInStrict(t *te
 		`{"type":"response.output_text.done","sequence_number":14,"output_index":1,"content_index":0,"item_id":"msg_1","text":"done"}`,
 		`{"type":"response.content_part.done","sequence_number":15,"output_index":1,"content_index":0,"item_id":"msg_1","part":{"type":"output_text","text":"done"}}`,
 		`{"type":"response.output_item.done","sequence_number":16,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}}`,
-		`{"type":"response.completed","sequence_number":17,"response":{"id":"resp_sum_sse","object":"response","status":"completed","model":"gpt-6-sol","created_at":1797233631,"output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"**Step 1**"},{"type":"summary_text","text":"**Step 2**"}],"content":[]},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":5,"output_tokens":4,"total_tokens":9}}}`,
+		`{"type":"response.output_item.added","sequence_number":17,"output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_enc_1","name":"audit_echo","arguments":"","encrypted_function_args":[],"status":"in_progress"}}`,
+		`{"type":"response.function_call_arguments.delta","sequence_number":18,"output_index":2,"item_id":"fc_1","delta":"{\"value\":7}"}`,
+		`{"type":"response.function_call_arguments.done","sequence_number":19,"output_index":2,"item_id":"fc_1","arguments":"{\"value\":7}"}`,
+		`{"type":"response.output_item.done","sequence_number":20,"output_index":2,"item":{"type":"function_call","id":"fc_1","call_id":"call_enc_1","name":"audit_echo","arguments":"{\"value\":7}","encrypted_function_args":[],"status":"completed"}}`,
+		`{"type":"response.completed","sequence_number":21,"response":{"id":"resp_sum_sse","object":"response","status":"completed","model":"gpt-6-sol","created_at":1797233631,"output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"**Step 1**"},{"type":"summary_text","text":"**Step 2**"}],"content":[]},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]},{"type":"function_call","id":"fc_1","call_id":"call_enc_1","name":"audit_echo","arguments":"{\"value\":7}","encrypted_function_args":[],"status":"completed"}],"usage":{"input_tokens":5,"output_tokens":4,"total_tokens":9}}}`,
 	}
 
 	for _, target := range targets {

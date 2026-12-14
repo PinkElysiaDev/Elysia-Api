@@ -14493,8 +14493,31 @@
                   "op": "let",
                   "name": "selected",
                   "source": {
-                    "op": "ref",
-                    "ref": "decode-item-tag-extensions"
+                    "op": "merge",
+                    "policy": "reject",
+                    "items": [
+                      {
+                        "op": "project",
+                        "policy": "exclude",
+                        "source": "$item",
+                        "keys": [
+                          "type",
+                          "cache_control",
+                          "id",
+                          "name",
+                          "call_id",
+                          "status",
+                          "arguments",
+                          "input",
+                          "metadata",
+                          "internal_chat_message_metadata_passthrough"
+                        ]
+                      },
+                      {
+                        "op": "ref",
+                        "ref": "decode-item-tag-extensions"
+                      }
+                    ]
                   },
                   "body": {
                     "op": "ref",
@@ -27964,6 +27987,7 @@
                                       "internal_chat_message_metadata_passthrough",
                                       "summary",
                                       "encrypted_content",
+                                      "encrypted_function_args",
                                       "input",
                                       "action",
                                       "queries",
