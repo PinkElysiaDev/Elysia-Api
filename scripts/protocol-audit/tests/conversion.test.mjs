@@ -169,14 +169,16 @@ test('a relay without a channel blocks its directions, is not retried, and its u
 })
 
 test("counting is the upstream's own operation: refused without one, not applicable where the channel lacks the endpoint", async () => {
-  const run = await fakeRun({ countless: true })
-  const counts = byKind(run, 'count')
-  const missing = counts.filter(item => ['anthropic', 'gemini'].includes(item.direction.upstream))
-  assert.ok(missing.every(item => item.status === 'not_applicable' && !item.error && /count 端点/.test(item.actual)))
-  assert.ok(counts.filter(item => !missing.includes(item)).every(item => item.status === 'passed' && item.refused))
-  // What does not apply on a channel is neither a pass nor a failure.
-  assert.equal(run.report.cases.at(-1).status, 'passed')
-  assert.ok(conversionGrid(run.report.cases).some(line => line.includes('count_tokens 4/8（不适用 4）')))
+  for (const mode of [true, 'native']) {
+    const run = await fakeRun({ countless: mode })
+    const counts = byKind(run, 'count')
+    const missing = counts.filter(item => ['anthropic', 'gemini'].includes(item.direction.upstream))
+    assert.ok(missing.every(item => item.status === 'not_applicable' && !item.error && /count 端点/.test(item.actual)), `mode=${mode}`)
+    assert.ok(counts.filter(item => !missing.includes(item)).every(item => item.status === 'passed' && item.refused), `mode=${mode}`)
+    // What does not apply on a channel is neither a pass nor a failure.
+    assert.equal(run.report.cases.at(-1).status, 'passed', `mode=${mode}`)
+    assert.ok(conversionGrid(run.report.cases).some(line => line.includes('count_tokens 4/8（不适用 4）')), `mode=${mode}`)
+  }
 })
 
 test('a refusal of the gateway itself is the answer and is not retried', async () => {

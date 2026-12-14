@@ -183,6 +183,7 @@ export async function fakeRun({ mutate, failOnce, strict = true, expand = true, 
         if (options.record !== false) throw new Error('a refused count leaves no call record; the runner must not wait for one')
         if (down.includes(upstream)) return result(503, unreachable(), false)
         if (!['anthropic', 'gemini'].includes(upstream)) return result(400, JSON.stringify({ error: { message: 'unsupported_capability at /operations: upstream has no operation for the requested transport', type: 'invalid_request_error' } }), false)
+        if (countless === 'native') return result(404, JSON.stringify({ error: { code: 404, message: 'Invalid URL (POST /v1/messages/count_tokens)', status: 'INVALID_ARGUMENT' } }), false)
         if (countless) return result(404, JSON.stringify({ error: { message: 'HTTP 404: upstream generation failed: {"message":"Invalid URL (POST /v1/messages/count_tokens)"}' } }), false)
         return result(200, JSON.stringify(ingress === 'anthropic' ? { input_tokens: 321 } : { totalTokens: 321 }), false)
       }

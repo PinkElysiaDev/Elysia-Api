@@ -185,7 +185,8 @@ async function runCount(ctx, item, task, history) {
     return '上游没有计数操作，网关明确拒绝'
   }
   // The gateway reached the upstream and the upstream has no such endpoint: nothing here is left to count.
-  if (/upstream (?:generation )?failed/.test(result.raw) && /Invalid URL|404|not found/i.test(result.raw)) throw Object.assign(new Error(`该渠道不提供 count 端点：${answer}`), { code: 'not_applicable' })
+  const isMissingCountEndpoint = (result.status === 404 || /upstream (?:generation )?failed/.test(result.raw)) && /Invalid URL|404|not found|unknown url|unrecognized request url/i.test(result.raw)
+  if (isMissingCountEndpoint) throw Object.assign(new Error(`该渠道不提供 count 端点：${answer}`), { code: 'not_applicable' })
   throw new AuditError('http_error', `Expected HTTP 200, got ${result.status}: ${answer}`)
 }
 

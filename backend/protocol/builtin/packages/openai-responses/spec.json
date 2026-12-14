@@ -5122,6 +5122,13 @@
               "allowBeforeStart": true,
               "afterTerminal": true
             }
+          ],
+          "codex.rate_limits": [
+            {
+              "action": "control",
+              "allowBeforeStart": true,
+              "afterTerminal": true
+            }
           ]
         },
         "discriminatorValue": {
