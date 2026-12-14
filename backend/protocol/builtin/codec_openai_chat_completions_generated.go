@@ -39,7 +39,7 @@ var nativeOpenaiChatCompletionsStreamCfg = p.NativeOpenAIChatStreamConfig{
 
 func init() {
 	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:             "591675b4c067e7ed0fd203de12cc920ca8aca6e986a10c095fc63648774b5071",
+		PackageHash:             "e90afe6ab62453ebe8aacfe0abcc8fb1cb4fdf82583ed9e2d30f6557b720e4f9",
 		ProtocolID:              "openai-chat-completions",
 		ContinuationMarker:      "elysia_continuation",
 		SameProtocolPassthrough: true,

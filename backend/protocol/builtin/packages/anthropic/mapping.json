@@ -17532,100 +17532,257 @@
                   }
                 },
                 "then": {
-                  "op": "if",
-                  "when": {
-                    "op": "any",
-                    "items": [
-                      {
-                        "op": "not",
-                        "source": {
-                          "op": "exists",
-                          "source": {
-                            "op": "read",
-                            "from": "binding",
-                            "path": "/reasoningPartId",
-                            "name": "reasoning-record"
-                          }
-                        }
-                      },
-                      {
-                        "op": "equal",
-                        "items": [
-                          {
-                            "op": "read",
-                            "from": "binding",
-                            "path": "/reasoningPartId",
-                            "name": "reasoning-record"
-                          },
-                          {
-                            "op": "read",
-                            "from": "input",
-                            "path": "/itemId"
-                          }
-                        ]
-                      }
-                    ]
-                  },
-                  "then": {
-                    "op": "let",
-                    "name": "bound-reasoning-part",
-                    "source": {
-                      "op": "remember",
-                      "name": "items",
-                      "source": {
-                        "op": "read",
-                        "from": "binding",
-                        "path": "/key",
-                        "name": "reasoning-parent"
-                      },
-                      "body": {
-                        "op": "merge",
-                        "policy": "last",
-                        "items": [
-                          {
-                            "op": "read",
-                            "from": "binding",
-                            "path": "",
-                            "name": "reasoning-record"
-                          },
-                          {
-                            "op": "object",
-                            "fields": {
-                              "reasoningPartId": {
-                                "op": "read",
-                                "from": "input",
-                                "path": "/itemId"
+                          "op": "if",
+                          "when": {
+                            "op": "any",
+                            "items": [
+                              {
+                                "op": "not",
+                                "source": {
+                                  "op": "exists",
+                                  "source": {
+                                    "op": "read",
+                                    "from": "binding",
+                                    "path": "/reasoningPartId",
+                                    "name": "reasoning-record"
+                                  }
+                                }
+                              },
+                              {
+                                "op": "equal",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "binding",
+                                    "path": "/reasoningPartId",
+                                    "name": "reasoning-record"
+                                  },
+                                  {
+                                    "op": "read",
+                                    "from": "input",
+                                    "path": "/itemId"
+                                  }
+                                ]
                               }
-                            }
-                          }
-                        ]
-                      }
-                    },
-                    "body": {
-                      "op": "merge",
-                      "policy": "last",
-                      "items": [
-                        {
-                          "op": "project",
-                          "source": {
-                            "op": "read",
-                            "from": "input",
-                            "path": ""
+                            ]
                           },
-                          "keys": [
-                            "type",
-                            "itemId",
-                            "parentId",
-                            "collection",
-                            "index",
-                            "item"
-                          ],
-                          "policy": "exclude"
-                        },
-                        {
-                          "op": "object",
-                          "fields": {
-                            "type": {
+                          "then": {
+                            "op": "let",
+                            "name": "bound-reasoning-part",
+                            "source": {
+                              "op": "remember",
+                              "name": "items",
+                              "source": {
+                                "op": "read",
+                                "from": "binding",
+                                "path": "/key",
+                                "name": "reasoning-parent"
+                              },
+                              "body": {
+                                "op": "merge",
+                                "policy": "last",
+                                "items": [
+                                  {
+                                    "op": "read",
+                                    "from": "binding",
+                                    "path": "",
+                                    "name": "reasoning-record"
+                                  },
+                                  {
+                                    "op": "object",
+                                    "fields": {
+                                      "reasoningPartId": {
+                                        "op": "read",
+                                        "from": "input",
+                                        "path": "/itemId"
+                                      }
+                                    }
+                                  }
+                                ]
+                              }
+                            },
+                            "body": {
+                              "op": "merge",
+                              "policy": "last",
+                              "items": [
+                                {
+                                  "op": "project",
+                                  "source": {
+                                    "op": "read",
+                                    "from": "input",
+                                    "path": ""
+                                  },
+                                  "keys": [
+                                    "type",
+                                    "itemId",
+                                    "parentId",
+                                    "collection",
+                                    "index",
+                                    "item"
+                                  ],
+                                  "policy": "exclude"
+                                },
+                                {
+                                  "op": "object",
+                                  "fields": {
+                                    "type": {
+                                      "op": "if",
+                                      "when": {
+                                        "op": "equal",
+                                        "items": [
+                                          {
+                                            "op": "read",
+                                            "from": "input",
+                                            "path": "/type"
+                                          },
+                                          {
+                                            "op": "literal",
+                                            "value": "item.delta"
+                                          }
+                                        ]
+                                      },
+                                      "then": {
+                                        "op": "literal",
+                                        "value": "item.delta"
+                                      },
+                                      "otherwise": {
+                                        "op": "literal",
+                                        "value": "item.snapshot"
+                                      }
+                                    },
+                                    "itemId": {
+                                      "op": "read",
+                                      "from": "input",
+                                      "path": "/parentId"
+                                    },
+                                    "item": {
+                                      "op": "if",
+                                      "when": {
+                                        "op": "exists",
+                                        "source": {
+                                          "op": "read",
+                                          "from": "input",
+                                          "path": "/item"
+                                        }
+                                      },
+                                      "then": {
+                                        "op": "merge",
+                                        "policy": "last",
+                                        "items": [
+                                          {
+                                            "op": "read",
+                                            "from": "input",
+                                            "path": "/item"
+                                          },
+                                          {
+                                            "op": "object",
+                                            "fields": {
+                                              "kind": {
+                                                "op": "literal",
+                                                "value": "reasoning"
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          },
+                          "otherwise": {
+                            "op": "if",
+                            "when": {
+                              "op": "equal",
+                              "items": [
+                                {
+                                  "op": "read",
+                                  "from": "binding",
+                                  "path": "/reasoningPartId",
+                                  "name": "reasoning-record"
+                                },
+                                {
+                                  "op": "join",
+                                  "items": [
+                                    {
+                                      "op": "literal",
+                                      "value": "continued:"
+                                    },
+                                    {
+                                      "op": "read",
+                                      "from": "input",
+                                      "path": "/itemId"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            "then": {
+                              "op": "merge",
+                              "policy": "last",
+                              "items": [
+                                {
+                                  "op": "project",
+                                  "source": {
+                                    "op": "read",
+                                    "from": "input",
+                                    "path": ""
+                                  },
+                                  "keys": [
+                                    "type",
+                                    "itemId",
+                                    "parentId",
+                                    "collection",
+                                    "index",
+                                    "item",
+                                    "delta"
+                                  ],
+                                  "policy": "exclude"
+                                },
+                                {
+                                  "op": "object",
+                                  "fields": {
+                                    "type": {
+                                      "op": "literal",
+                                      "value": "item.delta"
+                                    },
+                                    "itemId": {
+                                      "op": "read",
+                                      "from": "input",
+                                      "path": "/parentId"
+                                    },
+                                    "delta": {
+                                      "op": "if",
+                                      "when": {
+                                        "op": "equal",
+                                        "items": [
+                                          {
+                                            "op": "read",
+                                            "from": "input",
+                                            "path": "/type"
+                                          },
+                                          {
+                                            "op": "literal",
+                                            "value": "item.delta"
+                                          }
+                                        ]
+                                      },
+                                      "then": {
+                                        "op": "read",
+                                        "from": "input",
+                                        "path": "/delta"
+                                      },
+                                      "otherwise": {
+                                        "op": "literal",
+                                        "value": ""
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            "otherwise": {
                               "op": "if",
                               "when": {
                                 "op": "equal",
@@ -17637,70 +17794,134 @@
                                   },
                                   {
                                     "op": "literal",
-                                    "value": "item.delta"
+                                    "value": "item.started"
                                   }
                                 ]
                               },
                               "then": {
-                                "op": "literal",
-                                "value": "item.delta"
-                              },
-                              "otherwise": {
-                                "op": "literal",
-                                "value": "item.snapshot"
-                              }
-                            },
-                            "itemId": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/parentId"
-                            },
-                            "item": {
-                              "op": "if",
-                              "when": {
-                                "op": "exists",
+                                "op": "let",
+                                "name": "bound-reasoning-part",
                                 "source": {
-                                  "op": "read",
-                                  "from": "input",
-                                  "path": "/item"
-                                }
-                              },
-                              "then": {
-                                "op": "merge",
-                                "policy": "last",
-                                "items": [
-                                  {
+                                  "op": "remember",
+                                  "name": "items",
+                                  "source": {
                                     "op": "read",
-                                    "from": "input",
-                                    "path": "/item"
+                                    "from": "binding",
+                                    "path": "/key",
+                                    "name": "reasoning-parent"
                                   },
-                                  {
-                                    "op": "object",
-                                    "fields": {
-                                      "kind": {
-                                        "op": "literal",
-                                        "value": "reasoning"
+                                  "body": {
+                                    "op": "merge",
+                                    "policy": "last",
+                                    "items": [
+                                      {
+                                        "op": "read",
+                                        "from": "binding",
+                                        "path": "",
+                                        "name": "reasoning-record"
+                                      },
+                                      {
+                                        "op": "object",
+                                        "fields": {
+                                          "reasoningPartId": {
+                                            "op": "join",
+                                            "items": [
+                                              {
+                                                "op": "literal",
+                                                "value": "continued:"
+                                              },
+                                              {
+                                                "op": "read",
+                                                "from": "input",
+                                                "path": "/itemId"
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    ]
+                                  }
+                                },
+                                "body": {
+                                  "op": "merge",
+                                  "policy": "last",
+                                  "items": [
+                                    {
+                                      "op": "project",
+                                      "source": {
+                                        "op": "read",
+                                        "from": "input",
+                                        "path": ""
+                                      },
+                                      "keys": [
+                                        "type",
+                                        "itemId",
+                                        "parentId",
+                                        "collection",
+                                        "index",
+                                        "item",
+                                        "delta"
+                                      ],
+                                      "policy": "exclude"
+                                    },
+                                    {
+                                      "op": "object",
+                                      "fields": {
+                                        "type": {
+                                          "op": "literal",
+                                          "value": "item.delta"
+                                        },
+                                        "itemId": {
+                                          "op": "read",
+                                          "from": "input",
+                                          "path": "/parentId"
+                                        },
+                                        "delta": {
+                                          "op": "join",
+                                          "items": [
+                                            {
+                                              "op": "literal",
+                                              "value": "\n\n"
+                                            },
+                                            {
+                                              "op": "if",
+                                              "when": {
+                                                "op": "exists",
+                                                "source": {
+                                                  "op": "read",
+                                                  "from": "input",
+                                                  "path": "/item/payload"
+                                                }
+                                              },
+                                              "then": {
+                                                "op": "read",
+                                                "from": "input",
+                                                "path": "/item/payload"
+                                              },
+                                              "otherwise": {
+                                                "op": "literal",
+                                                "value": ""
+                                              }
+                                            }
+                                          ]
+                                        }
                                       }
                                     }
-                                  }
-                                ]
+                                  ]
+                                }
+                              },
+                              "otherwise": {
+                                "op": "reject",
+                                "path": "/itemId",
+                                "reason": "target thinking block cannot combine multiple reasoning content parts",
+                                "diagnostic": {
+                                  "code": "unsupported_capability",
+                                  "stage": "evaluate"
+                                }
                               }
                             }
                           }
-                        }
-                      ]
-                    }
-                  },
-                  "otherwise": {
-                    "op": "reject",
-                    "path": "/itemId",
-                    "reason": "target thinking block cannot combine multiple reasoning content parts",
-                    "diagnostic": {
-                      "code": "unsupported_capability",
-                      "stage": "evaluate"
-                    }
-                  }
-                },
+                        },
                 "otherwise": {
                   "op": "reject",
                   "path": "/item",
@@ -50342,6 +50563,557 @@
                   "reason": {
                     "op": "literal",
                     "value": "target omits source-specific node extension fields"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "response-reasoning-summary",
+      "order": 222,
+      "enabled": true,
+      "phase": "response",
+      "steps": [
+        {
+          "each": {
+            "select": "node",
+            "pathBinding": "node-path",
+            "steps": [
+              {
+                "when": {
+                  "op": "all",
+                  "items": [
+                    {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/kind"
+                        },
+                        {
+                          "op": "literal",
+                          "value": "reasoning"
+                        }
+                      ]
+                    },
+                    {
+                      "op": "any",
+                      "items": [
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "exists",
+                            "source": {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/payload"
+                            }
+                          }
+                        },
+                        {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/payload"
+                            },
+                            {
+                              "op": "literal",
+                              "value": ""
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "not",
+                      "source": {
+                        "op": "exists",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/reasoningContent/0"
+                        }
+                      }
+                    },
+                    {
+                      "op": "if",
+                      "when": {
+                        "op": "exists",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/children/0"
+                        }
+                      },
+                      "then": {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "length",
+                            "source": {
+                              "op": "filter",
+                              "source": {
+                                "op": "read",
+                                "from": "input",
+                                "path": "/children"
+                              },
+                              "when": {
+                                "op": "not",
+                                "source": {
+                                  "op": "all",
+                                  "items": [
+                                    {
+                                      "op": "equal",
+                                      "items": [
+                                        {
+                                          "op": "read",
+                                          "from": "item",
+                                          "path": "/kind"
+                                        },
+                                        {
+                                          "op": "literal",
+                                          "value": "text"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "op": "equal",
+                                      "items": [
+                                        {
+                                          "op": "type",
+                                          "source": {
+                                            "op": "read",
+                                            "from": "item",
+                                            "path": "/payload"
+                                          }
+                                        },
+                                        {
+                                          "op": "literal",
+                                          "value": "string"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "op": "equal",
+                                      "items": [
+                                        {
+                                          "op": "project",
+                                          "source": {
+                                            "op": "read",
+                                            "from": "item",
+                                            "path": ""
+                                          },
+                                          "keys": [
+                                            "kind",
+                                            "payload",
+                                            "source",
+                                            "native"
+                                          ],
+                                          "policy": "exclude"
+                                        },
+                                        {
+                                          "op": "object",
+                                          "fields": {}
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "op": "literal",
+                            "value": 0
+                          }
+                        ]
+                      },
+                      "otherwise": {
+                        "op": "literal",
+                        "value": false
+                      }
+                    }
+                  ]
+                },
+                "set": {
+                  "/payload": {
+                    "op": "join",
+                    "source": {
+                      "op": "map",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/children"
+                      },
+                      "body": {
+                        "op": "if",
+                        "when": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "index"
+                            },
+                            {
+                              "op": "literal",
+                              "value": 0
+                            }
+                          ]
+                        },
+                        "then": {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/payload"
+                        },
+                        "otherwise": {
+                          "op": "join",
+                          "items": [
+                            {
+                              "op": "literal",
+                              "value": "\n\n"
+                            },
+                            {
+                              "op": "read",
+                              "from": "item",
+                              "path": "/payload"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "/reasoningForm": {
+                    "op": "omit"
+                  },
+                  "/children": {
+                    "op": "omit"
+                  },
+                  "/reasoningContent": {
+                    "op": "omit"
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "path": "",
+                      "name": "node-path"
+                    },
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "children"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target has no separate reasoning summary channel; project summary text into visible reasoning"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "event-reasoning-summary",
+      "order": 222,
+      "enabled": true,
+      "phase": "event",
+      "steps": [
+        {
+          "when": {
+            "op": "all",
+            "items": [
+              {
+                "op": "exists",
+                "source": {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/collection"
+                }
+              },
+              {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/collection"
+                  },
+                  {
+                    "op": "literal",
+                    "value": "summary"
+                  }
+                ]
+              }
+            ]
+          },
+          "set": {
+            "/collection": {
+              "op": "literal",
+              "value": "reasoning_content"
+            }
+          },
+          "diagnostic": {
+            "kind": "degrade",
+            "path": "/collection",
+            "reason": {
+              "op": "literal",
+              "value": "target has no separate reasoning summary channel; project summary text into visible reasoning"
+            }
+          }
+        },
+        {
+          "each": {
+            "select": "node",
+            "pathBinding": "node-path",
+            "steps": [
+              {
+                "when": {
+                  "op": "all",
+                  "items": [
+                    {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/kind"
+                        },
+                        {
+                          "op": "literal",
+                          "value": "reasoning"
+                        }
+                      ]
+                    },
+                    {
+                      "op": "any",
+                      "items": [
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "exists",
+                            "source": {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/payload"
+                            }
+                          }
+                        },
+                        {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "read",
+                              "from": "input",
+                              "path": "/payload"
+                            },
+                            {
+                              "op": "literal",
+                              "value": ""
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "op": "not",
+                      "source": {
+                        "op": "exists",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/reasoningContent/0"
+                        }
+                      }
+                    },
+                    {
+                      "op": "if",
+                      "when": {
+                        "op": "exists",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/children/0"
+                        }
+                      },
+                      "then": {
+                        "op": "equal",
+                        "items": [
+                          {
+                            "op": "length",
+                            "source": {
+                              "op": "filter",
+                              "source": {
+                                "op": "read",
+                                "from": "input",
+                                "path": "/children"
+                              },
+                              "when": {
+                                "op": "not",
+                                "source": {
+                                  "op": "all",
+                                  "items": [
+                                    {
+                                      "op": "equal",
+                                      "items": [
+                                        {
+                                          "op": "read",
+                                          "from": "item",
+                                          "path": "/kind"
+                                        },
+                                        {
+                                          "op": "literal",
+                                          "value": "text"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "op": "equal",
+                                      "items": [
+                                        {
+                                          "op": "type",
+                                          "source": {
+                                            "op": "read",
+                                            "from": "item",
+                                            "path": "/payload"
+                                          }
+                                        },
+                                        {
+                                          "op": "literal",
+                                          "value": "string"
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "op": "equal",
+                                      "items": [
+                                        {
+                                          "op": "project",
+                                          "source": {
+                                            "op": "read",
+                                            "from": "item",
+                                            "path": ""
+                                          },
+                                          "keys": [
+                                            "kind",
+                                            "payload",
+                                            "source",
+                                            "native"
+                                          ],
+                                          "policy": "exclude"
+                                        },
+                                        {
+                                          "op": "object",
+                                          "fields": {}
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "op": "literal",
+                            "value": 0
+                          }
+                        ]
+                      },
+                      "otherwise": {
+                        "op": "literal",
+                        "value": false
+                      }
+                    }
+                  ]
+                },
+                "set": {
+                  "/payload": {
+                    "op": "join",
+                    "source": {
+                      "op": "map",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/children"
+                      },
+                      "body": {
+                        "op": "if",
+                        "when": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "index"
+                            },
+                            {
+                              "op": "literal",
+                              "value": 0
+                            }
+                          ]
+                        },
+                        "then": {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/payload"
+                        },
+                        "otherwise": {
+                          "op": "join",
+                          "items": [
+                            {
+                              "op": "literal",
+                              "value": "\n\n"
+                            },
+                            {
+                              "op": "read",
+                              "from": "item",
+                              "path": "/payload"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "/reasoningForm": {
+                    "op": "omit"
+                  },
+                  "/children": {
+                    "op": "omit"
+                  },
+                  "/reasoningContent": {
+                    "op": "omit"
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "path": "",
+                      "name": "node-path"
+                    },
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "children"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target has no separate reasoning summary channel; project summary text into visible reasoning"
                   }
                 }
               }

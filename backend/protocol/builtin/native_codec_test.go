@@ -1710,3 +1710,181 @@ func TestResponsesSSEKeepsSynthesizedCreatedAtWhenLaterFrameSuppliesTimestamp(t 
 		}
 	})
 }
+
+func TestResponsesReasoningSummaryProjectedInCompatibleAndRejectedInStrict(t *testing.T) {
+	ctx := t.Context()
+	responses := compileBuiltinForTest(t, "openai-responses")
+	targets := []struct {
+		name           string
+		compiled       *p.Compiled
+		wantJSONMarker string
+		wantSSEMarker  string
+	}{
+		{name: "openai_chat", compiled: compileBuiltinForTest(t, "openai-chat-completions"), wantJSONMarker: `"reasoning_content":"**Step 1**\n\n**Step 2**"`, wantSSEMarker: `"reasoning_content"`},
+		{name: "anthropic", compiled: compileBuiltinForTest(t, "anthropic-messages"), wantJSONMarker: `"thinking":"**Step 1**\n\n**Step 2**"`, wantSSEMarker: `"thinking_delta"`},
+		{name: "gemini", compiled: compileBuiltinForTest(t, "google-generate-content"), wantJSONMarker: `"thought":true`, wantSSEMarker: `"thought":true`},
+	}
+
+	opOpts, err := (p.EvaluationContext{Scope: p.Scope{Model: "gpt-6-sol"}}).WithOperation("req-summary-proj", 1797233631)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jsonResp := []byte(`{
+		"id":"resp_sum_json",
+		"object":"response",
+		"created_at":1797233631,
+		"status":"completed",
+		"model":"gpt-6-sol",
+		"output":[
+			{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"**Step 1**"},{"type":"summary_text","text":"**Step 2**"}],"content":[]},
+			{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}]}
+		],
+		"usage":{"input_tokens":5,"output_tokens":4,"total_tokens":9}
+	}`)
+
+	sseFrames := []string{
+		`{"type":"response.created","sequence_number":0,"response":{"id":"resp_sum_sse","object":"response","status":"in_progress","model":"gpt-6-sol","created_at":1797233631,"output":[]}}`,
+		`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[],"content":[]}}`,
+		`{"type":"response.reasoning_summary_part.added","sequence_number":2,"output_index":0,"summary_index":0,"item_id":"rs_1","part":{"type":"summary_text","text":""}}`,
+		`{"type":"response.reasoning_summary_text.delta","sequence_number":3,"output_index":0,"summary_index":0,"item_id":"rs_1","delta":"**Step 1**"}`,
+		`{"type":"response.reasoning_summary_text.done","sequence_number":4,"output_index":0,"summary_index":0,"item_id":"rs_1","text":"**Step 1**"}`,
+		`{"type":"response.reasoning_summary_part.done","sequence_number":5,"output_index":0,"summary_index":0,"item_id":"rs_1","part":{"type":"summary_text","text":"**Step 1**"}}`,
+		`{"type":"response.reasoning_summary_part.added","sequence_number":6,"output_index":0,"summary_index":1,"item_id":"rs_1","part":{"type":"summary_text","text":""}}`,
+		`{"type":"response.reasoning_summary_text.delta","sequence_number":7,"output_index":0,"summary_index":1,"item_id":"rs_1","delta":"**Step 2**"}`,
+		`{"type":"response.reasoning_summary_text.done","sequence_number":8,"output_index":0,"summary_index":1,"item_id":"rs_1","text":"**Step 2**"}`,
+		`{"type":"response.reasoning_summary_part.done","sequence_number":9,"output_index":0,"summary_index":1,"item_id":"rs_1","part":{"type":"summary_text","text":"**Step 2**"}}`,
+		`{"type":"response.output_item.done","sequence_number":10,"output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"**Step 1**"},{"type":"summary_text","text":"**Step 2**"}],"content":[]}}`,
+		`{"type":"response.output_item.added","sequence_number":11,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"in_progress","content":[]}}`,
+		`{"type":"response.content_part.added","sequence_number":12,"output_index":1,"content_index":0,"item_id":"msg_1","part":{"type":"output_text","text":""}}`,
+		`{"type":"response.output_text.delta","sequence_number":13,"output_index":1,"content_index":0,"item_id":"msg_1","delta":"done"}`,
+		`{"type":"response.output_text.done","sequence_number":14,"output_index":1,"content_index":0,"item_id":"msg_1","text":"done"}`,
+		`{"type":"response.content_part.done","sequence_number":15,"output_index":1,"content_index":0,"item_id":"msg_1","part":{"type":"output_text","text":"done"}}`,
+		`{"type":"response.output_item.done","sequence_number":16,"output_index":1,"item":{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}}`,
+		`{"type":"response.completed","sequence_number":17,"response":{"id":"resp_sum_sse","object":"response","status":"completed","model":"gpt-6-sol","created_at":1797233631,"output":[{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"**Step 1**"},{"type":"summary_text","text":"**Step 2**"}],"content":[]},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done"}]}],"usage":{"input_tokens":5,"output_tokens":4,"total_tokens":9}}}`,
+	}
+
+	for _, target := range targets {
+		t.Run(target.name+"/json_compatible", func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(target.compiled, responses)
+			conv, err := p.ResolveConversionForPair(target.compiled, responses, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := responses.DecodeResponse(ctx, jsonResp, opOpts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sink := &p.DiagnosticSink{}
+			route := (p.ConversionContext{Source: responses.Identity(), Target: target.compiled.Identity(), Operation: "generate", Transport: p.HTTPJSON, Model: "gpt-6-sol"}).WithOperation(opOpts)
+			converted, err := conv.Response(ctx, decoded, route, sink)
+			if err != nil {
+				t.Fatalf("Response conversion failed: %v", err)
+			}
+			wire, err := target.compiled.EncodeResponse(ctx, converted, opOpts)
+			if err != nil {
+				t.Fatalf("EncodeResponse failed: %v", err)
+			}
+			if err := target.compiled.ValidateWireOutput(p.EncodeResponse, mustVal(t, string(wire))); err != nil {
+				t.Fatalf("ValidateWireOutput failed: %v\nwire: %s", err, string(wire))
+			}
+			if !strings.Contains(string(wire), target.wantJSONMarker) || !strings.Contains(string(wire), "**Step 1**") || !strings.Contains(string(wire), "**Step 2**") {
+				t.Fatalf("expected projected summary text in %s wire, got: %s", target.name, string(wire))
+			}
+			foundDegrade := false
+			for _, issue := range sink.Issues() {
+				if issue.RuleID == "response-reasoning-summary" && issue.Code == p.ConversionDegraded {
+					foundDegrade = true
+					break
+				}
+			}
+			if !foundDegrade {
+				t.Fatalf("expected response-reasoning-summary degradation diagnostic, got %+v", sink.Issues())
+			}
+		})
+
+		t.Run(target.name+"/json_strict_rejected", func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(target.compiled, responses)
+			policy.Mode = "strict"
+			conv, err := p.ResolveConversionForPair(target.compiled, responses, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := responses.DecodeResponse(ctx, jsonResp, opOpts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			route := (p.ConversionContext{Source: responses.Identity(), Target: target.compiled.Identity(), Operation: "generate", Transport: p.HTTPJSON, Model: "gpt-6-sol"}).WithOperation(opOpts)
+			if _, err := conv.Response(ctx, decoded, route, &p.DiagnosticSink{}); err == nil {
+				t.Fatalf("expected strict mode to reject reasoning summary projection")
+			}
+		})
+
+		t.Run(target.name+"/json_rule_disabled_guard_rejects", func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(target.compiled, responses)
+			for i := range policy.Rules {
+				if policy.Rules[i].ID == "response-reasoning-summary" {
+					policy.Rules[i].Enabled = false
+				}
+			}
+			conv, err := p.ResolveConversionForPair(target.compiled, responses, policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := responses.DecodeResponse(ctx, jsonResp, opOpts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			route := (p.ConversionContext{Source: responses.Identity(), Target: target.compiled.Identity(), Operation: "generate", Transport: p.HTTPJSON, Model: "gpt-6-sol"}).WithOperation(opOpts)
+			converted, err := conv.Response(ctx, decoded, route, &p.DiagnosticSink{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := target.compiled.EncodeResponse(ctx, converted, opOpts); err == nil {
+				t.Fatalf("expected raw encoder guard to reject unprojected reasoning summary when rule is disabled")
+			}
+		})
+
+		t.Run(target.name+"/sse_multipart_compatible", func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(target.compiled, responses)
+			emitted, sink, err := runSSEConversionPipeline(t, target.compiled, responses, policy, opOpts, sseFrames, "audit-2")
+			if err != nil {
+				t.Fatalf("SSE pipeline failed: %v", err)
+			}
+			joined := strings.Join(emitted, "\n")
+			if !strings.Contains(joined, target.wantSSEMarker) || !strings.Contains(joined, "**Step 1**") || !strings.Contains(joined, "**Step 2**") {
+				t.Fatalf("expected both summary parts in %s SSE output, got:\n%s", target.name, joined)
+			}
+			foundDegrade := false
+			for _, issue := range sink.Issues() {
+				if issue.RuleID == "event-reasoning-summary" && issue.Code == p.ConversionDegraded {
+					foundDegrade = true
+					break
+				}
+			}
+			if !foundDegrade {
+				t.Fatalf("expected event-reasoning-summary degradation diagnostic, got %+v", sink.Issues())
+			}
+		})
+
+		t.Run(target.name+"/sse_strict_rejected", func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(target.compiled, responses)
+			policy.Mode = "strict"
+			if _, _, err := runSSEConversionPipeline(t, target.compiled, responses, policy, opOpts, sseFrames, "audit-2"); err == nil {
+				t.Fatalf("expected strict mode to reject SSE reasoning summary")
+			}
+		})
+
+		t.Run(target.name+"/sse_rule_disabled_guard_rejects", func(t *testing.T) {
+			policy := p.DefaultConversionPolicy(target.compiled, responses)
+			for i := range policy.Rules {
+				if policy.Rules[i].ID == "event-reasoning-summary" {
+					policy.Rules[i].Enabled = false
+				}
+			}
+			if _, _, err := runSSEConversionPipeline(t, target.compiled, responses, policy, opOpts, sseFrames, "audit-2"); err == nil {
+				t.Fatalf("expected raw encoder guard to reject SSE reasoning summary when rule is disabled")
+			}
+		})
+	}
+}

@@ -23,7 +23,10 @@ import (
 
 // --- continuation.go ---
 
-const ContinuationPrefix = "elysia-continuation.v1."
+const (
+	ContinuationPrefix            = "elysia-continuation.v1."
+	reasoningSummaryJoinSeparator = "\n\n"
+)
 
 // ContinuationRecord contains only the original signed fragment, not user
 // history. Owner and parent are keyed digests; no credential is serialized.
@@ -128,6 +131,44 @@ func HasVisibleReasoningPayload(node Node) bool {
 	return hasSignificantReasoningPayload(node) || len(node.ReasoningContent) > 0 || len(node.Children) > 0
 }
 
+// ProjectedSummaryReasoningNode flattens a structured reasoning node whose
+// visible text lives solely in plain-text summary children into the equivalent
+// plain visible reasoning node emitted by compatible cross-protocol projection.
+func ProjectedSummaryReasoningNode(node Node) (Node, bool) {
+	if node.Kind != ReasoningNode || len(node.Children) == 0 || hasSignificantReasoningPayload(node) || len(node.ReasoningContent) > 0 {
+		return Node{}, false
+	}
+	var joined strings.Builder
+	for i, child := range node.Children {
+		if !PlainReasoningTextPart(child) {
+			return Node{}, false
+		}
+		var text string
+		if err := child.Payload.Decode(&text); err != nil {
+			return Node{}, false
+		}
+		if i > 0 {
+			joined.WriteString(reasoningSummaryJoinSeparator)
+		}
+		joined.WriteString(text)
+	}
+	return Node{
+		Kind:    ReasoningNode,
+		Payload: StringValue(joined.String()),
+	}, true
+}
+
+// ContinuationRecordMatchesDigest reports whether a sealed continuation record
+// matches a client history node's digest directly or via its deterministic
+// summary-to-visible projection.
+func ContinuationRecordMatchesDigest(record ContinuationRecord, digest string) bool {
+	if record.Digest == digest {
+		return true
+	}
+	projected, ok := ProjectedSummaryReasoningNode(record.Node)
+	return ok && ContinuationNodeDigest(record.Node) == record.Digest && ContinuationNodeDigest(projected) == digest
+}
+
 func normalizeContinuationReasoningPayload(node *Node) {
 	if node.Kind == ReasoningNode && !hasSignificantReasoningPayload(*node) {
 		node.Payload = Value{}
@@ -224,8 +265,20 @@ func RestoreContinuation(node *Node, record ContinuationRecord, owner string, sc
 	if err := validateContinuationTarget(record, owner, scope, target); err != nil {
 		return err
 	}
-	if ContinuationNodeDigest(*node) != record.Digest {
-		return fmt.Errorf("continuation content changed")
+	digest := ContinuationNodeDigest(*node)
+	isSummaryProjection := false
+	if digest != record.Digest {
+		projected, ok := ProjectedSummaryReasoningNode(record.Node)
+		if !ok || ContinuationNodeDigest(record.Node) != record.Digest || digest != ContinuationNodeDigest(projected) {
+			return fmt.Errorf("continuation content changed")
+		}
+		isSummaryProjection = true
+	}
+	if isSummaryProjection {
+		node.ReasoningForm = record.Node.ReasoningForm
+		node.Children = cloneNodes(record.Node.Children)
+		node.ReasoningContent = cloneNodes(record.Node.ReasoningContent)
+		node.Payload = Value{}
 	}
 	if HasContinuationState(*node) {
 		return nil
@@ -1133,7 +1186,8 @@ func sameContinuationItem(left, right streamItemInput) bool {
 	}
 	// Response identity is a target presentation decision; item identity and
 	// parent/index associations still bind this event to its collected content.
-	return left.Type == right.Type && left.Collection == right.Collection &&
+	sameCollection := left.Collection == right.Collection || (left.Collection == "summary" && right.Collection == "reasoning_content")
+	return left.Type == right.Type && sameCollection &&
 		equalValues(left.ItemID, right.ItemID) && equalValues(left.ParentID, right.ParentID) &&
 		equalValues(left.CallID, right.CallID) && equalValues(left.Delta, right.Delta) &&
 		sameContinuationNode(left.Item, right.Item)
@@ -1145,6 +1199,17 @@ func sameContinuationNode(left, right *Node) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
+	if sameContinuationNodeExact(left, right) {
+		return true
+	}
+	if projected, ok := ProjectedSummaryReasoningNode(*left); ok {
+		projected.Metadata = left.Metadata
+		return sameContinuationNodeExact(&projected, right)
+	}
+	return false
+}
+
+func sameContinuationNodeExact(left, right *Node) bool {
 	a, b := CanonicalReasoning(*left), CanonicalReasoning(*right)
 	normalizeContinuationReasoningPayload(&a)
 	normalizeContinuationReasoningPayload(&b)

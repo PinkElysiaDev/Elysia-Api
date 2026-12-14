@@ -1336,3 +1336,288 @@ func TestGeminiIngressAnthropicSSEFoldedSignatureAndEmptyThinking(t *testing.T) 
 		})
 	}
 }
+
+func TestCrossProtocolResponsesSummaryContinuationRoundtrip(t *testing.T) {
+	t.Parallel()
+	const (
+		encryptedSecret = "enc_summary_secret_token"
+		part1Text       = "**Plan**"
+		part2Text       = "**Call tool**"
+		joinedSummary   = "**Plan**\n\n**Call tool**"
+		callID          = "call_sum_1"
+	)
+
+	newResponsesSummaryProvider := func(t *testing.T, calls *atomic.Int32, turn2Req *string) *httptest.Server {
+		t.Helper()
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			call := calls.Add(1)
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), protocol.ContinuationPrefix) {
+				t.Errorf("continuation carrier leaked upstream on call %d: %s", call, string(raw))
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			if call == 1 {
+				frames := []string{
+					`{"type":"response.created","sequence_number":0,"response":{"id":"resp_sum_rt_1","object":"response","status":"in_progress","output":[]}}`,
+					`{"type":"codex.response.metadata","sequence_number":1}`,
+					`{"type":"response.in_progress","sequence_number":2,"response":{"id":"resp_sum_rt_1","object":"response","status":"in_progress","model":"upstream-model","created_at":1797233645,"output":[]}}`,
+					fmt.Sprintf(`{"type":"response.output_item.added","sequence_number":3,"output_index":0,"item":{"type":"reasoning","id":"rs_sum_1","summary":[],"content":[],"encrypted_content":%q}}`, encryptedSecret),
+					`{"type":"response.reasoning_summary_part.added","sequence_number":4,"output_index":0,"summary_index":0,"item_id":"rs_sum_1","part":{"type":"summary_text","text":""}}`,
+					fmt.Sprintf(`{"type":"response.reasoning_summary_text.delta","sequence_number":5,"output_index":0,"summary_index":0,"item_id":"rs_sum_1","delta":%q}`, part1Text),
+					fmt.Sprintf(`{"type":"response.reasoning_summary_text.done","sequence_number":6,"output_index":0,"summary_index":0,"item_id":"rs_sum_1","text":%q}`, part1Text),
+					fmt.Sprintf(`{"type":"response.reasoning_summary_part.done","sequence_number":7,"output_index":0,"summary_index":0,"item_id":"rs_sum_1","part":{"type":"summary_text","text":%q}}`, part1Text),
+					`{"type":"response.reasoning_summary_part.added","sequence_number":8,"output_index":0,"summary_index":1,"item_id":"rs_sum_1","part":{"type":"summary_text","text":""}}`,
+					fmt.Sprintf(`{"type":"response.reasoning_summary_text.delta","sequence_number":9,"output_index":0,"summary_index":1,"item_id":"rs_sum_1","delta":%q}`, part2Text),
+					fmt.Sprintf(`{"type":"response.reasoning_summary_text.done","sequence_number":10,"output_index":0,"summary_index":1,"item_id":"rs_sum_1","text":%q}`, part2Text),
+					fmt.Sprintf(`{"type":"response.reasoning_summary_part.done","sequence_number":11,"output_index":0,"summary_index":1,"item_id":"rs_sum_1","part":{"type":"summary_text","text":%q}}`, part2Text),
+					fmt.Sprintf(`{"type":"response.output_item.done","sequence_number":12,"output_index":0,"item":{"type":"reasoning","id":"rs_sum_1","summary":[{"type":"summary_text","text":%q},{"type":"summary_text","text":%q}],"content":[],"encrypted_content":%q}}`, part1Text, part2Text, encryptedSecret),
+					fmt.Sprintf(`{"type":"response.output_item.added","sequence_number":13,"output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":%q,"name":"audit_echo","arguments":"","status":"in_progress"}}`, callID),
+					`{"type":"response.function_call_arguments.delta","sequence_number":14,"output_index":1,"item_id":"fc_1","delta":"{\"value\":7}"}`,
+					`{"type":"response.function_call_arguments.done","sequence_number":15,"output_index":1,"item_id":"fc_1","arguments":"{\"value\":7}"}`,
+					fmt.Sprintf(`{"type":"response.output_item.done","sequence_number":16,"output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":%q,"name":"audit_echo","arguments":"{\"value\":7}","status":"completed"}}`, callID),
+					fmt.Sprintf(`{"type":"response.completed","sequence_number":17,"response":{"id":"resp_sum_rt_1","object":"response","status":"completed","model":"upstream-model","created_at":1797233645,"output":[{"type":"reasoning","id":"rs_sum_1","summary":[{"type":"summary_text","text":%q},{"type":"summary_text","text":%q}],"content":[],"encrypted_content":%q},{"type":"function_call","id":"fc_1","call_id":%q,"name":"audit_echo","arguments":"{\"value\":7}","status":"completed"}],"usage":{"input_tokens":10,"output_tokens":8,"total_tokens":18}}}`, part1Text, part2Text, encryptedSecret, callID),
+				}
+				for _, f := range frames {
+					_, _ = io.WriteString(w, "data: "+f+"\n\n")
+				}
+				return
+			}
+			*turn2Req = string(raw)
+			frames := []string{
+				`{"type":"response.created","sequence_number":0,"response":{"id":"resp_sum_rt_2","object":"response","status":"in_progress","model":"upstream-model","created_at":1797233650,"output":[]}}`,
+				`{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_2","role":"assistant","status":"in_progress","content":[]}}`,
+				`{"type":"response.content_part.added","sequence_number":2,"output_index":0,"content_index":0,"item_id":"msg_2","part":{"type":"output_text","text":""}}`,
+				`{"type":"response.output_text.delta","sequence_number":3,"output_index":0,"content_index":0,"item_id":"msg_2","delta":"all done"}`,
+				`{"type":"response.output_text.done","sequence_number":4,"output_index":0,"content_index":0,"item_id":"msg_2","text":"all done"}`,
+				`{"type":"response.content_part.done","sequence_number":5,"output_index":0,"content_index":0,"item_id":"msg_2","part":{"type":"output_text","text":"all done"}}`,
+				`{"type":"response.output_item.done","sequence_number":6,"output_index":0,"item":{"type":"message","id":"msg_2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"all done"}]}}`,
+				`{"type":"response.completed","sequence_number":7,"response":{"id":"resp_sum_rt_2","object":"response","status":"completed","model":"upstream-model","created_at":1797233650,"output":[{"type":"message","id":"msg_2","role":"assistant","status":"completed","content":[{"type":"output_text","text":"all done"}]}],"usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`,
+			}
+			for _, f := range frames {
+				_, _ = io.WriteString(w, "data: "+f+"\n\n")
+			}
+		}))
+	}
+
+	assertRestoredResponsesSummary := func(t *testing.T, turn2Req string) {
+		t.Helper()
+		for _, want := range []string{
+			fmt.Sprintf(`"encrypted_content":%q`, encryptedSecret),
+			fmt.Sprintf(`"text":%q`, part1Text),
+			fmt.Sprintf(`"text":%q`, part2Text),
+			`"type":"summary_text"`,
+		} {
+			if !strings.Contains(turn2Req, want) {
+				t.Fatalf("expected restored Responses summary token %s in turn 2 upstream request, got:\n%s", want, turn2Req)
+			}
+		}
+	}
+
+	t.Run("anthropic_ingress_and_tamper_rejection", func(t *testing.T) {
+		s, _ := newProtocolAdminTestServer(t)
+		activateDiscoveryPresets(t, s)
+		service, _ := s.protocolService()
+		upstream, _ := service.Pin(protocol.PresetResponsesID)
+
+		var calls atomic.Int32
+		var turn2Req string
+		provider := newResponsesSummaryProvider(t, &calls, &turn2Req)
+		defer provider.Close()
+		setupGatewayModel(t, s, upstream, provider.URL)
+		enableGatewayTestModelTools(t, s)
+
+		callAnthropic := func(body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/gateway/anthropic-messages/v1/messages", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer gateway-test-token")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			serveTestHTTP(s.engine, rec, req)
+			return rec
+		}
+
+		first := callAnthropic(`{"model":"group","max_tokens":1024,"stream":true,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"Call audit_echo"}],"tools":[{"name":"audit_echo","description":"Echo","input_schema":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}`)
+		if first.Code != http.StatusOK || first.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+			t.Fatalf("turn 1 failed: HTTP %d trailer=%q body=%s", first.Code, first.Result().Trailer.Get(gatewayStreamErrorTrailer), first.Body.String())
+		}
+		var thinking strings.Builder
+		var carrier string
+		for _, frame := range parseSSEDataFrames(first.Body.String()) {
+			var ev struct {
+				ContentBlock struct {
+					Type      string `json:"type"`
+					Signature string `json:"signature"`
+				} `json:"content_block"`
+				Delta struct {
+					Type      string `json:"type"`
+					Thinking  string `json:"thinking"`
+					Signature string `json:"signature"`
+				} `json:"delta"`
+			}
+			_ = sonic.ConfigStd.Unmarshal([]byte(frame), &ev)
+			if ev.Delta.Type == "thinking_delta" {
+				thinking.WriteString(ev.Delta.Thinking)
+			}
+			if strings.HasPrefix(ev.ContentBlock.Signature, protocol.ContinuationPrefix) {
+				carrier = ev.ContentBlock.Signature
+			}
+			if ev.Delta.Type == "signature_delta" && strings.HasPrefix(ev.Delta.Signature, protocol.ContinuationPrefix) {
+				carrier = ev.Delta.Signature
+			}
+		}
+		if thinking.String() != joinedSummary {
+			t.Fatalf("expected projected thinking %q, got %q", joinedSummary, thinking.String())
+		}
+		if carrier == "" {
+			t.Fatalf("expected continuation carrier in Anthropic signature_delta, body:\n%s", first.Body.String())
+		}
+
+		// Tampered thinking must be rejected cleanly before reaching upstream.
+		tamperedBody := fmt.Sprintf(`{"model":"group","max_tokens":1024,"stream":true,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"Call audit_echo"},{"role":"assistant","content":[{"type":"thinking","thinking":"**Tampered**","signature":""},{"type":"tool_use","id":%q,"name":"audit_echo","input":{"value":7}},{"type":"thinking","thinking":"","signature":%q}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":%q,"content":"{\"value\":7}"}]}],"tools":[{"name":"audit_echo","description":"Echo","input_schema":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}`, callID, carrier, callID)
+		tampered := callAnthropic(tamperedBody)
+		if tampered.Code == http.StatusOK || calls.Load() != 1 {
+			t.Fatalf("expected tampered thinking to be rejected pre-dial, got HTTP %d calls=%d body=%s", tampered.Code, calls.Load(), tampered.Body.String())
+		}
+
+		turn2Body := fmt.Sprintf(`{"model":"group","max_tokens":1024,"stream":true,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"Call audit_echo"},{"role":"assistant","content":[{"type":"thinking","thinking":%q,"signature":""},{"type":"tool_use","id":%q,"name":"audit_echo","input":{"value":7}},{"type":"thinking","thinking":"","signature":%q}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":%q,"content":"{\"value\":7}"}]}],"tools":[{"name":"audit_echo","description":"Echo","input_schema":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}`, thinking.String(), callID, carrier, callID)
+		second := callAnthropic(turn2Body)
+		if second.Code != http.StatusOK || second.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+			t.Fatalf("turn 2 failed: HTTP %d trailer=%q body=%s", second.Code, second.Result().Trailer.Get(gatewayStreamErrorTrailer), second.Body.String())
+		}
+		assertRestoredResponsesSummary(t, turn2Req)
+	})
+
+	t.Run("gemini_ingress_unmerged_chunks_roundtrip", func(t *testing.T) {
+		s, _ := newProtocolAdminTestServer(t)
+		activateDiscoveryPresets(t, s)
+		service, _ := s.protocolService()
+		upstream, _ := service.Pin(protocol.PresetResponsesID)
+
+		var calls atomic.Int32
+		var turn2Req string
+		provider := newResponsesSummaryProvider(t, &calls, &turn2Req)
+		defer provider.Close()
+		setupGatewayModel(t, s, upstream, provider.URL)
+		enableGatewayTestModelTools(t, s)
+
+		callGemini := func(body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/gateway/google-generate-content/v1beta/models/group:streamGenerateContent?alt=sse", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer gateway-test-token")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			serveTestHTTP(s.engine, rec, req)
+			return rec
+		}
+
+		first := callGemini(`{"contents":[{"role":"user","parts":[{"text":"Call audit_echo"}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":1024}},"tools":[{"functionDeclarations":[{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}]}`)
+		if first.Code != http.StatusOK || first.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+			t.Fatalf("turn 1 failed: HTTP %d trailer=%q body=%s", first.Code, first.Result().Trailer.Get(gatewayStreamErrorTrailer), first.Body.String())
+		}
+		type geminiPart struct {
+			Text             *string          `json:"text,omitempty"`
+			Thought          *bool            `json:"thought,omitempty"`
+			ThoughtSignature string           `json:"thoughtSignature,omitempty"`
+			FunctionCall     *json.RawMessage `json:"functionCall,omitempty"`
+		}
+		var assembled []geminiPart
+		for _, frame := range parseSSEDataFrames(first.Body.String()) {
+			var chunk struct {
+				Candidates []struct {
+					Content struct {
+						Parts []geminiPart `json:"parts"`
+					} `json:"content"`
+				} `json:"candidates"`
+			}
+			if err := sonic.ConfigStd.Unmarshal([]byte(frame), &chunk); err != nil {
+				t.Fatal(err)
+			}
+			if len(chunk.Candidates) == 0 {
+				continue
+			}
+			for _, part := range chunk.Candidates[0].Content.Parts {
+				isEmptyText := part.Text == nil || *part.Text == ""
+				if part.FunctionCall == nil && isEmptyText && part.ThoughtSignature != "" {
+					assembled[len(assembled)-1].ThoughtSignature = part.ThoughtSignature
+					continue
+				}
+				if part.FunctionCall == nil && isEmptyText && part.ThoughtSignature == "" {
+					continue
+				}
+				assembled = append(assembled, part)
+			}
+		}
+		partsJSON, err := sonic.ConfigStd.Marshal(assembled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(partsJSON), protocol.ContinuationPrefix) {
+			t.Fatalf("expected continuation carrier in Gemini parts: %s", string(partsJSON))
+		}
+		turn2Body := fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"Call audit_echo"}]},{"role":"model","parts":%s},{"role":"user","parts":[{"functionResponse":{"id":%q,"name":"audit_echo","response":{"value":7}}}]}],"generationConfig":{"thinkingConfig":{"includeThoughts":true,"thinkingBudget":1024}},"tools":[{"functionDeclarations":[{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]}]}`, string(partsJSON), callID)
+		second := callGemini(turn2Body)
+		if second.Code != http.StatusOK || second.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+			t.Fatalf("turn 2 failed: HTTP %d trailer=%q body=%s", second.Code, second.Result().Trailer.Get(gatewayStreamErrorTrailer), second.Body.String())
+		}
+		assertRestoredResponsesSummary(t, turn2Req)
+	})
+
+	t.Run("chat_ingress_roundtrip", func(t *testing.T) {
+		s, _ := newProtocolAdminTestServer(t)
+		activateDiscoveryPresets(t, s)
+		service, _ := s.protocolService()
+		upstream, _ := service.Pin(protocol.PresetResponsesID)
+
+		var calls atomic.Int32
+		var turn2Req string
+		provider := newResponsesSummaryProvider(t, &calls, &turn2Req)
+		defer provider.Close()
+		setupGatewayModel(t, s, upstream, provider.URL)
+		enableGatewayTestModelTools(t, s)
+
+		callChat := func(body string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/gateway/openai-chat-completions/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer gateway-test-token")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			serveTestHTTP(s.engine, rec, req)
+			return rec
+		}
+
+		first := callChat(`{"model":"group","stream":true,"reasoning_effort":"low","messages":[{"role":"user","content":"Call audit_echo"}],"tools":[{"type":"function","function":{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}}]}`)
+		if first.Code != http.StatusOK || first.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+			t.Fatalf("turn 1 failed: HTTP %d trailer=%q body=%s", first.Code, first.Result().Trailer.Get(gatewayStreamErrorTrailer), first.Body.String())
+		}
+		var reasoning strings.Builder
+		var carriers []string
+		for _, frame := range parseSSEDataFrames(first.Body.String()) {
+			if frame == "[DONE]" {
+				continue
+			}
+			var chunk struct {
+				Choices []struct {
+					Delta struct {
+						ReasoningContent   string   `json:"reasoning_content"`
+						ElysiaContinuation []string `json:"elysia_continuation"`
+					} `json:"delta"`
+				} `json:"choices"`
+			}
+			_ = sonic.ConfigStd.Unmarshal([]byte(frame), &chunk)
+			if len(chunk.Choices) > 0 {
+				reasoning.WriteString(chunk.Choices[0].Delta.ReasoningContent)
+				carriers = append(carriers, chunk.Choices[0].Delta.ElysiaContinuation...)
+			}
+		}
+		if reasoning.String() != joinedSummary {
+			t.Fatalf("expected Chat reasoning_content %q, got %q", joinedSummary, reasoning.String())
+		}
+		if len(carriers) == 0 || !strings.HasPrefix(carriers[0], protocol.ContinuationPrefix) {
+			t.Fatalf("expected elysia_continuation carrier in Chat SSE, body:\n%s", first.Body.String())
+		}
+		carriersJSON, _ := sonic.ConfigStd.Marshal(carriers)
+		turn2Body := fmt.Sprintf(`{"model":"group","stream":true,"reasoning_effort":"low","messages":[{"role":"user","content":"Call audit_echo"},{"role":"assistant","content":null,"reasoning_content":%q,"elysia_continuation":%s,"tool_calls":[{"id":%q,"type":"function","function":{"name":"audit_echo","arguments":"{\"value\":7}"}}]},{"role":"tool","tool_call_id":%q,"content":"{\"value\":7}"}],"tools":[{"type":"function","function":{"name":"audit_echo","description":"Echo","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}}]}`, reasoning.String(), string(carriersJSON), callID, callID)
+		second := callChat(turn2Body)
+		if second.Code != http.StatusOK || second.Result().Trailer.Get(gatewayStreamErrorTrailer) != "" {
+			t.Fatalf("turn 2 failed: HTTP %d trailer=%q body=%s", second.Code, second.Result().Trailer.Get(gatewayStreamErrorTrailer), second.Body.String())
+		}
+		assertRestoredResponsesSummary(t, turn2Req)
+	})
+}

@@ -64,6 +64,19 @@ func compileTypedControlSetter(root reflect.Type, path string) (func(any, JSONOu
 			return replaceControlValue(output, &document.(*Event).ResponseID, reader)
 		}, StringType, nil
 	}
+	if root == reflect.TypeFor[Event]() && path == "/collection" {
+		return func(document any, output JSONOutput, _ *valueReader) error {
+			if output.IsZero() {
+				document.(*Event).Collection = ""
+				return nil
+			}
+			text, err := readPlannedString(output)
+			if err == nil {
+				document.(*Event).Collection = text
+			}
+			return err
+		}, StringType, nil
+	}
 	if root == reflect.TypeFor[Event]() {
 		var selectField func(*Response) *Value
 		switch path {
@@ -1090,6 +1103,37 @@ func compileNodeControlSetter(path string) (func(any, JSONOutput, *valueReader) 
 			return replaceControlObject(output, &document.(*Node).Attributes, reader)
 		}, ObjectType, nil
 	}
+	if path == "/reasoningForm" {
+		return func(document any, output JSONOutput, _ *valueReader) error {
+			if output.IsZero() {
+				document.(*Node).ReasoningForm = ""
+				return nil
+			}
+			text, err := readPlannedString(output)
+			if err == nil {
+				document.(*Node).ReasoningForm = ReasoningForm(text)
+			}
+			return err
+		}, StringType, nil
+	}
+	if path == "/children" {
+		return func(document any, output JSONOutput, _ *valueReader) error {
+			if !output.IsZero() {
+				return fmt.Errorf("node children control supports only omission")
+			}
+			document.(*Node).Children = nil
+			return nil
+		}, AnyType, nil
+	}
+	if path == "/reasoningContent" {
+		return func(document any, output JSONOutput, _ *valueReader) error {
+			if !output.IsZero() {
+				return fmt.Errorf("node reasoningContent control supports only omission")
+			}
+			document.(*Node).ReasoningContent = nil
+			return nil
+		}, AnyType, nil
+	}
 	var selectField func(*Node) *Value
 	switch path {
 	case "/id":
@@ -1099,7 +1143,7 @@ func compileNodeControlSetter(path string) (func(any, JSONOutput, *valueReader) 
 	case "/payload":
 		selectField = func(node *Node) *Value { return &node.Payload }
 	default:
-		return nil, "", fmt.Errorf("node controls can update only id, status, payload or attributes")
+		return nil, "", fmt.Errorf("node controls can update only id, status, payload, attributes, reasoningForm, children or reasoningContent")
 	}
 	return func(document any, output JSONOutput, reader *valueReader) error {
 		return replaceControlValue(output, selectField(document.(*Node)), reader)

@@ -203,7 +203,7 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 		byCall := n.Kind == protocol.ToolCallNode && !n.CallID.IsZero() && !n.CallID.IsNull()
 		matches := []protocol.ContinuationRecord{}
 		for _, r := range records {
-			if r.Digest == digest && (byCall || r.Ordinal == position) && r.Parent == parent {
+			if protocol.ContinuationRecordMatchesDigest(r, digest) && (byCall || r.Ordinal == position) && r.Parent == parent {
 				matches = append(matches, r)
 			}
 		}
@@ -231,7 +231,7 @@ func (s *Server) restoreContinuationRegions(ctx context.Context, g *gatewayConti
 			if err := protocol.RestoreContinuation(n, matches[0], g.owner, g.scope, g.identity); err != nil {
 				return g.recoveryFailure(err.Error())
 			}
-			g.restored[digest] = true
+			g.restored[matches[0].Digest] = true
 			used[matches[0].ID] = true
 		}
 		return nil
@@ -317,12 +317,16 @@ func coalesceReasoningSlice(nodes []protocol.Node, record protocol.ContinuationR
 		if end-record.Ordinal < 2 {
 			continue
 		}
+		reasoningForm := record.Node.ReasoningForm
+		if _, isProjectedSummary := protocol.ProjectedSummaryReasoningNode(record.Node); isProjectedSummary {
+			reasoningForm = ""
+		}
 		candidate := protocol.Node{
 			Kind:          protocol.ReasoningNode,
-			ReasoningForm: record.Node.ReasoningForm,
+			ReasoningForm: reasoningForm,
 			Payload:       protocol.StringValue(combined.String()),
 		}
-		if protocol.ContinuationNodeDigest(candidate) != record.Digest {
+		if !protocol.ContinuationRecordMatchesDigest(record, protocol.ContinuationNodeDigest(candidate)) {
 			continue
 		}
 		if err := protocol.RestoreContinuation(&candidate, record, g.owner, g.scope, g.identity); err != nil {
