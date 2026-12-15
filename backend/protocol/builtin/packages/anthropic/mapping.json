@@ -455,6 +455,16 @@
                 "reason": "target requires the declared assistant history grouping before encoding"
               },
               {
+                "id": "tool-result-layout-required",
+                "kind": "reject",
+                "path": "/content",
+                "when": {
+                  "op": "ref",
+                  "ref": "has-ungrouped-tool-result-run"
+                },
+                "reason": "target requires adjacent user and tool result roots to be grouped into one user message before encoding"
+              },
+              {
                 "id": "retired-tracking-wrapper",
                 "kind": "reject",
                 "path": "/parameters/anthropic_metadata",
@@ -1629,6 +1639,68 @@
                         "reason": {
                           "op": "literal",
                           "value": "target combines separate instruction roots in one system envelope"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "id": "tool-result-history",
+            "order": 235,
+            "enabled": true,
+            "phase": "request",
+            "steps": [
+              {
+                "when": {
+                  "op": "any",
+                  "items": [
+                    {
+                      "op": "ref",
+                      "ref": "has-ungrouped-tool-result-run"
+                    },
+                    {
+                      "op": "all",
+                      "items": [
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "read",
+                            "from": "context",
+                            "path": "/isSameWire"
+                          }
+                        },
+                        {
+                          "op": "ref",
+                          "ref": "has-adjacent-user-roots"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "layout": {
+                  "operation": "group_runs",
+                  "path": "/content",
+                  "role": "user",
+                  "when": {
+                    "op": "ref",
+                    "ref": "layout-user-root"
+                  },
+                  "pathBinding": "history-path",
+                  "steps": [
+                    {
+                      "diagnostic": {
+                        "kind": "degrade",
+                        "source": {
+                          "op": "read",
+                          "from": "binding",
+                          "name": "history-path"
+                        },
+                        "reason": {
+                          "op": "literal",
+                          "value": "target combines adjacent user and tool result roots in one user message; root boundaries change"
                         }
                       }
                     }
@@ -21013,6 +21085,188 @@
         }
       ]
     },
+    "layout-user-root": {
+      "op": "any",
+      "items": [
+        {
+          "op": "equal",
+          "items": [
+            {
+              "op": "read",
+              "from": "input",
+              "path": "/kind"
+            },
+            {
+              "op": "literal",
+              "value": "tool_result"
+            }
+          ]
+        },
+        {
+          "op": "all",
+          "items": [
+            {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/kind"
+                },
+                {
+                  "op": "literal",
+                  "value": "message"
+                }
+              ]
+            },
+            {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/role"
+                },
+                {
+                  "op": "literal",
+                  "value": "user"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "adjacent-user-runs": {
+      "op": "filter",
+      "source": {
+        "op": "group_runs",
+        "source": {
+          "op": "read",
+          "from": "input",
+          "path": "/content"
+        },
+        "when": {
+          "op": "with_input",
+          "source": {
+            "op": "read",
+            "from": "item",
+            "path": ""
+          },
+          "body": {
+            "op": "ref",
+            "ref": "layout-user-root"
+          }
+        }
+      },
+      "when": {
+        "op": "all",
+        "items": [
+          {
+            "op": "integer",
+            "operation": "gt",
+            "items": [
+              {
+                "op": "length",
+                "source": {
+                  "op": "read",
+                  "from": "item",
+                  "path": ""
+                }
+              },
+              {
+                "op": "literal",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "op": "with_input",
+            "source": {
+              "op": "read",
+              "from": "item",
+              "path": "/0"
+            },
+            "body": {
+              "op": "ref",
+              "ref": "layout-user-root"
+            }
+          }
+        ]
+      }
+    },
+    "has-adjacent-user-roots": {
+      "op": "integer",
+      "operation": "gt",
+      "items": [
+        {
+          "op": "length",
+          "source": {
+            "op": "ref",
+            "ref": "adjacent-user-runs"
+          }
+        },
+        {
+          "op": "literal",
+          "value": 0
+        }
+      ]
+    },
+    "has-ungrouped-tool-result-run": {
+      "op": "integer",
+      "operation": "gt",
+      "items": [
+        {
+          "op": "length",
+          "source": {
+            "op": "filter",
+            "source": {
+              "op": "ref",
+              "ref": "adjacent-user-runs"
+            },
+            "when": {
+              "op": "integer",
+              "operation": "gt",
+              "items": [
+                {
+                  "op": "length",
+                  "source": {
+                    "op": "filter",
+                    "source": {
+                      "op": "read",
+                      "from": "item",
+                      "path": ""
+                    },
+                    "when": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/kind"
+                        },
+                        {
+                          "op": "literal",
+                          "value": "tool_result"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": 0
+                }
+              ]
+            }
+          }
+        },
+        {
+          "op": "literal",
+          "value": 0
+        }
+      ]
+    },
     "layout-response-root": {
       "op": "any",
       "items": [
@@ -26844,6 +27098,16 @@
             }
           },
           "reason": "target requires the declared assistant history grouping before encoding"
+        },
+        {
+          "id": "tool-result-layout-required",
+          "kind": "reject",
+          "path": "/content",
+          "when": {
+            "op": "ref",
+            "ref": "has-ungrouped-tool-result-run"
+          },
+          "reason": "target requires adjacent user and tool result roots to be grouped into one user message before encoding"
         },
         {
           "id": "metadata-target",
@@ -51114,6 +51378,68 @@
                   "reason": {
                     "op": "literal",
                     "value": "target combines separate instruction roots in one system envelope"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "tool-result-history",
+      "order": 235,
+      "enabled": true,
+      "phase": "request",
+      "steps": [
+        {
+          "when": {
+            "op": "any",
+            "items": [
+              {
+                "op": "ref",
+                "ref": "has-ungrouped-tool-result-run"
+              },
+              {
+                "op": "all",
+                "items": [
+                  {
+                    "op": "not",
+                    "source": {
+                      "op": "read",
+                      "from": "context",
+                      "path": "/isSameWire"
+                    }
+                  },
+                  {
+                    "op": "ref",
+                    "ref": "has-adjacent-user-roots"
+                  }
+                ]
+              }
+            ]
+          },
+          "layout": {
+            "operation": "group_runs",
+            "path": "/content",
+            "role": "user",
+            "when": {
+              "op": "ref",
+              "ref": "layout-user-root"
+            },
+            "pathBinding": "history-path",
+            "steps": [
+              {
+                "diagnostic": {
+                  "kind": "degrade",
+                  "source": {
+                    "op": "read",
+                    "from": "binding",
+                    "name": "history-path"
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "target combines adjacent user and tool result roots in one user message; root boundaries change"
                   }
                 }
               }
