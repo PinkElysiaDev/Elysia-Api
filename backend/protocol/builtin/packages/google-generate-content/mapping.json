@@ -3118,31 +3118,49 @@
                 }
               },
               "when": {
-                "op": "all",
+                "op": "any",
                 "items": [
                   {
-                    "op": "has_prefix",
-                    "source": {
-                      "op": "read",
-                      "from": "item"
-                    },
-                    "value": "wire:"
-                  },
-                  {
-                    "op": "not",
-                    "source": {
-                      "op": "equal",
-                      "items": [
-                        {
+                    "op": "all",
+                    "items": [
+                      {
+                        "op": "has_prefix",
+                        "source": {
                           "op": "read",
                           "from": "item"
                         },
-                        {
-                          "op": "literal",
-                          "value": "wire:gemini"
+                        "value": "wire:"
+                      },
+                      {
+                        "op": "not",
+                        "source": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "read",
+                              "from": "item"
+                            },
+                            {
+                              "op": "literal",
+                              "value": "wire:gemini"
+                            }
+                          ]
                         }
-                      ]
-                    }
+                      }
+                    ]
+                  },
+                  {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "read",
+                        "from": "item"
+                      },
+                      {
+                        "op": "literal",
+                        "value": "choiceExtensions"
+                      }
+                    ]
                   }
                 ]
               }
@@ -3157,6 +3175,74 @@
       "otherwise": {
         "op": "literal",
         "value": false
+      }
+    },
+    "strip-foreign-node-attributes": {
+      "op": "from_entries",
+      "policy": "reject",
+      "source": {
+        "op": "filter",
+        "source": {
+          "op": "entries",
+          "source": {
+            "op": "read",
+            "from": "input",
+            "path": "/attributes"
+          }
+        },
+        "when": {
+          "op": "not",
+          "source": {
+            "op": "any",
+            "items": [
+              {
+                "op": "all",
+                "items": [
+                  {
+                    "op": "has_prefix",
+                    "source": {
+                      "op": "read",
+                      "from": "item",
+                      "path": "/key"
+                    },
+                    "value": "wire:"
+                  },
+                  {
+                    "op": "not",
+                    "source": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/key"
+                        },
+                        {
+                          "op": "literal",
+                          "value": "wire:gemini"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "read",
+                    "from": "item",
+                    "path": "/key"
+                  },
+                  {
+                    "op": "literal",
+                    "value": "choiceExtensions"
+                  }
+                ]
+              }
+            ]
+          }
+        }
       }
     },
     "has-empty-visible-reasoning": {
@@ -48695,123 +48781,13 @@
             "steps": [
               {
                 "when": {
-                  "op": "if",
-                  "when": {
-                    "op": "present",
-                    "source": {
-                      "op": "read",
-                      "from": "input",
-                      "path": "/attributes"
-                    }
-                  },
-                  "then": {
-                    "op": "not",
-                    "source": {
-                      "op": "equal",
-                      "items": [
-                        {
-                          "op": "filter",
-                          "source": {
-                            "op": "entries",
-                            "source": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/attributes"
-                            }
-                          },
-                          "when": {
-                            "op": "all",
-                            "items": [
-                              {
-                                "op": "has_prefix",
-                                "source": {
-                                  "op": "read",
-                                  "from": "item",
-                                  "path": "/key"
-                                },
-                                "value": "wire:"
-                              },
-                              {
-                                "op": "not",
-                                "source": {
-                                  "op": "equal",
-                                  "items": [
-                                    {
-                                      "op": "read",
-                                      "from": "item",
-                                      "path": "/key"
-                                    },
-                                    {
-                                      "op": "literal",
-                                      "value": "wire:gemini"
-                                    }
-                                  ]
-                                }
-                              }
-                            ]
-                          }
-                        },
-                        {
-                          "op": "literal",
-                          "value": []
-                        }
-                      ]
-                    }
-                  },
-                  "otherwise": {
-                    "op": "literal",
-                    "value": false
-                  }
+                  "op": "ref",
+                  "ref": "has-foreign-node-extension"
                 },
                 "set": {
                   "/attributes": {
-                    "op": "from_entries",
-                    "policy": "reject",
-                    "source": {
-                      "op": "filter",
-                      "source": {
-                        "op": "entries",
-                        "source": {
-                          "op": "read",
-                          "from": "input",
-                          "path": "/attributes"
-                        }
-                      },
-                      "when": {
-                        "op": "not",
-                        "source": {
-                          "op": "all",
-                          "items": [
-                            {
-                              "op": "has_prefix",
-                              "source": {
-                                "op": "read",
-                                "from": "item",
-                                "path": "/key"
-                              },
-                              "value": "wire:"
-                            },
-                            {
-                              "op": "not",
-                              "source": {
-                                "op": "equal",
-                                "items": [
-                                  {
-                                    "op": "read",
-                                    "from": "item",
-                                    "path": "/key"
-                                  },
-                                  {
-                                    "op": "literal",
-                                    "value": "wire:gemini"
-                                  }
-                                ]
-                              }
-                            }
-                          ]
-                        }
-                      }
-                    }
+                    "op": "ref",
+                    "ref": "strip-foreign-node-attributes"
                   }
                 },
                 "diagnostic": {
@@ -49000,123 +48976,13 @@
             "steps": [
               {
                 "when": {
-                  "op": "if",
-                  "when": {
-                    "op": "present",
-                    "source": {
-                      "op": "read",
-                      "from": "input",
-                      "path": "/attributes"
-                    }
-                  },
-                  "then": {
-                    "op": "not",
-                    "source": {
-                      "op": "equal",
-                      "items": [
-                        {
-                          "op": "filter",
-                          "source": {
-                            "op": "entries",
-                            "source": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/attributes"
-                            }
-                          },
-                          "when": {
-                            "op": "all",
-                            "items": [
-                              {
-                                "op": "has_prefix",
-                                "source": {
-                                  "op": "read",
-                                  "from": "item",
-                                  "path": "/key"
-                                },
-                                "value": "wire:"
-                              },
-                              {
-                                "op": "not",
-                                "source": {
-                                  "op": "equal",
-                                  "items": [
-                                    {
-                                      "op": "read",
-                                      "from": "item",
-                                      "path": "/key"
-                                    },
-                                    {
-                                      "op": "literal",
-                                      "value": "wire:gemini"
-                                    }
-                                  ]
-                                }
-                              }
-                            ]
-                          }
-                        },
-                        {
-                          "op": "literal",
-                          "value": []
-                        }
-                      ]
-                    }
-                  },
-                  "otherwise": {
-                    "op": "literal",
-                    "value": false
-                  }
+                  "op": "ref",
+                  "ref": "has-foreign-node-extension"
                 },
                 "set": {
                   "/attributes": {
-                    "op": "from_entries",
-                    "policy": "reject",
-                    "source": {
-                      "op": "filter",
-                      "source": {
-                        "op": "entries",
-                        "source": {
-                          "op": "read",
-                          "from": "input",
-                          "path": "/attributes"
-                        }
-                      },
-                      "when": {
-                        "op": "not",
-                        "source": {
-                          "op": "all",
-                          "items": [
-                            {
-                              "op": "has_prefix",
-                              "source": {
-                                "op": "read",
-                                "from": "item",
-                                "path": "/key"
-                              },
-                              "value": "wire:"
-                            },
-                            {
-                              "op": "not",
-                              "source": {
-                                "op": "equal",
-                                "items": [
-                                  {
-                                    "op": "read",
-                                    "from": "item",
-                                    "path": "/key"
-                                  },
-                                  {
-                                    "op": "literal",
-                                    "value": "wire:gemini"
-                                  }
-                                ]
-                              }
-                            }
-                          ]
-                        }
-                      }
-                    }
+                    "op": "ref",
+                    "ref": "strip-foreign-node-attributes"
                   }
                 },
                 "diagnostic": {

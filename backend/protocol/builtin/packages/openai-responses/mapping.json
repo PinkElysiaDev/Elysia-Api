@@ -144,16 +144,31 @@
                 "source": "$input/attributes"
               },
               "when": {
-                "op": "all",
+                "op": "any",
                 "items": [
                   {
-                    "op": "has_prefix",
-                    "source": "$item",
-                    "value": "wire:"
+                    "op": "all",
+                    "items": [
+                      {
+                        "op": "has_prefix",
+                        "source": "$item",
+                        "value": "wire:"
+                      },
+                      {
+                        "op": "ref",
+                        "ref": "is-foreign-wire-key"
+                      }
+                    ]
                   },
                   {
-                    "op": "ref",
-                    "ref": "is-foreign-wire-key"
+                    "op": "equal",
+                    "items": [
+                      "$item",
+                      {
+                        "op": "literal",
+                        "value": "choiceExtensions"
+                      }
+                    ]
                   }
                 ]
               }
@@ -168,6 +183,58 @@
       "otherwise": {
         "op": "literal",
         "value": false
+      }
+    },
+    "strip-foreign-node-attributes": {
+      "op": "from_entries",
+      "policy": "reject",
+      "source": {
+        "op": "filter",
+        "source": {
+          "op": "entries",
+          "source": "$input/attributes"
+        },
+        "when": {
+          "op": "not",
+          "source": {
+            "op": "any",
+            "items": [
+              {
+                "op": "all",
+                "items": [
+                  {
+                    "op": "has_prefix",
+                    "source": "$item/key",
+                    "value": "wire:"
+                  },
+                  {
+                    "op": "not",
+                    "source": {
+                      "op": "equal",
+                      "items": [
+                        "$item/key",
+                        {
+                          "op": "literal",
+                          "value": "wire:openai_responses"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "op": "equal",
+                "items": [
+                  "$item/key",
+                  {
+                    "op": "literal",
+                    "value": "choiceExtensions"
+                  }
+                ]
+              }
+            ]
+          }
+        }
       }
     },
     "has-foreign-metadata": {
@@ -40586,6 +40653,169 @@
                     "value": "the completed enclosing message is represented by the response and separate output items"
                   }
                 }
+              },
+              {
+                "when": {
+                  "op": "all",
+                  "items": [
+                    {
+                      "op": "exists",
+                      "source": "$input/attributes/choiceIndex"
+                    },
+                    {
+                      "op": "any",
+                      "items": [
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "equal",
+                            "items": [
+                              "$input/attributes/choiceIndex",
+                              {
+                                "op": "literal",
+                                "value": 0
+                              }
+                            ]
+                          }
+                        },
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "equal",
+                            "items": [
+                              {
+                                "op": "length",
+                                "source": "$root/content"
+                              },
+                              {
+                                "op": "literal",
+                                "value": 1
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "diagnostic": {
+                  "kind": "reject",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": "$binding/node-path",
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "attributes"
+                      },
+                      {
+                        "op": "literal",
+                        "value": "choiceIndex"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "separate output items cannot represent multiple or non-primary choice envelopes"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "op": "all",
+                  "items": [
+                    {
+                      "op": "exists",
+                      "source": "$input/attributes/finishReason"
+                    },
+                    {
+                      "op": "any",
+                      "items": [
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "exists",
+                            "source": "$root/attributes/finishReason"
+                          }
+                        },
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "equal",
+                            "items": [
+                              "$input/attributes/finishReason",
+                              "$root/attributes/finishReason"
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "diagnostic": {
+                  "kind": "reject",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": "$binding/node-path",
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "attributes"
+                      },
+                      {
+                        "op": "literal",
+                        "value": "finishReason"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "separate output items cannot preserve a choice finish reason that differs from the response finish reason"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "op": "any",
+                  "items": [
+                    {
+                      "op": "exists",
+                      "source": "$input/attributes/choiceIndex"
+                    },
+                    {
+                      "op": "exists",
+                      "source": "$input/attributes/finishReason"
+                    }
+                  ]
+                },
+                "set": {
+                  "/attributes": {
+                    "op": "project",
+                    "source": "$input/attributes",
+                    "keys": [
+                      "choiceIndex",
+                      "finishReason"
+                    ],
+                    "policy": "exclude"
+                  }
+                },
+                "diagnostic": {
+                  "kind": "normalize",
+                  "source": {
+                    "op": "pointer_join",
+                    "source": "$binding/node-path",
+                    "items": [
+                      {
+                        "op": "literal",
+                        "value": "attributes"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "op": "literal",
+                    "value": "single-choice envelope index and matching finish reason are already represented by the response"
+                  }
+                }
               }
             ]
           }
@@ -44515,123 +44745,13 @@
             "steps": [
               {
                 "when": {
-                  "op": "if",
-                  "when": {
-                    "op": "present",
-                    "source": {
-                      "op": "read",
-                      "from": "input",
-                      "path": "/attributes"
-                    }
-                  },
-                  "then": {
-                    "op": "not",
-                    "source": {
-                      "op": "equal",
-                      "items": [
-                        {
-                          "op": "filter",
-                          "source": {
-                            "op": "entries",
-                            "source": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/attributes"
-                            }
-                          },
-                          "when": {
-                            "op": "all",
-                            "items": [
-                              {
-                                "op": "has_prefix",
-                                "source": {
-                                  "op": "read",
-                                  "from": "item",
-                                  "path": "/key"
-                                },
-                                "value": "wire:"
-                              },
-                              {
-                                "op": "not",
-                                "source": {
-                                  "op": "equal",
-                                  "items": [
-                                    {
-                                      "op": "read",
-                                      "from": "item",
-                                      "path": "/key"
-                                    },
-                                    {
-                                      "op": "literal",
-                                      "value": "wire:openai_responses"
-                                    }
-                                  ]
-                                }
-                              }
-                            ]
-                          }
-                        },
-                        {
-                          "op": "literal",
-                          "value": []
-                        }
-                      ]
-                    }
-                  },
-                  "otherwise": {
-                    "op": "literal",
-                    "value": false
-                  }
+                  "op": "ref",
+                  "ref": "has-foreign-node-extension"
                 },
                 "set": {
                   "/attributes": {
-                    "op": "from_entries",
-                    "policy": "reject",
-                    "source": {
-                      "op": "filter",
-                      "source": {
-                        "op": "entries",
-                        "source": {
-                          "op": "read",
-                          "from": "input",
-                          "path": "/attributes"
-                        }
-                      },
-                      "when": {
-                        "op": "not",
-                        "source": {
-                          "op": "all",
-                          "items": [
-                            {
-                              "op": "has_prefix",
-                              "source": {
-                                "op": "read",
-                                "from": "item",
-                                "path": "/key"
-                              },
-                              "value": "wire:"
-                            },
-                            {
-                              "op": "not",
-                              "source": {
-                                "op": "equal",
-                                "items": [
-                                  {
-                                    "op": "read",
-                                    "from": "item",
-                                    "path": "/key"
-                                  },
-                                  {
-                                    "op": "literal",
-                                    "value": "wire:openai_responses"
-                                  }
-                                ]
-                              }
-                            }
-                          ]
-                        }
-                      }
-                    }
+                    "op": "ref",
+                    "ref": "strip-foreign-node-attributes"
                   }
                 },
                 "diagnostic": {
@@ -44820,123 +44940,13 @@
             "steps": [
               {
                 "when": {
-                  "op": "if",
-                  "when": {
-                    "op": "present",
-                    "source": {
-                      "op": "read",
-                      "from": "input",
-                      "path": "/attributes"
-                    }
-                  },
-                  "then": {
-                    "op": "not",
-                    "source": {
-                      "op": "equal",
-                      "items": [
-                        {
-                          "op": "filter",
-                          "source": {
-                            "op": "entries",
-                            "source": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/attributes"
-                            }
-                          },
-                          "when": {
-                            "op": "all",
-                            "items": [
-                              {
-                                "op": "has_prefix",
-                                "source": {
-                                  "op": "read",
-                                  "from": "item",
-                                  "path": "/key"
-                                },
-                                "value": "wire:"
-                              },
-                              {
-                                "op": "not",
-                                "source": {
-                                  "op": "equal",
-                                  "items": [
-                                    {
-                                      "op": "read",
-                                      "from": "item",
-                                      "path": "/key"
-                                    },
-                                    {
-                                      "op": "literal",
-                                      "value": "wire:openai_responses"
-                                    }
-                                  ]
-                                }
-                              }
-                            ]
-                          }
-                        },
-                        {
-                          "op": "literal",
-                          "value": []
-                        }
-                      ]
-                    }
-                  },
-                  "otherwise": {
-                    "op": "literal",
-                    "value": false
-                  }
+                  "op": "ref",
+                  "ref": "has-foreign-node-extension"
                 },
                 "set": {
                   "/attributes": {
-                    "op": "from_entries",
-                    "policy": "reject",
-                    "source": {
-                      "op": "filter",
-                      "source": {
-                        "op": "entries",
-                        "source": {
-                          "op": "read",
-                          "from": "input",
-                          "path": "/attributes"
-                        }
-                      },
-                      "when": {
-                        "op": "not",
-                        "source": {
-                          "op": "all",
-                          "items": [
-                            {
-                              "op": "has_prefix",
-                              "source": {
-                                "op": "read",
-                                "from": "item",
-                                "path": "/key"
-                              },
-                              "value": "wire:"
-                            },
-                            {
-                              "op": "not",
-                              "source": {
-                                "op": "equal",
-                                "items": [
-                                  {
-                                    "op": "read",
-                                    "from": "item",
-                                    "path": "/key"
-                                  },
-                                  {
-                                    "op": "literal",
-                                    "value": "wire:openai_responses"
-                                  }
-                                ]
-                              }
-                            }
-                          ]
-                        }
-                      }
-                    }
+                    "op": "ref",
+                    "ref": "strip-foreign-node-attributes"
                   }
                 },
                 "diagnostic": {

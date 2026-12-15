@@ -131,3 +131,116 @@ func TestChatNullLogprobsDecodedAsAbsentAndUnfoldedForResponses(t *testing.T) {
 		t.Fatalf("expected non-null unmappable logprobs to remain in choiceExtensions, got %+v", decodedCustom.Content[0].Attributes)
 	}
 }
+
+func TestChatChoiceEnvelopeAttributesAcrossNonChatTargets(t *testing.T) {
+	chat := compileBuiltinForTest(t, "openai-chat-completions")
+	responses := compileBuiltinForTest(t, "openai-responses")
+	anthropic := compileBuiltinForTest(t, "anthropic-messages")
+	gemini := compileBuiltinForTest(t, "google-generate-content")
+
+	t.Run("native_finish_reason_single_choice_unfolds_for_responses", func(t *testing.T) {
+		raw := []byte(`{
+			"id":"chatcmpl_or_1",
+			"object":"chat.completion",
+			"created":1797337576,
+			"model":"m",
+			"choices":[{
+				"index":0,
+				"finish_reason":"tool_calls",
+				"native_finish_reason":"TOOL_CALLS",
+				"message":{
+					"role":"assistant",
+					"content":null,
+					"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"audit_echo","arguments":"{\"value\":7}"}}]
+				}
+			}]
+		}`)
+		encoded, issues, err := convertChatResponseForTest(t, responses, chat, raw, "compatible")
+		if err != nil {
+			t.Fatalf("compatible failed: %v", err)
+		}
+		if !hasIssueRule(issues, "response-metadata") || !hasIssueRule(issues, "response-output-layout") {
+			t.Fatalf("expected response-metadata and response-output-layout diagnostics, got %+v", issues)
+		}
+		var wire struct {
+			Output []struct {
+				Type   string `json:"type"`
+				CallID string `json:"call_id"`
+			} `json:"output"`
+		}
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatalf("unmarshal responses output: %v", err)
+		}
+		if len(wire.Output) != 1 || wire.Output[0].Type != "function_call" || wire.Output[0].CallID != "call_1" {
+			t.Fatalf("unexpected responses output: %s", string(encoded))
+		}
+		if _, _, err := convertChatResponseForTest(t, responses, chat, raw, "strict"); err == nil {
+			t.Fatalf("expected strict rejection for native_finish_reason")
+		}
+	})
+
+	t.Run("provider_choice_extensions_degraded_in_compatible_and_rejected_in_strict", func(t *testing.T) {
+		raw := []byte(`{
+			"id":"chatcmpl_ext_1",
+			"object":"chat.completion",
+			"created":1797337576,
+			"model":"m",
+			"choices":[{
+				"index":0,
+				"finish_reason":"tool_calls",
+				"content_filter_results":{"hate":{"filtered":false}},
+				"message":{
+					"role":"assistant",
+					"content":null,
+					"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"audit_echo","arguments":"{\"value\":7}"}}]
+				}
+			}]
+		}`)
+		for _, ingress := range []*p.Compiled{responses, anthropic, gemini} {
+			name := ingress.Identity().DefinitionID
+			t.Run("compatible_"+name, func(t *testing.T) {
+				_, issues, err := convertChatResponseForTest(t, ingress, chat, raw, "compatible")
+				if err != nil {
+					t.Fatalf("compatible %s failed: %v", name, err)
+				}
+				if !hasIssueRule(issues, "response-foreign-attributes") {
+					t.Fatalf("expected response-foreign-attributes diagnostic for %s, got %+v", name, issues)
+				}
+			})
+			t.Run("strict_"+name, func(t *testing.T) {
+				if _, _, err := convertChatResponseForTest(t, ingress, chat, raw, "strict"); err == nil {
+					t.Fatalf("expected strict rejection for choiceExtensions targeting %s", name)
+				}
+			})
+		}
+	})
+
+	t.Run("multi_choice_and_non_primary_choice_rejected_when_unfolding_responses", func(t *testing.T) {
+		multiChoice := []byte(`{
+			"id":"chatcmpl_multi_1",
+			"object":"chat.completion",
+			"created":1797337576,
+			"model":"m",
+			"choices":[
+				{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"audit_echo","arguments":"{\"value\":7}"}}]}},
+				{"index":1,"finish_reason":"stop","message":{"role":"assistant","content":"alt"}}
+			]
+		}`)
+		if _, _, err := convertChatResponseForTest(t, responses, chat, multiChoice, "compatible"); err == nil {
+			t.Fatalf("expected multi-choice unfolding to be rejected")
+		}
+
+		nonPrimaryChoice := []byte(`{
+			"id":"chatcmpl_idx1",
+			"object":"chat.completion",
+			"created":1797337576,
+			"model":"m",
+			"choices":[
+				{"index":1,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"audit_echo","arguments":"{\"value\":7}"}}]}}
+			]
+		}`)
+		if _, _, err := convertChatResponseForTest(t, responses, chat, nonPrimaryChoice, "compatible"); err == nil {
+			t.Fatalf("expected non-primary choiceIndex unfolding to be rejected")
+		}
+	})
+}
