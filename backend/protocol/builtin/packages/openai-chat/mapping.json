@@ -19473,12 +19473,26 @@
                   {
                     "op": "if",
                     "when": {
-                      "op": "not",
-                      "source": {
-                        "op": "read",
-                        "from": "binding",
-                        "name": "can-map-probabilities"
-                      }
+                      "op": "all",
+                      "items": [
+                        {
+                          "op": "present",
+                          "source": {
+                            "op": "read",
+                            "from": "binding",
+                            "path": "/logprobs",
+                            "name": "choice"
+                          }
+                        },
+                        {
+                          "op": "not",
+                          "source": {
+                            "op": "read",
+                            "from": "binding",
+                            "name": "can-map-probabilities"
+                          }
+                        }
+                      ]
                     },
                     "then": {
                       "op": "object",
@@ -39593,14 +39607,7 @@
                   }
                 }
               }
-            ],
-            "attributes": {
-              "choiceIndex": 0,
-              "finishReason": "stop",
-              "choiceExtensions": {
-                "logprobs": null
-              }
-            }
+            ]
           }
         ],
         "attributes": {
