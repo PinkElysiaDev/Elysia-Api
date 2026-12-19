@@ -272,11 +272,22 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 820, height: 900
     await expect(page.getByRole('tab', { name: '模型目录', exact: true })).toBeFocused()
     for (const dark of [false, true]) {
       await page.evaluate((enabled) => document.documentElement.classList.toggle('dark', enabled), dark)
-      for (const name of ['基础设置', '安全设置', '远程访问', '日志与存储', '模型目录']) {
+      for (const name of ['基础设置', '安全设置', '远程访问', 'AI 助手', '日志与存储', '模型目录']) {
         await page.getByRole('tab', { name, exact: true }).click()
         if (name === '基础设置') await page.getByRole('textbox', { name: '数据库存储路径', exact: true }).fill('/very-long-directory/'.repeat(15) + 'elysia.db')
         if (name === '远程访问') await page.getByRole('textbox', { name: '对外基础地址', exact: true }).fill('https://example.com/' + 'long-path/'.repeat(12))
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+        if (viewport.width >= 1024 && !dark) {
+          const panel = page.locator('[role="tabpanel"][data-state="active"]')
+          const panelBox = await panel.boundingBox()
+          const sections = panel.locator(':scope > section')
+          expect(await sections.count()).toBeGreaterThanOrEqual(2)
+          const firstBox = await sections.nth(0).boundingBox()
+          const secondBox = await sections.nth(1).boundingBox()
+          expect(firstBox!.width).toBeLessThan(panelBox!.width * 0.55)
+          expect(secondBox!.width).toBeLessThan(panelBox!.width * 0.55)
+          expect(Math.abs(firstBox!.y - secondBox!.y)).toBeLessThan(1)
+        }
         await page.screenshot({ path: testInfo.outputPath(`${name}-${dark ? 'dark' : 'light'}.png`), fullPage: true })
       }
     }

@@ -36,6 +36,10 @@ const configTabs = [
 ] as const;
 type ConfigTab = typeof configTabs[number][0];
 
+// 全部分类统一采用桌面端半页双栏布局，避免宽屏下单栏配置项横向过宽。
+const CONFIG_TAB_GRID_CLASS =
+  "grid items-start gap-8 outline-none data-[state=inactive]:hidden lg:grid-cols-2";
+
 export function RuntimeConfigPage() {
   const toast = useToast();
   const { confirm, dialog } = useConfirm();
@@ -246,30 +250,29 @@ export function RuntimeConfigPage() {
         )}
 
         <fieldset disabled={saving || reloading} aria-label="运行配置表单" aria-busy={saving || reloading} className="min-w-0 w-full pt-6 disabled:opacity-70">
-          <Tabs.Content value="basic" forceMount className="grid items-start gap-8 space-y-8 outline-none data-[state=inactive]:hidden lg:grid-cols-2">
+          <Tabs.Content value="basic" forceMount className={CONFIG_TAB_GRID_CLASS}>
             <BasicSection form={form} update={update} defaultDatabasePath={data?.defaultDatabasePath} />
           </Tabs.Content>
-          <Tabs.Content value="security" forceMount className="space-y-8 outline-none data-[state=inactive]:hidden">
+          <Tabs.Content value="security" forceMount className={CONFIG_TAB_GRID_CLASS}>
             <SecuritySection form={form} update={update} updateOutboundText={updateOutboundText} resetOutboundDefaults={resetOutboundDefaults} />
           </Tabs.Content>
-          <Tabs.Content value="remote" forceMount className="space-y-8 outline-none data-[state=inactive]:hidden">
+          <Tabs.Content value="remote" forceMount className={CONFIG_TAB_GRID_CLASS}>
             <AgentRemoteSection
               form={form}
               onToggle={(enabled) => updateAgentRemote("enabled", enabled)}
               onPublicUrlChange={(url) => updateAgentRemote("publicUrl", url)}
             />
-
           </Tabs.Content>
-          <Tabs.Content value="agent" forceMount className="space-y-8 outline-none data-[state=inactive]:hidden">
+          <Tabs.Content value="agent" forceMount className={CONFIG_TAB_GRID_CLASS}>
             <AgentDefaultsSection
               toolLoopLimit={form.agent.toolLoopLimit}
               onToolLoopLimitChange={(value) => updateAgentDefaults("toolLoopLimit", value)}
             />
           </Tabs.Content>
-          <Tabs.Content value="logs" forceMount className="grid items-start gap-8 space-y-8 outline-none data-[state=inactive]:hidden lg:grid-cols-2">
+          <Tabs.Content value="logs" forceMount className={CONFIG_TAB_GRID_CLASS}>
             <LogsSection form={form} update={update} updateUsageLog={updateUsageLog} updateSystemLog={updateSystemLog} toggleUsageBody={toggleUsageBody} />
           </Tabs.Content>
-          <Tabs.Content value="catalog" forceMount className="space-y-8 outline-none data-[state=inactive]:hidden">
+          <Tabs.Content value="catalog" forceMount className={CONFIG_TAB_GRID_CLASS}>
             <CatalogSection form={form} update={update} />
           </Tabs.Content>
         </fieldset>

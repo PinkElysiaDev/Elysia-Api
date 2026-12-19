@@ -1,4 +1,4 @@
-import { AlertTriangle, Layers, RefreshCw } from "lucide-react";
+import { Activity, AlertTriangle, Layers, RefreshCw } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
 import { useModelCatalogStatus, revalidate } from "@/lib/hooks";
 import { useApiAction } from "@/lib/use-api-action";
@@ -49,55 +49,63 @@ export function CatalogSection({ form, update }: Pick<RuntimeConfigActions, "upd
   }
 
   return (
-    <SettingSection
-      icon={Layers}
-      title="模型能力目录 (models.dev)"
-      description="立即更新使用已保存配置，不会提交当前修改。"
-      action={
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={
-            isRefreshing || form.modelCatalog.enabled === false
-          }
-          onClick={() => void handleCatalogRefresh()}
-        >
-          <RefreshCw
-            className={
-              isRefreshing
-                ? "h-3.5 w-3.5 animate-spin"
-                : "h-3.5 w-3.5"
-            }
-          />{" "}
-          立即更新
-        </Button>
-      }
-    >
-      <div className="space-y-1">
-        <SettingRow
-          label="后台自动同步周期"
-          htmlFor="runtime-catalog-interval"
-          description="定期后台同步周期（分钟，0 表示不启用该功能）"
-        >
-          <div className="flex w-full items-center gap-2 sm:w-56">
-            <NumberField id="runtime-catalog-interval" aria-describedby="runtime-catalog-interval-description"
-              value={form.modelCatalog.syncIntervalMinutes}
-              min={0}
-              className="font-mono text-xs"
-              onCommit={(v) =>
-                update("modelCatalog", {
-                  ...form.modelCatalog,
-                  syncIntervalMinutes: v,
-                })
-              }
-            />
-            <span className="shrink-0 text-xs text-muted-foreground">
-              分钟
-            </span>
-          </div>
-        </SettingRow>
+    <>
+      <SettingSection
+        icon={Layers}
+        title="模型能力目录 (models.dev)"
+        description="定期同步模型上下文容量与能力规范"
+      >
+        <div className="space-y-1">
+          <SettingRow
+            label="后台自动同步周期"
+            htmlFor="runtime-catalog-interval"
+            description="定期后台同步周期（分钟，0 表示不启用该功能）"
+          >
+            <div className="flex w-full items-center gap-2 sm:w-56">
+              <NumberField id="runtime-catalog-interval" aria-describedby="runtime-catalog-interval-description"
+                value={form.modelCatalog.syncIntervalMinutes}
+                min={0}
+                className="font-mono text-xs"
+                onCommit={(v) =>
+                  update("modelCatalog", {
+                    ...form.modelCatalog,
+                    syncIntervalMinutes: v,
+                  })
+                }
+              />
+              <span className="shrink-0 text-xs text-muted-foreground">
+                分钟
+              </span>
+            </div>
+          </SettingRow>
+        </div>
+      </SettingSection>
 
-        <div className="border-t border-border/40 pt-3 text-xs space-y-2">
+      <SettingSection
+        icon={Activity}
+        title="目录运行状态"
+        description="立即更新使用已保存配置，不会提交当前修改。"
+        action={
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={
+              isRefreshing || form.modelCatalog.enabled === false
+            }
+            onClick={() => void handleCatalogRefresh()}
+          >
+            <RefreshCw
+              className={
+                isRefreshing
+                  ? "h-3.5 w-3.5 animate-spin"
+                  : "h-3.5 w-3.5"
+              }
+            />{" "}
+            立即更新
+          </Button>
+        }
+      >
+        <div className="space-y-2.5 text-xs">
           <div className="flex items-center justify-between text-muted-foreground">
             <span>当前加载规模</span>
             <span className="font-semibold text-foreground">
@@ -127,7 +135,7 @@ export function CatalogSection({ form, update }: Pick<RuntimeConfigActions, "upd
             </p>
           )}
         </div>
-      </div>
-    </SettingSection>
+      </SettingSection>
+    </>
   );
 }

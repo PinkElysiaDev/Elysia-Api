@@ -40,56 +40,64 @@ export function AgentRemoteSection({
     form.agentRemote.publicUrl.trim() || window.location.origin
 
   return (
-    <SettingSection
-      icon={PlugZap}
-      title="AI 助手远程访问"
-      description="通过 REST / MCP / A2A 远程驱动内置助手，或通过 MCP 直接执行运维命令"
-    >
-      <div className="space-y-1">
-        <SettingRow
-          label="启用远程访问"
-          htmlFor="runtime-remote-enabled"
-          description="关闭后 /api/agent、/mcp、/a2a 三个入口全部下线（404）；保存后即时生效"
-        >
-          <Switch id="runtime-remote-enabled" aria-describedby="runtime-remote-enabled-description" checked={enabled} onCheckedChange={onToggle} />
-        </SettingRow>
+    <>
+      <SettingSection
+        icon={PlugZap}
+        title="AI 助手远程访问"
+        description="通过 REST / MCP / A2A 远程驱动内置助手，或通过 MCP 直接执行运维命令"
+      >
+        <div className="space-y-1">
+          <SettingRow
+            label="启用远程访问"
+            htmlFor="runtime-remote-enabled"
+            description="关闭后 /api/agent、/mcp、/a2a 三个入口全部下线（404）；保存后即时生效"
+          >
+            <Switch id="runtime-remote-enabled" aria-describedby="runtime-remote-enabled-description" checked={enabled} onCheckedChange={onToggle} />
+          </SettingRow>
 
-        <SettingRow
-          label="对外基础地址"
-          htmlFor="runtime-public-url"
-          description="用于生成 MCP 配置与远程接入地址（如 https://gw.example.com）；留空使用当前访问地址"
-          inline={false}
-        >
-          <Input id="runtime-public-url" aria-describedby="runtime-public-url-description"
-            className="w-full font-mono text-xs"
-            value={form.agentRemote.publicUrl}
-            placeholder={window.location.origin}
-            onChange={(e) => onPublicUrlChange(e.target.value)}
-          />
-        </SettingRow>
+          <SettingRow
+            label="对外基础地址"
+            htmlFor="runtime-public-url"
+            description="用于生成 MCP 配置与远程接入地址（如 https://gw.example.com）；留空使用当前访问地址"
+            inline={false}
+          >
+            <Input id="runtime-public-url" aria-describedby="runtime-public-url-description"
+              className="w-full font-mono text-xs"
+              value={form.agentRemote.publicUrl}
+              placeholder={window.location.origin}
+              onChange={(e) => onPublicUrlChange(e.target.value)}
+            />
+          </SettingRow>
 
-        <div className="border-t border-border/40 pt-3 space-y-2">
-          <p className="text-xs font-medium text-muted-foreground">接入信息</p>
-          {enabled ? (
-            <>
-              <EndpointRow label="MCP" path="/mcp" base={publicBase} />
-              <EndpointRow label="A2A" path="/a2a" base={publicBase} />
-              <EndpointRow label="Agent Card" path="/.well-known/agent-card.json" base={publicBase} />
-              <EndpointRow label="REST" path="/api/agent" base={publicBase} />
-              <p className="text-2xs text-muted-foreground/70">
-                调用以上端点需携带下方远程访问 Key（Bearer）。
+          <div className="border-t border-border/40 pt-3 space-y-2">
+            <p className="text-xs font-medium text-muted-foreground">接入信息</p>
+            {enabled ? (
+              <>
+                <EndpointRow label="MCP" path="/mcp" base={publicBase} />
+                <EndpointRow label="A2A" path="/a2a" base={publicBase} />
+                <EndpointRow label="Agent Card" path="/.well-known/agent-card.json" base={publicBase} />
+                <EndpointRow label="REST" path="/api/agent" base={publicBase} />
+                <p className="text-2xs text-muted-foreground/70">
+                  调用以上端点需携带右侧远程访问 Key（Bearer）。
+                </p>
+              </>
+            ) : (
+              <p className="text-2xs text-muted-foreground">
+                远程访问已停用，三个入口均返回 404。开启后此处展示接入地址。
               </p>
-            </>
-          ) : (
-            <p className="text-2xs text-muted-foreground">
-              远程访问已停用，三个入口均返回 404。开启后此处展示接入地址。
-            </p>
-          )}
+            )}
+          </div>
         </div>
+      </SettingSection>
 
+      <SettingSection
+        icon={KeyRound}
+        title="远程访问 Key"
+        description="外部客户端调用上述端点时使用的 Bearer 凭证（操作立即生效）"
+      >
         <AgentRemoteTokens baseUrl={publicBase} remoteEnabled={enabled} />
-      </div>
-    </SettingSection>
+      </SettingSection>
+    </>
   )
 }
 
@@ -197,12 +205,7 @@ function AgentRemoteTokens({ baseUrl, remoteEnabled }: { baseUrl: string; remote
   }
 
   return (
-    <div className="border-t border-border/40 pt-3 space-y-3">
-      <p className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-        <KeyRound className="h-3.5 w-3.5" /> 远程访问 Key
-        <span className="ml-auto text-2xs font-normal">操作立即生效</span>
-      </p>
-
+    <div className="space-y-3">
       {agentKeys.length === 0 ? (
         <p className="text-2xs text-muted-foreground">
           还没有远程访问 Key。创建后，外部客户端可驱动 AI 助手或通过 MCP 执行运维命令。
