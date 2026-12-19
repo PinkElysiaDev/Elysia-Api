@@ -11,20 +11,55 @@ import type {
   SourceProtocolStrategy,
 } from '@/lib/types'
 
-// 表单态的源：数组与策略字段在空态与回填时即归一化为确定值，读取侧无需逐处兜底。
+let formRowSequence = 1
+
+/** 生成仅用于表单列表渲染与手动模型权限关联的稳定行 ID（不提交后端）。 */
+export function createFormRowId(prefix: 'proto' | 'key'): string {
+  const id = `${prefix}-${formRowSequence}`
+  formRowSequence += 1
+  return id
+}
+
+/** 协议条目内的单条 API Key 表单行。 */
+export interface SourceProtocolKeyRow {
+  rowId: string
+  data: SourceAPIKey
+}
+
+/** 单条已启用协议的表单行：协议选择、独立地址覆写开关与归属该协议的 API Keys。 */
+export interface SourceProtocolFormRow {
+  rowId: string
+  platform: Platform
+  overrideBaseUrl: boolean
+  baseUrl: string
+  apiKeys: SourceProtocolKeyRow[]
+}
+
+/** 表单态的源：协议与归属 Key 按条目组织，空态与回填时均归一化为确定结构。 */
 export type SourceForm = Omit<
   ModelSource,
   'apiKeys' | 'manualModels' | 'keyStrategy' | 'protocols' | 'protocolStrategy' | 'fetchEndpoints'
 > & {
-  protocols: SourceProtocol[]
+  protocols: SourceProtocolFormRow[]
+  /** 仅在未绑定任何协议的存量源打开时暂存原有 Key，避免无意丢失。 */
+  unboundApiKeys: SourceProtocolKeyRow[]
   protocolStrategy: SourceProtocolStrategy
   fetchEndpoints: SourceFetchEndpoint[]
-  apiKeys: SourceAPIKey[]
   manualModels: ManualModel[]
   keyStrategy: SourceKeyStrategy
 }
 
-export type ManualKeySelection = Record<number, number[]>
+/** 手动模型下标 → 选中的 Key 行 rowId 列表（重排/删行无需重算索引）。 */
+export type ManualKeySelection = Record<number, string[]>
+
+/** 跨协议展平后的 Key 视图，供手动模型权限绑定与提交序列化复用。 */
+export interface FlattenedFormKey {
+  rowId: string
+  platform: Platform
+  protocolIndex: number
+  keyIndex: number
+  data: SourceAPIKey
+}
 
 // 把历史 platform 值归一化到当前协议标识，使旧源正确回显。
 export function normalizePlatform(raw: string | undefined): Platform {
@@ -47,8 +82,8 @@ export function normalizePlatform(raw: string | undefined): Platform {
 }
 
 export const KEY_STRATEGIES: { value: SourceKeyStrategy; label: string; hint: string }[] = [
-  { value: 'round-robin', label: '轮询 Round-robin', hint: '每次请求按顺序轮换 Key' },
-  { value: 'random', label: '随机 Random', hint: '每次请求随机选取 Key' },
+  { value: 'round-robin', label: '轮询 Round-robin', hint: '每次请求按顺序轮换同协议下的 Key' },
+  { value: 'random', label: '随机 Random', hint: '每次请求随机选取同协议下的 Key' },
   { value: 'priority', label: '优先级 Priority', hint: '按列表顺序优先，失败先轮换 Key 再换模型' },
 ]
 
@@ -109,6 +144,25 @@ export function isProtocolDefaultField(value: string, field: 'name' | 'baseUrl')
   return Object.values(PROTOCOL_DEFAULTS).some((d) => d[field] === value)
 }
 
+export function createProtocolFormRow(
+  platform: Platform,
+  baseUrl = '',
+  apiKeys: SourceProtocolKeyRow[] = [],
+): SourceProtocolFormRow {
+  const trimmedBaseUrl = baseUrl.trim()
+  return {
+    rowId: createFormRowId('proto'),
+    platform,
+    overrideBaseUrl: !!trimmedBaseUrl,
+    baseUrl,
+    apiKeys,
+  }
+}
+
+export function createKeyFormRow(data: SourceAPIKey = { value: '' }): SourceProtocolKeyRow {
+  return { rowId: createFormRowId('key'), data: { ...data } }
+}
+
 export function emptySource(): SourceForm {
   return {
     id: '',
@@ -116,19 +170,19 @@ export function emptySource(): SourceForm {
     baseUrl: '',
     apiKey: '',
     platform: 'chat_completions',
-    protocols: [{ platform: 'chat_completions' }],
+    protocols: [createProtocolFormRow('chat_completions')],
+    unboundApiKeys: [],
     protocolStrategy: 'native-first',
     enabled: true,
     autoFetchModels: true,
     manualModels: [],
     fetchEndpoints: [],
-    apiKeys: [],
     keyStrategy: 'round-robin',
     cacheSynthesis: false,
   }
 }
 
-function normalizeSourceProtocolsForForm(source: ModelSource): SourceProtocol[] {
+function normalizeRawProtocols(source: ModelSource): SourceProtocol[] {
   if (source.protocols && source.protocols.length > 0) {
     const seen = new Set<string>()
     const list: SourceProtocol[] = []
@@ -168,58 +222,112 @@ function normalizeFetchEndpointsForForm(source: ModelSource, primaryPlatform: Pl
   return []
 }
 
-/** 初始化一次编辑快照，区分未限制权限与显式空权限。 */
+function cloneKeyWithoutProtocols(key: SourceAPIKey): SourceAPIKey {
+  const copy: SourceAPIKey = { ...key }
+  delete copy.protocols
+  return copy
+}
+
+function distributeKeysIntoProtocols(
+  rawProtocols: SourceProtocol[],
+  rawKeys: SourceAPIKey[],
+): { protocols: SourceProtocolFormRow[]; unboundApiKeys: SourceProtocolKeyRow[] } {
+  if (rawProtocols.length === 0) {
+    return {
+      protocols: [],
+      unboundApiKeys: rawKeys.map((key) => createKeyFormRow(cloneKeyWithoutProtocols(key))),
+    }
+  }
+  if (rawProtocols.length === 1) {
+    const only = rawProtocols[0]
+    return {
+      protocols: [
+        createProtocolFormRow(
+          only.platform,
+          only.baseUrl ?? '',
+          rawKeys.map((key) => createKeyFormRow(cloneKeyWithoutProtocols(key))),
+        ),
+      ],
+      unboundApiKeys: [],
+    }
+  }
+  const protocols = rawProtocols.map((entry) => {
+    const matchingKeys = rawKeys
+      .filter((key) => !key.protocols?.length || key.protocols.includes(entry.platform))
+      .map((key) => createKeyFormRow(cloneKeyWithoutProtocols(key)))
+    return createProtocolFormRow(entry.platform, entry.baseUrl ?? '', matchingKeys)
+  })
+  return { protocols, unboundApiKeys: [] }
+}
+
+/** 展平表单内全部 Key 行（多协议时按协议顺序依次展平）。 */
+export function flattenFormKeys(form: SourceForm): FlattenedFormKey[] {
+  if (form.protocols.length === 0) {
+    return form.unboundApiKeys.map((row, keyIndex) => ({
+      rowId: row.rowId,
+      platform: '' as Platform,
+      protocolIndex: -1,
+      keyIndex,
+      data: row.data,
+    }))
+  }
+  const result: FlattenedFormKey[] = []
+  form.protocols.forEach((protoRow, protocolIndex) => {
+    protoRow.apiKeys.forEach((keyRow, keyIndex) => {
+      result.push({
+        rowId: keyRow.rowId,
+        platform: protoRow.platform,
+        protocolIndex,
+        keyIndex,
+        data: keyRow.data,
+      })
+    })
+  })
+  return result
+}
+
+/** 初始化一次编辑快照，按协议拆分归属 Key 并区分未限制权限与显式空权限。 */
 export function initializeSourceForm(source: ModelSource | null) {
   let form: SourceForm
   if (source) {
-    const protocols = normalizeSourceProtocolsForForm(source)
+    const rawProtocols = normalizeRawProtocols(source)
+    const rawKeys: SourceAPIKey[] = source.apiKeys?.length
+      ? source.apiKeys.map((key) => ({
+          ...key,
+          ...(key.protocols?.length ? { protocols: [...key.protocols] } : {}),
+        }))
+      : source.apiKey
+        ? [{ value: source.apiKey }]
+        : []
+    const { protocols, unboundApiKeys } = distributeKeysIntoProtocols(rawProtocols, rawKeys)
     const primaryPlatform = protocols[0]?.platform ?? ('' as Platform)
     const fetchEndpoints = normalizeFetchEndpointsForForm(source, primaryPlatform)
     form = {
       ...source,
       platform: primaryPlatform,
       protocols,
+      unboundApiKeys,
       protocolStrategy: source.protocolStrategy === 'priority' ? 'priority' : 'native-first',
       fetchEndpoints,
       apiKey: '',
-      apiKeys: source.apiKeys?.length
-        ? source.apiKeys.map((key) => ({
-            ...key,
-            ...(key.protocols?.length ? { protocols: [...key.protocols] } : {}),
-          }))
-        : source.apiKey
-          ? [{ value: source.apiKey }]
-          : [],
       manualModels: source.manualModels ?? [],
       keyStrategy: normalizeKeyStrategy(source.keyStrategy),
     }
   } else {
     form = emptySource()
   }
+
+  const allKeys = flattenFormKeys(form)
   const manualKeySelection: ManualKeySelection = {}
   form.manualModels.forEach((model, index) => {
-    manualKeySelection[index] = form.apiKeys.flatMap((key, keyIndex) =>
-      key.value.trim() && (key.allowedModels == null || key.allowedModels.includes(model.id)) ? [keyIndex] : [],
+    manualKeySelection[index] = allKeys.flatMap((key) =>
+      key.data.value.trim() && (key.data.allowedModels == null || key.data.allowedModels.includes(model.id))
+        ? [key.rowId]
+        : [],
     )
   })
   const fetchUrlEnabled = form.fetchEndpoints.length > 0
-  const hasProtocolBaseUrlOverride = form.protocols.some((entry) => !!entry.baseUrl?.trim())
-  return { form, manualKeySelection, fetchUrlEnabled, hasProtocolBaseUrlOverride }
-}
-
-/** Key 删行或重排时同步其模型选择，undefined 表示移除该引用。 */
-export function remapKeySelection(
-  selection: ManualKeySelection,
-  remap: (index: number) => number | undefined,
-): ManualKeySelection {
-  const result: ManualKeySelection = {}
-  for (const [model, indexes] of Object.entries(selection)) {
-    result[Number(model)] = indexes.flatMap((index) => {
-      const mapped = remap(index)
-      return mapped === undefined ? [] : [mapped]
-    })
-  }
-  return result
+  return { form, manualKeySelection, fetchUrlEnabled }
 }
 
 // 存量兼容：'single'/空策略归一化为「轮询」（单 Key 下三种策略行为完全等价）。
@@ -227,26 +335,29 @@ export function normalizeKeyStrategy(raw: string | undefined): SourceKeyStrategy
   return raw === 'random' || raw === 'priority' ? raw : 'round-robin'
 }
 
-/** 自动源清除手动分配；手动源将模型与 Key 的选择编译为 allowedModels；并裁剪失效协议。 */
+/**
+ * 展平各协议下的有效 API Keys 并编译权限字段：
+ * - 单协议源省略 key.protocols，保持最简载荷；
+ * - 多协议源为每条 Key 显式写入所属协议，严格隔离各协议的凭证与拉取结果。
+ */
 export function compileApiKeysPayload(
   form: SourceForm,
   manualKeySelection: ManualKeySelection,
   autoFetch: boolean,
-  enabledPlatforms: Set<string>,
 ): SourceAPIKey[] {
-  return form.apiKeys.flatMap((key, keyIndex) => {
-    if (!key.value.trim()) return []
-    const allowedProtocols = (key.protocols ?? []).filter((p) => enabledPlatforms.has(p))
+  const isMultiProtocol = form.protocols.length >= 2
+  return flattenFormKeys(form).flatMap((item) => {
+    if (!item.data.value.trim()) return []
     const nextKey: SourceAPIKey = {
-      ...key,
+      ...item.data,
       allowedModels: autoFetch
         ? null
         : form.manualModels
-            .filter((model, index) => model.id.trim() && (manualKeySelection[index] ?? []).includes(keyIndex))
+            .filter((model, index) => model.id.trim() && (manualKeySelection[index] ?? []).includes(item.rowId))
             .map((model) => model.id.trim()),
     }
-    if (allowedProtocols.length > 0) {
-      nextKey.protocols = allowedProtocols
+    if (isMultiProtocol && item.platform) {
+      nextKey.protocols = [item.platform]
     } else {
       delete nextKey.protocols
     }
@@ -254,7 +365,7 @@ export function compileApiKeysPayload(
   })
 }
 
-/** 组装提交后端的源 payload：多协议规范化、自定义拉取地址列表、手动模型裁剪与兼容字段同步。 */
+/** 组装提交后端的源 payload：多协议规范化、按条目覆写地址、自定义拉取地址列表与手动模型裁剪。 */
 export function buildSourcePayload(
   form: SourceForm,
   resolved: { autoFetch: boolean; fetchUrlEnabled: boolean; apiKeys: SourceAPIKey[] },
@@ -265,7 +376,7 @@ export function buildSourcePayload(
       const platform = isCustomPlatform(entry.platform)
         ? (customPlatformValue(customProtocolID(entry.platform)) as Platform)
         : entry.platform
-      const override = entry.baseUrl?.trim()
+      const override = entry.overrideBaseUrl ? entry.baseUrl.trim() : ''
       return override ? { platform, baseUrl: override } : { platform }
     })
 
@@ -287,8 +398,7 @@ export function buildSourcePayload(
 
   const primaryPlatform = (protocols[0]?.platform ?? '') as Platform
   const firstEnabledFetch = fetchEndpoints.find((ep) => ep.enabled)?.url ?? ''
-
-  return {
+  const payload: ModelSource & { unboundApiKeys?: unknown } = {
     ...form,
     baseUrl: form.baseUrl.trim(),
     platform: primaryPlatform,
@@ -300,4 +410,6 @@ export function buildSourcePayload(
     fetchBaseUrl: firstEnabledFetch,
     apiKeys: resolved.apiKeys,
   }
+  delete payload.unboundApiKeys
+  return payload
 }

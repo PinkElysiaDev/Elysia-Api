@@ -44,6 +44,7 @@ interface ModelGroupView {
   key: string
   label: string
   note?: string
+  protocols?: string[]
   badge?: string
   models: Model[]
 }
@@ -71,6 +72,7 @@ function buildModelGroups(source: ModelSource, sourceModels: Model[]): ModelGrou
       key: `key-${index}`,
       label: `Key ${index + 1}`,
       note: entry.note,
+      protocols: entry.protocols?.length ? entry.protocols : undefined,
       badge: `发现 ${fetched.size} 个模型`,
       models: ordered.filter((m) => fetched.has(m.id)),
     }
@@ -696,6 +698,9 @@ export function SourcesPage() {
                                       {group.label}
                                       {group.note ? ` · ${group.note}` : ''}
                                     </span>
+                                    {group.protocols?.map((proto) => (
+                                      <CapChip key={proto}>{protocolLabel(proto, 'short')}</CapChip>
+                                    ))}
                                     {group.badge && <CapChip>{group.badge}</CapChip>}
                                     <CapChip>{group.models.length} 模型</CapChip>
                                     <div className="ml-auto flex items-center gap-2">

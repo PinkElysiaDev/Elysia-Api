@@ -1,6 +1,6 @@
-import { BindingConversionEditor } from './binding-conversion'
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowDown, ArrowUp, Link2, Plus, Trash2 } from 'lucide-react'
+import { HelpCircle, Plus, Trash2 } from 'lucide-react'
+import { BindingConversionEditor } from './binding-conversion'
 import {
   Dialog,
   DialogContent,
@@ -13,34 +13,28 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { SecretInput } from '@/components/secret-input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Seg } from '@/components/ui/seg'
 import { FormSection } from '@/components/ui/form-section'
 import { ToggleChip } from '@/components/ui/toggle-chip'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/use-toast'
 import { customPlatformValue, customProtocolID, isCustomPlatform, protocolLabel } from '@/lib/protocol'
 import { api } from '@/lib/api'
 import { protocolAPI, type EnabledProtocol } from '@/lib/protocol-v2'
 import { revalidate } from '@/lib/hooks'
 import { useApiAction } from '@/lib/use-api-action'
+import { ProtocolSection } from './source-form/protocol-section'
+import { FetchEndpointsSection } from './source-form/fetch-endpoints-section'
 import {
-  KEY_STRATEGIES,
   PROTOCOL_DEFAULTS,
-  PROTOCOL_STRATEGIES,
   buildSourcePayload,
   compileApiKeysPayload,
+  createKeyFormRow,
+  createProtocolFormRow,
   emptySource,
-  formatFetchUrlPreview,
+  flattenFormKeys,
   initializeSourceForm,
   isProtocolDefaultField,
-  remapKeySelection,
   type ManualKeySelection,
   type SourceForm,
 } from './source-form/helpers'
@@ -70,20 +64,15 @@ export function SourceFormDialog({
   const [form, setForm] = useState<SourceForm>(emptySource())
   // 「自定义模型拉取地址」开关：关闭 = 按源已启用协议自动推导拉取地址。
   const [fetchUrlEnabled, setFetchUrlEnabled] = useState(false)
-  // 按需展开的按协议覆写 Base URL 配置框（默认折叠，编辑源若已有覆写则自动展开）。
-  const [overrideUrlsOpen, setOverrideUrlsOpen] = useState(false)
   const [manualKeySelection, setManualKeySelection] = useState<ManualKeySelection>({})
   const [registeredProtocols, setRegisteredProtocols] = useState<EnabledProtocol[]>([])
   const [protocolError, setProtocolError] = useState('')
-
-  const keyCount = form.apiKeys.filter((k) => k.value.trim()).length
 
   useEffect(() => {
     if (!open) return
     const initial = initializeSourceForm(source)
     setForm(initial.form)
     setFetchUrlEnabled(initial.fetchUrlEnabled)
-    setOverrideUrlsOpen(initial.hasProtocolBaseUrlOverride)
     setManualKeySelection(initial.manualKeySelection)
   }, [open, source])
 
@@ -91,7 +80,10 @@ export function SourceFormDialog({
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
-  // ---- 多协议管理 ----
+  const flattenedKeys = useMemo(() => flattenFormKeys(form), [form])
+  const nonEmptyKeys = useMemo(() => flattenedKeys.filter((item) => item.data.value.trim()), [flattenedKeys])
+
+  // ---- 多协议条目与归属 Key 管理 ----
 
   function hasDiscovery(platform: string): boolean {
     if (!isCustomPlatform(platform)) return false
@@ -103,42 +95,74 @@ export function SourceFormDialog({
     [registeredProtocols],
   )
 
-  const hasSourceDiscovery = form.protocols.some((entry) => hasDiscovery(entry.platform))
-  const canAutoFetch = form.protocols.length > 0 && (hasSourceDiscovery || (fetchUrlEnabled && discoveryProtocols.length > 0))
+  const nextUnusedPlatform = useMemo<Platform | null>(() => {
+    const used = new Set(form.protocols.map((row) => row.platform))
+    const found = registeredProtocols.find((p) => !used.has(customPlatformValue(p.id) as Platform))
+    return found ? (customPlatformValue(found.id) as Platform) : null
+  }, [form.protocols, registeredProtocols])
 
-  function toggleProtocol(platform: Platform) {
+  const hasSourceDiscovery = form.protocols.some((entry) => hasDiscovery(entry.platform))
+  const canAutoFetch =
+    form.protocols.length > 0 && (hasSourceDiscovery || (fetchUrlEnabled && discoveryProtocols.length > 0))
+
+  function applyPrimaryDefaultsIfUntouched(prev: SourceForm, primary: Platform, count: number): Partial<SourceForm> {
+    if (isEdit || count !== 1) return {}
+    const defaults = PROTOCOL_DEFAULTS[primary]
+    if (!defaults) return {}
+    return {
+      name: isProtocolDefaultField(prev.name, 'name') ? defaults.name : prev.name,
+      baseUrl: isProtocolDefaultField(prev.baseUrl, 'baseUrl') ? defaults.baseUrl : prev.baseUrl,
+    }
+  }
+
+  function addProtocolRow() {
+    if (!nextUnusedPlatform) return
     setForm((prev) => {
-      const exists = prev.protocols.some((entry) => entry.platform === platform)
-      const nextProtocols = exists
-        ? prev.protocols.filter((entry) => entry.platform !== platform)
-        : [...prev.protocols, { platform, baseUrl: '' }]
-      const enabledSet = new Set(nextProtocols.map((entry) => entry.platform))
-      const nextKeys = prev.apiKeys.map((key) => {
-        if (!key.protocols?.length) return key
-        const kept = key.protocols.filter((p) => enabledSet.has(p as Platform))
-        const copy = { ...key }
-        if (kept.length > 0) copy.protocols = kept
-        else delete copy.protocols
-        return copy
-      })
-      const primary = nextProtocols[0]?.platform ?? ('' as Platform)
-      const nextHasDiscovery = nextProtocols.some((entry) => hasDiscovery(entry.platform))
-      const shouldDisableAutoFetch = nextProtocols.length === 0 || (!nextHasDiscovery && !fetchUrlEnabled)
-      const defaults = !isEdit && nextProtocols.length === 1 ? PROTOCOL_DEFAULTS[primary] : undefined
+      const adoptedKeys = prev.protocols.length === 0 ? prev.unboundApiKeys : []
+      const nextProtocols = [...prev.protocols, createProtocolFormRow(nextUnusedPlatform, '', adoptedKeys)]
+      const primary = nextProtocols[0].platform
       return {
         ...prev,
         platform: primary,
         protocols: nextProtocols,
-        apiKeys: nextKeys,
-        ...(shouldDisableAutoFetch ? { autoFetchModels: false } : {}),
-        ...(defaults
-          ? {
-              name: isProtocolDefaultField(prev.name, 'name') ? defaults.name : prev.name,
-              baseUrl: isProtocolDefaultField(prev.baseUrl, 'baseUrl') ? defaults.baseUrl : prev.baseUrl,
-            }
-          : {}),
+        unboundApiKeys: [],
+        ...applyPrimaryDefaultsIfUntouched(prev, primary, nextProtocols.length),
       }
     })
+  }
+
+  function updateProtocolPlatform(protoIndex: number, platform: Platform) {
+    setForm((prev) => {
+      const nextProtocols = prev.protocols.map((entry, idx) =>
+        idx === protoIndex ? { ...entry, platform } : entry,
+      )
+      const primary = nextProtocols[0]?.platform ?? ('' as Platform)
+      const nextHasDiscovery = nextProtocols.some((entry) => hasDiscovery(entry.platform))
+      const shouldDisableAutoFetch = !nextHasDiscovery && !fetchUrlEnabled
+      return {
+        ...prev,
+        platform: primary,
+        protocols: nextProtocols,
+        ...(shouldDisableAutoFetch ? { autoFetchModels: false } : {}),
+        ...applyPrimaryDefaultsIfUntouched(prev, primary, nextProtocols.length),
+      }
+    })
+  }
+
+  function toggleProtocolOverride(protoIndex: number, enabled: boolean) {
+    setForm((prev) => ({
+      ...prev,
+      protocols: prev.protocols.map((entry, idx) =>
+        idx === protoIndex ? { ...entry, overrideBaseUrl: enabled } : entry,
+      ),
+    }))
+  }
+
+  function updateProtocolBaseUrl(protoIndex: number, baseUrl: string) {
+    setForm((prev) => ({
+      ...prev,
+      protocols: prev.protocols.map((entry, idx) => (idx === protoIndex ? { ...entry, baseUrl } : entry)),
+    }))
   }
 
   function moveProtocol(index: number, delta: -1 | 1) {
@@ -151,11 +175,97 @@ export function SourceFormDialog({
     })
   }
 
-  function updateProtocolBaseUrl(index: number, baseUrl: string) {
+  function removeProtocol(protoIndex: number) {
+    const removedKeyIds = new Set(form.protocols[protoIndex]?.apiKeys.map((k) => k.rowId) ?? [])
+    setForm((prev) => {
+      const nextProtocols = prev.protocols.filter((_, idx) => idx !== protoIndex)
+      const primary = nextProtocols[0]?.platform ?? ('' as Platform)
+      const nextHasDiscovery = nextProtocols.some((entry) => hasDiscovery(entry.platform))
+      const shouldDisableAutoFetch = nextProtocols.length === 0 || (!nextHasDiscovery && !fetchUrlEnabled)
+      return {
+        ...prev,
+        platform: primary,
+        protocols: nextProtocols,
+        ...(shouldDisableAutoFetch ? { autoFetchModels: false } : {}),
+      }
+    })
+    if (removedKeyIds.size > 0) {
+      setManualKeySelection((prev) => pruneKeyRowIds(prev, removedKeyIds))
+    }
+  }
+
+  // ---- 协议内 API Key 编辑 ----
+
+  function addProtocolApiKey(protoIndex: number) {
     setForm((prev) => ({
       ...prev,
-      protocols: prev.protocols.map((entry, i) => (i === index ? { ...entry, baseUrl } : entry)),
+      protocols: prev.protocols.map((entry, idx) =>
+        idx === protoIndex ? { ...entry, apiKeys: [...entry.apiKeys, createKeyFormRow()] } : entry,
+      ),
     }))
+  }
+
+  function copyKeysFromOtherProtocol(protoIndex: number) {
+    const donor = form.protocols.find(
+      (row, idx) => idx !== protoIndex && row.apiKeys.some((k) => k.data.value.trim()),
+    )
+    if (!donor) return
+    const cloned = donor.apiKeys
+      .filter((k) => k.data.value.trim())
+      .map((k) =>
+        createKeyFormRow({
+          value: k.data.value,
+          ...(k.data.note ? { note: k.data.note } : {}),
+          ...(k.data.disabled ? { disabled: k.data.disabled } : {}),
+        }),
+      )
+    setForm((prev) => ({
+      ...prev,
+      protocols: prev.protocols.map((row, idx) => (idx === protoIndex ? { ...row, apiKeys: cloned } : row)),
+    }))
+    toast.success(`已复用「${protocolLabel(donor.platform, 'short', registeredProtocols)}」的 ${cloned.length} 个 Key`)
+  }
+
+  function updateProtocolApiKey(protoIndex: number, keyIndex: number, patch: Partial<SourceAPIKey>) {
+    setForm((prev) => ({
+      ...prev,
+      protocols: prev.protocols.map((entry, idx) =>
+        idx === protoIndex
+          ? {
+              ...entry,
+              apiKeys: entry.apiKeys.map((row, kIdx) =>
+                kIdx === keyIndex ? { ...row, data: { ...row.data, ...patch } } : row,
+              ),
+            }
+          : entry,
+      ),
+    }))
+  }
+
+  function moveProtocolApiKey(protoIndex: number, keyIndex: number, delta: -1 | 1) {
+    const target = keyIndex + delta
+    setForm((prev) => ({
+      ...prev,
+      protocols: prev.protocols.map((entry, idx) => {
+        if (idx !== protoIndex || target < 0 || target >= entry.apiKeys.length) return entry
+        const keys = [...entry.apiKeys]
+        ;[keys[keyIndex], keys[target]] = [keys[target], keys[keyIndex]]
+        return { ...entry, apiKeys: keys }
+      }),
+    }))
+  }
+
+  function removeProtocolApiKey(protoIndex: number, keyIndex: number) {
+    const removedId = form.protocols[protoIndex]?.apiKeys[keyIndex]?.rowId
+    setForm((prev) => ({
+      ...prev,
+      protocols: prev.protocols.map((entry, idx) =>
+        idx === protoIndex ? { ...entry, apiKeys: entry.apiKeys.filter((_, kIdx) => kIdx !== keyIndex) } : entry,
+      ),
+    }))
+    if (removedId) {
+      setManualKeySelection((prev) => pruneKeyRowIds(prev, new Set([removedId])))
+    }
   }
 
   // ---- 自定义模型拉取地址编辑器 ----
@@ -193,7 +303,7 @@ export function SourceFormDialog({
       .map((entry, index) => ({
         id: `fetch-${index + 1}`,
         platform: entry.platform,
-        url: entry.baseUrl?.trim() || form.baseUrl.trim(),
+        url: (entry.overrideBaseUrl && entry.baseUrl.trim()) || form.baseUrl.trim(),
         enabled: true,
         note: '',
       }))
@@ -218,69 +328,15 @@ export function SourceFormDialog({
     }))
   }
 
-  // ---- 多 key 编辑器 ----
-
-  function updateApiKey(index: number, patch: Partial<SourceAPIKey>) {
-    setForm((prev) => ({
-      ...prev,
-      apiKeys: prev.apiKeys.map((k, i) => (i === index ? { ...k, ...patch } : k)),
-    }))
-  }
-
-  function toggleKeyProtocol(keyIndex: number, platform: string) {
-    setForm((prev) => ({
-      ...prev,
-      apiKeys: prev.apiKeys.map((key, idx) => {
-        if (idx !== keyIndex) return key
-        const current = key.protocols ?? []
-        const next = current.includes(platform)
-          ? current.filter((p) => p !== platform)
-          : [...current, platform]
-        const copy = { ...key }
-        if (next.length > 0) copy.protocols = next
-        else delete copy.protocols
-        return copy
-      }),
-    }))
-  }
-
-  function addApiKey() {
-    setForm((prev) => ({ ...prev, apiKeys: [...prev.apiKeys, { value: '' }] }))
-  }
-
-  function removeApiKey(index: number) {
-    setForm((prev) => ({ ...prev, apiKeys: prev.apiKeys.filter((_, i) => i !== index) }))
-    setManualKeySelection((prev) => remapKeySelection(prev, (i) => (i === index ? undefined : i > index ? i - 1 : i)))
-  }
-
-  function moveApiKey(index: number, delta: -1 | 1) {
-    const target = index + delta
-    setForm((prev) => {
-      const keys = [...prev.apiKeys]
-      ;[keys[index], keys[target]] = [keys[target], keys[index]]
-      return { ...prev, apiKeys: keys }
-    })
-    setManualKeySelection((prev) => remapKeySelection(prev, (i) => (i === index ? target : i === target ? index : i)))
-  }
-
-  function setKeyStrategy(strategy: SourceKeyStrategy) {
-    setForm((prev) => ({ ...prev, keyStrategy: strategy }))
-  }
-
   // ---- 手动模型 ----
 
   function addManualModel() {
+    const allKeyIds = nonEmptyKeys.map((k) => k.rowId)
     update('manualModels', [
       ...form.manualModels,
       { id: '', name: '', type: 'llm', available: true },
     ])
-    const allKeyIndexes = form.apiKeys
-      .map((k, i) => (k.value.trim() ? i : -1))
-      .filter((i) => i >= 0)
-    setManualKeySelection((prev) => ({
-      ...prev,
-      [form.manualModels.length]: allKeyIndexes,
-    }))
+    setManualKeySelection((prev) => ({ ...prev, [form.manualModels.length]: allKeyIds }))
   }
 
   function updateManualModel(index: number, patch: Partial<ManualModel>) {
@@ -289,12 +345,12 @@ export function SourceFormDialog({
     update('manualModels', next)
   }
 
-  function toggleManualKeySelection(modelIndex: number, keyIndex: number) {
+  function toggleManualKeySelection(modelIndex: number, keyRowId: string) {
     setManualKeySelection((prev) => {
       const current = prev[modelIndex] ?? []
-      const next = current.includes(keyIndex)
-        ? current.filter((i) => i !== keyIndex)
-        : [...current, keyIndex]
+      const next = current.includes(keyRowId)
+        ? current.filter((id) => id !== keyRowId)
+        : [...current, keyRowId]
       return { ...prev, [modelIndex]: next }
     })
   }
@@ -302,7 +358,7 @@ export function SourceFormDialog({
   function removeManualModel(index: number) {
     update('manualModels', form.manualModels.filter((_, i) => i !== index))
     setManualKeySelection((prev) => {
-      const next: Record<number, number[]> = {}
+      const next: ManualKeySelection = {}
       for (const [key, value] of Object.entries(prev)) {
         const i = Number(key)
         if (i === index) continue
@@ -329,8 +385,7 @@ export function SourceFormDialog({
         return
       }
     }
-    const enabledPlatforms = new Set<string>(form.protocols.map((entry) => entry.platform))
-    const apiKeys = compileApiKeysPayload(form, manualKeySelection, autoFetch, enabledPlatforms)
+    const apiKeys = compileApiKeysPayload(form, manualKeySelection, autoFetch)
     await run(
       'save',
       async () => {
@@ -393,7 +448,7 @@ export function SourceFormDialog({
       return {
         ...previous,
         platform,
-        protocols: [{ platform, baseUrl: '' }],
+        protocols: previous.protocols.map((entry, idx) => (idx === 0 ? { ...entry, platform } : entry)),
         ...(defaults
           ? {
               name: isProtocolDefaultField(previous.name, 'name') ? defaults.name : previous.name,
@@ -403,24 +458,6 @@ export function SourceFormDialog({
       }
     })
   }, [open, isEdit, registeredProtocols])
-
-  const protocolChips = useMemo(() => {
-    const items: { value: Platform; label: string; unregistered?: boolean }[] = registeredProtocols.map((protocol) => ({
-      value: customPlatformValue(protocol.id) as Platform,
-      label: protocol.name?.trim() || protocol.id,
-    }))
-    for (const entry of form.protocols) {
-      if (!entry.platform || items.some((item) => item.value === entry.platform)) continue
-      items.push({
-        value: entry.platform,
-        label: isCustomPlatform(entry.platform)
-          ? `未注册 · ${customProtocolID(entry.platform)}`
-          : `当前值 · ${protocolLabel(entry.platform)}`,
-        unregistered: true,
-      })
-    }
-    return items
-  }, [registeredProtocols, form.protocols])
 
   const savedProtocolIds = useMemo(() => {
     if (!source) return []
@@ -436,8 +473,8 @@ export function SourceFormDialog({
     .filter((entry) => hasDiscovery(entry.platform))
     .map((entry) => protocolLabel(entry.platform, 'long', registeredProtocols))
 
-  const selectedStrategy = form.keyStrategy
   const primaryPlatform = form.protocols[0]?.platform ?? ''
+  const isMultiProtocol = form.protocols.length >= 2
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -445,7 +482,7 @@ export function SourceFormDialog({
         <DialogHeader>
           <DialogTitle>{isEdit ? '编辑模型源' : '新增模型源'}</DialogTitle>
           <DialogDescription>
-            配置上游供应商。同一模型源可启用多种 API 协议、为不同 Key 限定协议，并配置多个模型拉取地址。
+            配置上游供应商。同一 Base URL 可按需添加多条协议，每条协议独立管理覆写地址与 API Keys。
           </DialogDescription>
         </DialogHeader>
 
@@ -479,211 +516,26 @@ export function SourceFormDialog({
             </div>
           </div>
 
-          <FormSection
-            title="API 协议"
-            hint={form.protocols.length === 0 ? '未绑定协议（可点击下方芯片多选启用）' : undefined}
-            action={
-              form.protocols.length > 0 ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setOverrideUrlsOpen((openState) => !openState)}
-                >
-                  <Link2 className="h-3.5 w-3.5" />
-                  {overrideUrlsOpen ? '收起地址覆写' : '按协议覆写地址'}
-                </Button>
-              ) : undefined
-            }
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              {protocolChips.map((chip) => {
-                const selected = form.protocols.some((entry) => entry.platform === chip.value)
-                return (
-                  <ToggleChip
-                    key={chip.value}
-                    selected={selected}
-                    onToggle={() => toggleProtocol(chip.value)}
-                    title={chip.unregistered ? '该协议未启用或已移除，取消勾选即可解绑' : undefined}
-                  >
-                    {chip.label}
-                  </ToggleChip>
-                )
-              })}
-            </div>
-
-            {form.protocols.length >= 2 && (
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <span className="text-2xs text-muted-foreground">协议路由</span>
-                <Seg
-                  size="sm"
-                  aria-label="协议路由策略"
-                  options={PROTOCOL_STRATEGIES.map((item) => ({ value: item.value, label: item.label }))}
-                  value={form.protocolStrategy}
-                  onChange={(v) => update('protocolStrategy', v as SourceProtocolStrategy)}
-                />
-                <span className="text-2xs text-muted-foreground">
-                  {PROTOCOL_STRATEGIES.find((item) => item.value === form.protocolStrategy)?.hint}
-                </span>
-              </div>
-            )}
-
-            {(form.protocols.length >= 2 || overrideUrlsOpen) && form.protocols.length > 0 && (
-              <div className="divide-y divide-border/40 pt-1">
-                {form.protocols.map((entry, index) => (
-                  <div key={entry.platform} className="flex flex-wrap items-center gap-2 py-2 first:pt-1 last:pb-0">
-                    <span className="w-6 shrink-0 text-center font-mono text-xs text-muted-foreground">
-                      {index + 1}
-                    </span>
-                    <span className="min-w-[140px] shrink-0 text-xs font-medium text-foreground">
-                      {protocolLabel(entry.platform, 'long', registeredProtocols)}
-                    </span>
-                    {overrideUrlsOpen && (
-                      <Input
-                        className="h-8 min-w-[200px] flex-1 font-mono text-xs"
-                        value={entry.baseUrl ?? ''}
-                        placeholder="留空共用主 Base URL（末尾 / 不拼接路径）"
-                        onChange={(e) => updateProtocolBaseUrl(index, e.target.value)}
-                      />
-                    )}
-                    {form.protocols.length >= 2 && (
-                      <div className="ml-auto flex shrink-0 items-center">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="iconSm"
-                          title="协议上移"
-                          aria-label="协议上移"
-                          disabled={index === 0}
-                          onClick={() => moveProtocol(index, -1)}
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="iconSm"
-                          title="协议下移"
-                          aria-label="协议下移"
-                          disabled={index === form.protocols.length - 1}
-                          onClick={() => moveProtocol(index, 1)}
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </FormSection>
-
-          <div className="space-y-2">
-            <Label>Key 调度策略</Label>
-            <div className="flex flex-wrap items-center gap-3">
-              <Seg
-                aria-label="Key 调度策略"
-                options={KEY_STRATEGIES.map((k) => ({ value: k.value, label: k.label }))}
-                value={selectedStrategy}
-                onChange={(v) => setKeyStrategy(v as SourceKeyStrategy)}
-              />
-              <p className="text-2xs text-muted-foreground">
-                {KEY_STRATEGIES.find((k) => k.value === selectedStrategy)?.hint}
-              </p>
-            </div>
-          </div>
-
-          <FormSection
-            title={`API Keys${selectedStrategy === 'priority' ? '（按优先级从上到下）' : ''}`}
-            hint={form.apiKeys.length === 0 ? '尚无 Key · 留空 = 无鉴权源' : undefined}
-            action={
-              <Button type="button" variant="outline" size="sm" onClick={addApiKey}>
-                <Plus className="h-4 w-4" /> 添加 Key
-              </Button>
-            }
-          >
-            <div className="divide-y divide-border/40">
-              {form.apiKeys.map((key, index) => (
-                <div key={index} className="space-y-2 py-2.5 first:pt-1 last:pb-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="w-6 shrink-0 text-center font-mono text-xs text-muted-foreground">
-                      {index + 1}
-                    </span>
-                    <SecretInput
-                      className="min-w-[160px] flex-1"
-                      value={key.value}
-                      placeholder={`sk-key-${index + 1}`}
-                      onChange={(e) => updateApiKey(index, { value: e.target.value })}
-                    />
-                    <Input
-                      className="w-28 shrink-0"
-                      value={key.note ?? ''}
-                      placeholder="备注"
-                      onChange={(e) => updateApiKey(index, { note: e.target.value })}
-                    />
-                    <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                      <Switch
-                        checked={!key.disabled}
-                        onCheckedChange={(v) => updateApiKey(index, { disabled: !v })}
-                      />
-                      启用
-                    </label>
-                    <div className="flex shrink-0 items-center">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="iconSm"
-                        title="上移"
-                        aria-label="上移"
-                        disabled={index === 0}
-                        onClick={() => moveApiKey(index, -1)}
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="iconSm"
-                        title="下移"
-                        aria-label="下移"
-                        disabled={index === form.apiKeys.length - 1}
-                        onClick={() => moveApiKey(index, 1)}
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="iconSm"
-                        title="删除"
-                        aria-label="删除"
-                        onClick={() => removeApiKey(index)}
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                      </Button>
-                    </div>
-                  </div>
-                  {form.protocols.length >= 2 && (
-                    <div className="flex flex-wrap items-center gap-1.5 pl-8">
-                      <span className="text-2xs text-muted-foreground">可用协议</span>
-                      {form.protocols.map((entry) => (
-                        <ToggleChip
-                          key={entry.platform}
-                          selected={(key.protocols ?? []).includes(entry.platform)}
-                          onToggle={() => toggleKeyProtocol(index, entry.platform)}
-                        >
-                          {protocolLabel(entry.platform, 'short', registeredProtocols)}
-                        </ToggleChip>
-                      ))}
-                      <span className="text-2xs text-muted-foreground">
-                        {key.protocols?.length ? '仅限已选协议' : '未选 = 全部已启用协议'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </FormSection>
+          <ProtocolSection
+            protocols={form.protocols}
+            protocolStrategy={form.protocolStrategy}
+            keyStrategy={form.keyStrategy}
+            registeredProtocols={registeredProtocols}
+            canAddProtocol={nextUnusedPlatform !== null}
+            onProtocolStrategyChange={(strategy: SourceProtocolStrategy) => update('protocolStrategy', strategy)}
+            onKeyStrategyChange={(strategy: SourceKeyStrategy) => update('keyStrategy', strategy)}
+            onAddProtocol={addProtocolRow}
+            onChangePlatform={updateProtocolPlatform}
+            onToggleOverride={toggleProtocolOverride}
+            onChangeOverrideUrl={updateProtocolBaseUrl}
+            onMoveProtocol={moveProtocol}
+            onRemoveProtocol={removeProtocol}
+            onAddKey={addProtocolApiKey}
+            onCopyKeysFromOther={copyKeysFromOtherProtocol}
+            onUpdateKey={updateProtocolApiKey}
+            onMoveKey={moveProtocolApiKey}
+            onRemoveKey={removeProtocolApiKey}
+          />
 
           <FormSection title="行为">
             <div className="flex flex-wrap gap-x-6 gap-y-3">
@@ -707,109 +559,45 @@ export function SourceFormDialog({
                 />
                 <span className="text-sm font-medium">自定义模型拉取地址</span>
               </label>
-              <label className="flex items-center gap-3">
+              <label className="flex items-center gap-2">
                 <Switch
                   checked={form.cacheSynthesis ?? false}
                   onCheckedChange={(v) => update('cacheSynthesis', v)}
                 />
                 <span className="text-sm font-medium">补缓存断点</span>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span
+                      className="inline-flex cursor-help items-center text-muted-foreground hover:text-foreground"
+                      aria-label="补缓存断点说明"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-xs leading-relaxed">
+                    仅为声明显式缓存断点（cache.breakpoints）的协议（如 Anthropic Messages）在工具定义、系统提示词和最后一条消息末尾自动补齐
+                    ephemeral 缓存标记，减少多轮对话重复计费；OpenAI / Gemini 等自动前缀缓存协议不受影响。
+                  </TooltipContent>
+                </Tooltip>
               </label>
             </div>
             {form.autoFetchModels && !fetchUrlEnabled && autoDiscoveryLabels.length > 0 && (
               <p className="text-2xs text-muted-foreground">
-                默认按已启用协议自动拉取：{autoDiscoveryLabels.join('、')}（同地址与鉴权请求自动去重，部分失败时合并成功项并告警）。
+                默认按已启用协议自动拉取：{autoDiscoveryLabels.join('、')}（同地址与凭证请求自动去重，部分失败时合并成功项并告警）。
               </p>
             )}
           </FormSection>
 
           {form.autoFetchModels && fetchUrlEnabled && (
-            <FormSection
-              title="模型拉取地址"
-              hint="将从下方启用的地址并发拉取并合并去重；URL 末尾以 / 结尾时不拼接协议路径。"
-              action={
-                <div className="flex items-center gap-1.5">
-                  {hasSourceDiscovery && (
-                    <Button type="button" variant="ghost" size="sm" onClick={seedFetchEndpointsFromProtocols}>
-                      从协议填入
-                    </Button>
-                  )}
-                  <Button type="button" variant="outline" size="sm" onClick={addFetchEndpoint}>
-                    <Plus className="h-4 w-4" /> 添加地址
-                  </Button>
-                </div>
-              }
-            >
-              <div className="divide-y divide-border/40">
-                {form.fetchEndpoints.map((ep, index) => {
-                  const preview = formatFetchUrlPreview(ep.url, ep.platform)
-                  return (
-                    <div key={ep.id || index} className="space-y-1.5 py-2.5 first:pt-1 last:pb-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="w-6 shrink-0 text-center font-mono text-xs text-muted-foreground">
-                          {index + 1}
-                        </span>
-                        <Select
-                          value={ep.platform || '__empty__'}
-                          onValueChange={(value) =>
-                            updateFetchEndpoint(index, { platform: (value === '__empty__' ? '' : value) as Platform })
-                          }
-                        >
-                          <SelectTrigger className="w-40 shrink-0">
-                            <SelectValue placeholder="解析协议" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {discoveryProtocols.map((p) => {
-                              const value = customPlatformValue(p.id)
-                              return (
-                                <SelectItem key={value} value={value}>
-                                  {p.name?.trim() || p.id}
-                                </SelectItem>
-                              )
-                            })}
-                          </SelectContent>
-                        </Select>
-                        <Input
-                          className="min-w-[180px] flex-1 font-mono text-xs"
-                          value={ep.url}
-                          placeholder="https://api.example.com 或完整路径以 / 结尾"
-                          onChange={(e) => updateFetchEndpoint(index, { url: e.target.value })}
-                        />
-                        <Input
-                          className="w-24 shrink-0"
-                          value={ep.note ?? ''}
-                          placeholder="备注"
-                          onChange={(e) => updateFetchEndpoint(index, { note: e.target.value })}
-                        />
-                        <Switch
-                          checked={ep.enabled}
-                          onCheckedChange={(v) => updateFetchEndpoint(index, { enabled: v })}
-                          aria-label={`启用拉取地址 ${index + 1}`}
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="iconSm"
-                          title="删除拉取地址"
-                          aria-label="删除拉取地址"
-                          onClick={() => removeFetchEndpoint(index)}
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                        </Button>
-                      </div>
-                      {preview && (
-                        <p className="pl-8 font-mono text-2xs text-muted-foreground">
-                          {preview.isVerbatim ? '直接请求（尾 / 不拼接路径）：' : '拼接协议路径：'}
-                          {preview.url}
-                        </p>
-                      )}
-                    </div>
-                  )
-                })}
-                {form.fetchEndpoints.length === 0 && (
-                  <p className="py-2 text-xs text-muted-foreground">暂无自定义拉取地址，点击右上角「添加地址」或「从协议填入」。</p>
-                )}
-              </div>
-            </FormSection>
+            <FetchEndpointsSection
+              endpoints={form.fetchEndpoints}
+              discoveryProtocols={discoveryProtocols}
+              hasSourceDiscovery={hasSourceDiscovery}
+              onSeedFromProtocols={seedFetchEndpointsFromProtocols}
+              onAddEndpoint={addFetchEndpoint}
+              onUpdateEndpoint={updateFetchEndpoint}
+              onRemoveEndpoint={removeFetchEndpoint}
+            />
           )}
 
           {!form.autoFetchModels && (
@@ -893,21 +681,25 @@ export function SourceFormDialog({
                         结构化输出
                       </ToggleChip>
                     </div>
-                    {keyCount > 0 && (
+                    {nonEmptyKeys.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-2xs text-muted-foreground">可用 Key</span>
-                        {form.apiKeys.map((sourceKey, keyIndex) =>
-                          sourceKey.value.trim() ? (
+                        {nonEmptyKeys.map((item) => {
+                          const prefix =
+                            isMultiProtocol && item.platform
+                              ? `${protocolLabel(item.platform, 'short', registeredProtocols)} · `
+                              : ''
+                          return (
                             <ToggleChip
-                              key={keyIndex}
-                              selected={(manualKeySelection[index] ?? []).includes(keyIndex)}
-                              onToggle={() => toggleManualKeySelection(index, keyIndex)}
+                              key={item.rowId}
+                              selected={(manualKeySelection[index] ?? []).includes(item.rowId)}
+                              onToggle={() => toggleManualKeySelection(index, item.rowId)}
                             >
-                              Key {keyIndex + 1}
-                              {sourceKey.note ? ` · ${sourceKey.note}` : ''}
+                              {prefix}Key {item.keyIndex + 1}
+                              {item.data.note ? ` · ${item.data.note}` : ''}
                             </ToggleChip>
-                          ) : null,
-                        )}
+                          )
+                        })}
                         <span className="text-2xs text-muted-foreground">不选则此模型没有可用 Key</span>
                       </div>
                     )}
@@ -932,4 +724,12 @@ export function SourceFormDialog({
       </DialogContent>
     </Dialog>
   )
+}
+
+function pruneKeyRowIds(selection: ManualKeySelection, removed: Set<string>): ManualKeySelection {
+  const next: ManualKeySelection = {}
+  for (const [model, ids] of Object.entries(selection)) {
+    next[Number(model)] = ids.filter((id) => !removed.has(id))
+  }
+  return next
 }
