@@ -114,12 +114,35 @@ func BuildHTTPRequestText(ctx context.Context, baseURL, credential string, opera
 	return buildHTTPRequest(ctx, baseURL, credential, operation, strings.NewReader(body), parameters)
 }
 
-func buildHTTPRequest(ctx context.Context, baseURL, credential string, operation Operation, body io.Reader, parameters map[string]string) (*http.Request, error) {
-	path, err := ExpandOperationPath(operation.Path, parameters)
-	if err != nil {
-		return nil, err
+// ResolveTargetURL resolves baseURL + operation.Path into a validated HTTP(S) target URL.
+// When baseURL ends with "/", operation.Path is not appended and the marker trailing slash
+// is stripped (except for the root path "/").
+func ResolveTargetURL(baseURL string, operation Operation, parameters map[string]string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return nil, fmt.Errorf("invalid protocol target URL")
 	}
-	target, err := url.Parse(strings.TrimRight(baseURL, "/") + path)
+	var rawTarget string
+	if strings.HasSuffix(trimmed, "/") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil {
+			return nil, fmt.Errorf("invalid protocol target URL")
+		}
+		if parsed.Path != "" && parsed.Path != "/" {
+			parsed.Path = strings.TrimRight(parsed.Path, "/")
+			if parsed.RawPath != "" {
+				parsed.RawPath = strings.TrimRight(parsed.RawPath, "/")
+			}
+		}
+		rawTarget = parsed.String()
+	} else {
+		path, err := ExpandOperationPath(operation.Path, parameters)
+		if err != nil {
+			return nil, err
+		}
+		rawTarget = trimmed + path
+	}
+	target, err := url.Parse(rawTarget)
 	if err != nil {
 		return nil, fmt.Errorf("invalid protocol target URL")
 	}
@@ -128,6 +151,14 @@ func buildHTTPRequest(ctx context.Context, baseURL, credential string, operation
 	}
 	if target.User != nil || target.Host == "" {
 		return nil, fmt.Errorf("protocol target requires a host without embedded credentials")
+	}
+	return target, nil
+}
+
+func buildHTTPRequest(ctx context.Context, baseURL, credential string, operation Operation, body io.Reader, parameters map[string]string) (*http.Request, error) {
+	target, err := ResolveTargetURL(baseURL, operation, parameters)
+	if err != nil {
+		return nil, err
 	}
 	query := target.Query()
 	for key, value := range operation.Query {

@@ -20,13 +20,15 @@ const (
 // 的列表项上供前端轮询）：refreshing 表示后台任务进行中；last* 为最近一次
 // 任务的结果快照。
 type sourceRefreshState struct {
-	Refreshing     bool              `json:"refreshing"`
-	LastCount      int               `json:"lastCount,omitempty"`
-	LastAdded      int               `json:"lastAdded,omitempty"`
-	LastRemoved    int               `json:"lastRemoved,omitempty"`
-	LastError      string            `json:"lastError,omitempty"`
-	LastFinishedAt string            `json:"lastFinishedAt,omitempty"`
-	LastKeys       []keyFetchOutcome `json:"lastKeys,omitempty"`
+	Refreshing     bool                 `json:"refreshing"`
+	LastCount      int                  `json:"lastCount,omitempty"`
+	LastAdded      int                  `json:"lastAdded,omitempty"`
+	LastRemoved    int                  `json:"lastRemoved,omitempty"`
+	LastError      string               `json:"lastError,omitempty"`
+	LastWarnings   []string             `json:"lastWarnings,omitempty"`
+	LastFinishedAt string               `json:"lastFinishedAt,omitempty"`
+	LastKeys       []keyFetchOutcome    `json:"lastKeys,omitempty"`
+	LastTargets    []fetchTargetOutcome `json:"lastTargets,omitempty"`
 }
 
 // sourceRefreshJobs owns registration, coalescing and completion. Its callbacks
@@ -125,18 +127,21 @@ func (j *sourceRefreshJobs) run(parent context.Context, sourceID string) (refres
 		if found && lookupErr == nil {
 			state := sourceRefreshState{
 				LastCount: summary.Count, LastAdded: len(summary.Added), LastRemoved: len(summary.Removed),
-				LastKeys: summary.Keys, LastFinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+				LastWarnings: slices.Clone(summary.Warnings), LastKeys: summary.Keys, LastTargets: summary.Targets,
+				LastFinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			}
 			level, message := "info", "model source refreshed"
 			if err != nil {
 				state.LastError = err.Error()
 				level, message = "warn", "model source refresh failed"
+			} else if len(summary.Warnings) > 0 {
+				level, message = "warn", "model source refreshed with warnings"
 			}
 			j.mu.Lock()
 			j.last[sourceID] = state
 			j.mu.Unlock()
 			j.log(level, message, map[string]any{
-				"sourceId": sourceID, "count": summary.Count, "error": state.LastError,
+				"sourceId": sourceID, "count": summary.Count, "error": state.LastError, "warnings": state.LastWarnings,
 			})
 		}
 		return summary, err
@@ -148,7 +153,9 @@ func (j *sourceRefreshJobs) state(sourceID string) sourceRefreshState {
 	defer j.mu.Unlock()
 	state := j.last[sourceID]
 	state.Refreshing = j.running[sourceID]
+	state.LastWarnings = slices.Clone(state.LastWarnings)
 	state.LastKeys = slices.Clone(state.LastKeys)
+	state.LastTargets = slices.Clone(state.LastTargets)
 	return state
 }
 

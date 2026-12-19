@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -673,11 +674,11 @@ func (m *modelCatalog) Status() map[string]any {
 
 const maxModelDiscoveryPages = 100
 
-func (s *Server) sourceProtocol(source storage.ModelSource) (*protocol.Compiled, error) {
-	if source.Platform == "" {
+func (s *Server) compilePlatformProtocol(platform string) (*protocol.Compiled, error) {
+	if strings.TrimSpace(platform) == "" {
 		return nil, gatewayIssue(protocol.Identity{}, protocol.VerificationRequired, "/binding", "模型源未绑定协议，请先选择协议")
 	}
-	id, err := protocolIDForPlatform(source.Platform)
+	id, err := protocolIDForPlatform(platform)
 	if err != nil {
 		return nil, err
 	}
@@ -710,26 +711,201 @@ func selectModelDiscovery(compiled *protocol.Compiled) (string, protocol.Operati
 	return name, selected, nil
 }
 
+type resolvedFetchTarget struct {
+	id        string
+	platform  string
+	url       string
+	note      string
+	compiled  *protocol.Compiled
+	opName    string
+	operation protocol.Operation
+}
+
+// resolveSourceFetchTargets 解析模型源实际需要拉取的目标列表：
+// 显式配置了自定义拉取地址时使用其中的启用项，否则按源已启用协议中声明了
+// models 操作的协议自动推导。
+func (s *Server) resolveSourceFetchTargets(source storage.ModelSource) ([]resolvedFetchTarget, error) {
+	source.Normalize()
+	if source.HasCustomFetchEndpoints() {
+		endpoints := source.EffectiveFetchEndpoints()
+		if len(endpoints) == 0 {
+			return nil, fmt.Errorf("custom model fetch endpoints require at least one enabled URL")
+		}
+		targets := make([]resolvedFetchTarget, 0, len(endpoints))
+		for _, ep := range endpoints {
+			compiled, err := s.compilePlatformProtocol(ep.Platform)
+			if err != nil {
+				return nil, err
+			}
+			opName, op, err := selectModelDiscovery(compiled)
+			if err != nil {
+				return nil, err
+			}
+			targets = append(targets, resolvedFetchTarget{
+				id:        ep.ID,
+				platform:  ep.Platform,
+				url:       ep.URL,
+				note:      ep.Note,
+				compiled:  compiled,
+				opName:    opName,
+				operation: op,
+			})
+		}
+		return targets, nil
+	}
+
+	protocols := source.EffectiveProtocols()
+	if len(protocols) == 0 {
+		return nil, gatewayIssue(protocol.Identity{}, protocol.VerificationRequired, "/binding", "模型源未绑定协议，请先选择协议")
+	}
+	var targets []resolvedFetchTarget
+	var firstDiscoveryErr error
+	for _, entry := range protocols {
+		compiled, err := s.compilePlatformProtocol(entry.Platform)
+		if err != nil {
+			return nil, err
+		}
+		opName, op, err := selectModelDiscovery(compiled)
+		if err != nil {
+			if firstDiscoveryErr == nil {
+				firstDiscoveryErr = err
+			}
+			continue
+		}
+		targets = append(targets, resolvedFetchTarget{
+			id:        "auto:" + compiled.Identity().DefinitionID,
+			platform:  entry.Platform,
+			url:       source.EffectiveBaseURL(entry.Platform),
+			compiled:  compiled,
+			opName:    opName,
+			operation: op,
+		})
+	}
+	if len(targets) == 0 {
+		return nil, firstDiscoveryErr
+	}
+	return targets, nil
+}
+
+// fetchHTTPResult caches a single raw HTTP page response across protocols that
+// produce the exact same request for the same key (e.g. OpenAI Chat & Responses
+// hitting the same GET /v1/models with identical Bearer auth).
+type fetchHTTPResult struct {
+	done       chan struct{}
+	statusCode int
+	body       []byte
+	err        error
+}
+
+type fetchResponseCache struct {
+	mu      sync.Mutex
+	entries map[string]*fetchHTTPResult
+}
+
+func newFetchResponseCache() *fetchResponseCache {
+	return &fetchResponseCache{entries: make(map[string]*fetchHTTPResult)}
+}
+
+func fetchRequestFingerprint(keySlot int, targetURL string, operation protocol.Operation) (string, error) {
+	resolved, err := protocol.ResolveTargetURL(targetURL, operation, nil)
+	if err != nil {
+		return "", err
+	}
+	query := resolved.Query()
+	for k, v := range operation.Query {
+		query.Set(k, v)
+	}
+	resolved.RawQuery = query.Encode()
+
+	headerKeys := make([]string, 0, len(operation.Headers))
+	for k := range operation.Headers {
+		headerKeys = append(headerKeys, k)
+	}
+	sort.Strings(headerKeys)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d\x00%s\x00%s\x00%s\x00%s\x00%s",
+		keySlot, operation.Method, resolved.String(), operation.Auth.Location, operation.Auth.Name, operation.Auth.Prefix)
+	for _, k := range headerKeys {
+		b.WriteByte('\x00')
+		b.WriteString(k)
+		b.WriteByte('=')
+		b.WriteString(operation.Headers[k])
+	}
+	return b.String(), nil
+}
+
+func (c *fetchResponseCache) do(fingerprint string, fetch func() (int, []byte, error)) (int, []byte, error) {
+	if c == nil || fingerprint == "" {
+		return fetch()
+	}
+	c.mu.Lock()
+	if existing, ok := c.entries[fingerprint]; ok {
+		c.mu.Unlock()
+		<-existing.done
+		return existing.statusCode, existing.body, existing.err
+	}
+	entry := &fetchHTTPResult{done: make(chan struct{})}
+	c.entries[fingerprint] = entry
+	c.mu.Unlock()
+
+	entry.statusCode, entry.body, entry.err = fetch()
+	close(entry.done)
+	return entry.statusCode, entry.body, entry.err
+}
+
 func (s *Server) fetchModelsFromSource(ctx context.Context, source storage.ModelSource, apiKey string) ([]storage.Model, error) {
-	compiled, err := s.sourceProtocol(source)
+	targets, err := s.resolveSourceFetchTargets(source)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := s.discoverProtocolModels(ctx, compiled, sourceFetchBase(source), apiKey)
-	if err != nil {
-		return nil, err
+	cache := newFetchResponseCache()
+	var merged []storage.Model
+	byID := make(map[string]int)
+	var firstErr error
+	succeeded := 0
+	for _, target := range targets {
+		entries, err := s.discoverProtocolModelsWithCache(ctx, target.compiled, target.url, apiKey, 0, cache)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		succeeded++
+		for _, entry := range entries {
+			model := s.discoveredEntryToModel(source, entry)
+			mergeDiscoveredModel(&merged, byID, model)
+		}
 	}
-	models := make([]storage.Model, 0, len(entries))
-	for _, entry := range entries {
-		model := inferredModel(source, entry.ID, entry.ID)
-		model.MaxTokens = entry.MaxTokens
-		s.enrichModelFromCatalog(&model)
-		models = append(models, model)
+	if succeeded == 0 {
+		return nil, firstErr
 	}
-	return models, nil
+	return merged, nil
+}
+
+func (s *Server) discoveredEntryToModel(source storage.ModelSource, entry protocol.DiscoveredModel) storage.Model {
+	model := inferredModel(source, entry.ID, entry.ID)
+	model.MaxTokens = entry.MaxTokens
+	s.enrichModelFromCatalog(&model)
+	return model
+}
+
+func mergeDiscoveredModel(models *[]storage.Model, byID map[string]int, incoming storage.Model) {
+	if idx, exists := byID[incoming.ID]; exists {
+		if (*models)[idx].MaxTokens == 0 && incoming.MaxTokens > 0 {
+			(*models)[idx].MaxTokens = incoming.MaxTokens
+		}
+		return
+	}
+	byID[incoming.ID] = len(*models)
+	*models = append(*models, incoming)
 }
 
 func (s *Server) discoverProtocolModels(ctx context.Context, compiled *protocol.Compiled, baseURL, apiKey string) ([]protocol.DiscoveredModel, error) {
+	return s.discoverProtocolModelsWithCache(ctx, compiled, baseURL, apiKey, 0, nil)
+}
+
+func (s *Server) discoverProtocolModelsWithCache(ctx context.Context, compiled *protocol.Compiled, baseURL, apiKey string, keySlot int, cache *fetchResponseCache) ([]protocol.DiscoveredModel, error) {
 	if err := s.validateOutbound(baseURL); err != nil {
 		return nil, err
 	}
@@ -743,18 +919,22 @@ func (s *Server) discoverProtocolModels(ctx context.Context, compiled *protocol.
 	seenIDs, seenCursors := map[string]bool{}, map[string]bool{}
 	limits := compiled.ResourceLimits()
 	for range maxModelDiscoveryPages {
-		response, err := s.protocolTransport.SendProtocolRequest(ctx, baseURL, apiKey, operation, nil, nil)
+		fingerprint, _ := fetchRequestFingerprint(keySlot, baseURL, operation)
+		statusCode, body, err := cache.do(fingerprint, func() (int, []byte, error) {
+			response, reqErr := s.protocolTransport.SendProtocolRequest(ctx, baseURL, apiKey, operation, nil, nil)
+			if reqErr != nil {
+				return 0, nil, reqErr
+			}
+			raw, readErr := protocol.ReadBoundedBody(response.Body, limits.BufferBytes)
+			response.Body.Close()
+			return response.StatusCode, raw, readErr
+		})
 		if err != nil {
 			return nil, err
 		}
-		body, err := protocol.ReadBoundedBody(response.Body, limits.BufferBytes)
-		response.Body.Close()
-		if err != nil {
-			return nil, err
-		}
-		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		if statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices {
 			// Provider bodies may echo credentials; keep them out of refresh logs.
-			return nil, fmt.Errorf("model discovery failed: HTTP %d", response.StatusCode)
+			return nil, fmt.Errorf("model discovery failed: HTTP %d", statusCode)
 		}
 		value, err := protocol.ParseValue(body)
 		if err != nil {
@@ -781,10 +961,12 @@ func (s *Server) discoverProtocolModels(ctx context.Context, compiled *protocol.
 			return nil, fmt.Errorf("model discovery repeated a pagination cursor")
 		}
 		seenCursors[page.Next] = true
-		if operation.Query == nil {
-			operation.Query = map[string]string{}
+		nextQuery := make(map[string]string, len(operation.Query)+1)
+		for k, v := range operation.Query {
+			nextQuery[k] = v
 		}
-		operation.Query[operation.Models.CursorParameter] = page.Next
+		nextQuery[operation.Models.CursorParameter] = page.Next
+		operation.Query = nextQuery
 	}
 	return nil, fmt.Errorf("model discovery exceeded pagination limit")
 }
@@ -793,22 +975,35 @@ func (s *Server) discoverProtocolModels(ctx context.Context, compiled *protocol.
 
 const modelFetchTimeout = 30 * time.Second
 
-// refreshSummary 汇总一次源刷新的结果：模型总数、新增/移除清单与逐 key 拉取结果
-// （多 key 源的权限发现，供前端按 key 展示与 toast 提示）。
+// refreshSummary 汇总一次源刷新的结果：模型总数、新增/移除清单、部分失败告警、
+// 逐 Key 与逐拉取目标的诊断明细。
 type refreshSummary struct {
-	Count   int               `json:"count"`
-	Added   []string          `json:"added"`
-	Removed []string          `json:"removed"`
-	Keys    []keyFetchOutcome `json:"keys,omitempty"`
+	Count    int                  `json:"count"`
+	Added    []string             `json:"added"`
+	Removed  []string             `json:"removed"`
+	Warnings []string             `json:"warnings,omitempty"`
+	Keys     []keyFetchOutcome    `json:"keys,omitempty"`
+	Targets  []fetchTargetOutcome `json:"targets,omitempty"`
 }
 
 // keyFetchOutcome 记录多 key 源中单个 key 的拉取结果。Index 对应该 key 在
 // 源 key 列表（含停用项）中的下标，前端按行号对应。
 type keyFetchOutcome struct {
-	Index int    `json:"index"`
-	Note  string `json:"note,omitempty"`
-	Count int    `json:"count"`
-	Error string `json:"error,omitempty"`
+	Index     int      `json:"index"`
+	Note      string   `json:"note,omitempty"`
+	Protocols []string `json:"protocols,omitempty"`
+	Count     int      `json:"count"`
+	Error     string   `json:"error,omitempty"`
+}
+
+// fetchTargetOutcome 记录单条拉取地址的拉取统计与错误明细。
+type fetchTargetOutcome struct {
+	ID       string `json:"id"`
+	Platform string `json:"platform"`
+	URL      string `json:"url"`
+	Note     string `json:"note,omitempty"`
+	Count    int    `json:"count"`
+	Error    string `json:"error,omitempty"`
 }
 
 func (s *Server) refreshSourceByID(ctx context.Context, sourceID string) (refreshSummary, error) {
@@ -820,8 +1015,8 @@ func (s *Server) refreshSourceByID(ctx context.Context, sourceID string) (refres
 	if !found {
 		return summary, fmt.Errorf("model source %q not found", sourceID)
 	}
-	models := make([]storage.Model, 0)
 	if !source.AutoFetchModels {
+		models := make([]storage.Model, 0, len(source.ManualModels))
 		for _, model := range source.ManualModels {
 			if strings.TrimSpace(model.ID) == "" {
 				continue
@@ -836,8 +1031,6 @@ func (s *Server) refreshSourceByID(ctx context.Context, sourceID string) (refres
 			model.Enabled = true
 			models = append(models, model)
 		}
-		// 手动集即权威:用户在源编辑里删除的手动模型随之从表中删除(空集
-		// 合法——清空全部手动模型也必须落库生效,不再提前返回)。
 		result, err := s.store.SyncManualSourceModels(ctx, source, models)
 		if err == nil {
 			err = s.refreshModelProtocolEvidence(ctx)
@@ -847,94 +1040,293 @@ func (s *Server) refreshSourceByID(ctx context.Context, sourceID string) (refres
 
 	fetched, err := s.fetchSourceModelsByKey(ctx, source)
 	summary.Keys = fetched.outcomes
+	summary.Targets = fetched.targetOutcomes
+	summary.Warnings = fetched.warnings
 	if err != nil {
 		return summary, err
 	}
-	if len(fetched.models) == 0 {
+	models := fetched.models
+	// 部分成功时保留本次全部目标均失败（或无匹配目标）的 Key 上次发现的既有模型，
+	// 避免单个协议/Key 瞬时故障导致其独占模型从缓存和模型组被误清。
+	if len(fetched.preservedModelIDs) > 0 {
+		models = s.mergePreservedModels(ctx, source.ID, models, fetched.preservedModelIDs)
+	}
+	if len(models) == 0 {
 		return summary, fmt.Errorf("source %q returned no models; kept existing data", source.Name)
 	}
-	result, err := s.store.CommitSourceRefresh(ctx, source, fetched.models, fetched.keyModels)
+	result, err := s.store.CommitSourceRefresh(ctx, source, models, fetched.keyModels)
 	if err != nil {
 		return summary, err
 	}
 	if err := s.refreshModelProtocolEvidence(ctx); err != nil {
 		return summary, err
 	}
-	summary.Count, summary.Added, summary.Removed = len(fetched.models), result.Added, result.Removed
+	summary.Count, summary.Added, summary.Removed = len(models), result.Added, result.Removed
 	return summary, nil
 }
 
-type keyFetchJob struct {
-	fetched []storage.Model
-	err     error
+func (s *Server) mergePreservedModels(ctx context.Context, sourceID string, current []storage.Model, preservedIDs map[string]bool) []storage.Model {
+	existing, err := s.store.ListModelsFiltered(ctx, storage.ModelListFilter{SourceID: sourceID, ShouldIncludeDisabledSources: true})
+	if err != nil {
+		return current
+	}
+	byID := make(map[string]int, len(current))
+	for i, model := range current {
+		byID[model.ID] = i
+	}
+	for _, model := range existing {
+		if !preservedIDs[model.ID] {
+			continue
+		}
+		if _, exists := byID[model.ID]; !exists {
+			byID[model.ID] = len(current)
+			current = append(current, model)
+		}
+	}
+	return current
+}
+
+type keyTargetJob struct {
+	keySlot     int
+	targetIndex int
+	models      []storage.Model
+	err         error
 }
 
 type modelFetchResult struct {
-	models    []storage.Model
-	keyModels map[int][]string
-	outcomes  []keyFetchOutcome
+	models            []storage.Model
+	keyModels         map[int][]string
+	outcomes          []keyFetchOutcome
+	targetOutcomes    []fetchTargetOutcome
+	warnings          []string
+	preservedModelIDs map[string]bool
 }
 
 // keyFetchConcurrency bounds the upstream requests a single source refresh
-// makes at once when it fetches the model list through every enabled key.
+// makes at once across enabled keys and model fetch targets.
 const keyFetchConcurrency = 8
 
+type discoveryKeySlot struct {
+	index         int
+	value         string
+	note          string
+	protocols     []string
+	fetchedModels []string
+}
+
 func (s *Server) fetchSourceModelsByKey(ctx context.Context, source storage.ModelSource) (modelFetchResult, error) {
-	result := modelFetchResult{keyModels: make(map[int][]string)}
-	if len(source.APIKeys) == 0 {
-		models, err := s.fetchModelsFromSource(ctx, source, source.APIKey)
-		result.models = models
+	result := modelFetchResult{
+		keyModels:         make(map[int][]string),
+		preservedModelIDs: make(map[string]bool),
+	}
+	targets, err := s.resolveSourceFetchTargets(source)
+	if err != nil {
 		return result, err
 	}
-	jobs := make(map[int]*keyFetchJob)
-	var wg sync.WaitGroup
-	// Every enabled key is fetched, at most keyFetchConcurrency at a time.
-	semaphore := make(chan struct{}, keyFetchConcurrency)
+
+	keySlots := buildDiscoveryKeySlots(source)
+	if len(source.APIKeys) > 0 && len(keySlots) == 0 {
+		return result, fmt.Errorf("source %q has no enabled API keys", source.Name)
+	}
+
+	jobs, unmatchedKeys := s.executeDiscoveryMatrix(ctx, source, keySlots, targets)
+	return aggregateDiscoveryResults(source, keySlots, targets, jobs, unmatchedKeys)
+}
+
+func buildDiscoveryKeySlots(source storage.ModelSource) []discoveryKeySlot {
+	if len(source.APIKeys) == 0 {
+		return []discoveryKeySlot{{index: -1, value: source.APIKey}}
+	}
+	slots := make([]discoveryKeySlot, 0, len(source.APIKeys))
 	for index, entry := range source.APIKeys {
 		if entry.Disabled || strings.TrimSpace(entry.Value) == "" {
 			continue
 		}
-		job := &keyFetchJob{}
-		jobs[index] = job
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-			job.fetched, job.err = s.fetchModelsFromSource(ctx, source, entry.Value)
-		}()
+		slots = append(slots, discoveryKeySlot{
+			index:         index,
+			value:         entry.Value,
+			note:          entry.Note,
+			protocols:     slices.Clone(entry.Protocols),
+			fetchedModels: slices.Clone(entry.FetchedModels),
+		})
+	}
+	return slots
+}
+
+func (s *Server) executeDiscoveryMatrix(ctx context.Context, source storage.ModelSource, keySlots []discoveryKeySlot, targets []resolvedFetchTarget) ([]*keyTargetJob, map[int]bool) {
+	var jobs []*keyTargetJob
+	unmatchedKeys := make(map[int]bool)
+	cache := newFetchResponseCache()
+	semaphore := make(chan struct{}, keyFetchConcurrency)
+	var wg sync.WaitGroup
+
+	for slotIdx, slot := range keySlots {
+		keyHelper := storage.SourceAPIKey{Protocols: slot.protocols}
+		matched := 0
+		for targetIdx, target := range targets {
+			if !keyHelper.KeyAllowsProtocol(target.platform) {
+				continue
+			}
+			matched++
+			job := &keyTargetJob{keySlot: slotIdx, targetIndex: targetIdx}
+			jobs = append(jobs, job)
+			wg.Add(1)
+			go func(j *keyTargetJob, k discoveryKeySlot, t resolvedFetchTarget, cacheSlot int) {
+				defer wg.Done()
+				semaphore <- struct{}{}
+				defer func() { <-semaphore }()
+				entries, err := s.discoverProtocolModelsWithCache(ctx, t.compiled, t.url, k.value, cacheSlot, cache)
+				if err != nil {
+					j.err = err
+					return
+				}
+				j.models = make([]storage.Model, 0, len(entries))
+				for _, entry := range entries {
+					j.models = append(j.models, s.discoveredEntryToModel(source, entry))
+				}
+			}(job, slot, target, slotIdx)
+		}
+		if matched == 0 {
+			unmatchedKeys[slotIdx] = true
+		}
 	}
 	wg.Wait()
-	if len(jobs) == 0 {
-		return result, fmt.Errorf("source %q has no enabled API keys", source.Name)
+	return jobs, unmatchedKeys
+}
+
+func aggregateDiscoveryResults(source storage.ModelSource, keySlots []discoveryKeySlot, targets []resolvedFetchTarget, jobs []*keyTargetJob, unmatchedKeys map[int]bool) (modelFetchResult, error) {
+	result := modelFetchResult{
+		keyModels:         make(map[int][]string),
+		preservedModelIDs: make(map[string]bool),
 	}
-	seen := make(map[string]bool)
-	failed := 0
-	for index, entry := range source.APIKeys {
-		job, attempted := jobs[index]
-		if !attempted {
+	targetStats := make([]struct {
+		seen      map[string]bool
+		succeeded int
+		failed    int
+		firstErr  string
+	}, len(targets))
+	for i := range targetStats {
+		targetStats[i].seen = make(map[string]bool)
+	}
+	keyStats := make([]struct {
+		seen      map[string]bool
+		ids       []string
+		succeeded int
+		failed    int
+		errors    []string
+	}, len(keySlots))
+	for i := range keyStats {
+		keyStats[i].seen = make(map[string]bool)
+	}
+
+	byModelID := make(map[string]int)
+	totalSucceeded := 0
+	totalFailed := 0
+
+	for _, job := range jobs {
+		ks := &keyStats[job.keySlot]
+		ts := &targetStats[job.targetIndex]
+		if job.err != nil {
+			totalFailed++
+			ks.failed++
+			ts.failed++
+			errText := job.err.Error()
+			if ts.firstErr == "" {
+				ts.firstErr = errText
+			}
+			if !slices.Contains(ks.errors, errText) {
+				ks.errors = append(ks.errors, errText)
+			}
 			continue
 		}
-		outcome := keyFetchOutcome{Index: index, Note: entry.Note, Count: len(job.fetched)}
-		if job.err != nil {
-			failed++
-			outcome.Error = job.err.Error()
-		}
-		result.outcomes = append(result.outcomes, outcome)
-		ids := make([]string, 0, len(job.fetched))
-		for _, model := range job.fetched {
-			ids = append(ids, model.ID)
-			if !seen[model.ID] {
-				seen[model.ID] = true
-				result.models = append(result.models, model)
+		totalSucceeded++
+		ks.succeeded++
+		ts.succeeded++
+		for _, model := range job.models {
+			mergeDiscoveredModel(&result.models, byModelID, model)
+			ts.seen[model.ID] = true
+			if !ks.seen[model.ID] {
+				ks.seen[model.ID] = true
+				ks.ids = append(ks.ids, model.ID)
 			}
 		}
-		result.keyModels[index] = ids
 	}
-	if failed > 0 {
-		return result, fmt.Errorf("%d/%d keys failed to fetch models; kept existing data", failed, len(jobs))
+
+	for i, target := range targets {
+		ts := targetStats[i]
+		outcome := fetchTargetOutcome{
+			ID:       target.id,
+			Platform: target.platform,
+			URL:      target.url,
+			Note:     target.note,
+			Count:    len(ts.seen),
+		}
+		if ts.failed > 0 {
+			outcome.Error = ts.firstErr
+			if totalSucceeded > 0 {
+				label := target.url
+				if target.note != "" {
+					label = fmt.Sprintf("%s (%s)", target.note, target.url)
+				}
+				result.warnings = append(result.warnings, fmt.Sprintf("拉取地址 %s 部分或全部失败：%s", label, ts.firstErr))
+			}
+		}
+		result.targetOutcomes = append(result.targetOutcomes, outcome)
+	}
+
+	for slotIdx, slot := range keySlots {
+		if slot.index < 0 {
+			continue
+		}
+		ks := keyStats[slotIdx]
+		outcome := keyFetchOutcome{
+			Index:     slot.index,
+			Note:      slot.note,
+			Protocols: slot.protocols,
+			Count:     len(ks.ids),
+		}
+		if unmatchedKeys[slotIdx] {
+			msg := "限定协议无匹配的模型拉取地址"
+			outcome.Error = msg
+			result.warnings = append(result.warnings, formatKeyWarning(slot, msg))
+			preserveFailedKeyModels(result.preservedModelIDs, slot.fetchedModels)
+		} else if ks.succeeded == 0 && ks.failed > 0 {
+			outcome.Error = strings.Join(ks.errors, "；")
+			if totalSucceeded > 0 {
+				result.warnings = append(result.warnings, formatKeyWarning(slot, outcome.Error+"（已保留上次拉取结果）"))
+				preserveFailedKeyModels(result.preservedModelIDs, slot.fetchedModels)
+			}
+		} else {
+			if ks.failed > 0 {
+				outcome.Error = strings.Join(ks.errors, "；")
+			}
+			result.keyModels[slot.index] = ks.ids
+		}
+		result.outcomes = append(result.outcomes, outcome)
+	}
+
+	if totalSucceeded == 0 {
+		if len(jobs) == 0 {
+			return result, fmt.Errorf("source %q has no key matching any model fetch endpoint", source.Name)
+		}
+		return result, fmt.Errorf("%d/%d model discovery attempts failed; kept existing data", totalFailed, len(jobs))
 	}
 	return result, nil
+}
+
+func formatKeyWarning(slot discoveryKeySlot, reason string) string {
+	if slot.note != "" {
+		return fmt.Sprintf("Key %d（%s）：%s", slot.index+1, slot.note, reason)
+	}
+	return fmt.Sprintf("Key %d：%s", slot.index+1, reason)
+}
+
+func preserveFailedKeyModels(dst map[string]bool, oldIDs []string) {
+	for _, id := range oldIDs {
+		if id != "" {
+			dst[id] = true
+		}
+	}
 }
 
 // enrichModelFromCatalog 用已有目录回填能力，目录更新在后台执行。
@@ -945,15 +1337,6 @@ func (s *Server) enrichModelFromCatalog(model *storage.Model) {
 	}
 	s.catalog.triggerRefreshIfNeeded(false)
 	s.catalog.Enrich(model)
-}
-
-// sourceFetchBase 解析模型列表拉取用的 base（方向5）：fetch_base_url 显式配置时
-// 优先，否则与请求转发的 base_url 一致（现状）。各协议的路径拼接约定不变。
-func sourceFetchBase(source storage.ModelSource) string {
-	if base := strings.TrimSpace(source.FetchBaseURL); base != "" {
-		return strings.TrimRight(base, "/")
-	}
-	return strings.TrimRight(source.BaseURL, "/")
 }
 
 func inferredModel(source storage.ModelSource, id, name string) storage.Model {
@@ -997,73 +1380,118 @@ func (s *Server) refreshModelProtocolEvidence(ctx context.Context) error {
 // --- source_protocol.go ---
 
 func (s *Server) validateSourceProtocol(source *storage.ModelSource) error {
-	platform := strings.TrimSpace(source.Platform)
-	if platform == "" {
+	source.Normalize()
+	if len(source.Protocols) == 0 {
 		source.Platform = ""
 		source.AutoFetchModels = false
 		return nil
 	}
-	if len(platform) >= len("custom:") && strings.EqualFold(platform[:len("custom:")], "custom:") {
-		source.Platform = "custom:" + platform[len("custom:"):]
-	} else {
-		source.Platform = strings.ToLower(platform)
+	enabledPlatforms := make(map[string]bool, len(source.Protocols))
+	hasDiscoveryProtocol := false
+	var firstDiscoveryErr error
+	for _, entry := range source.Protocols {
+		compiled, err := s.compilePlatformProtocol(entry.Platform)
+		if err != nil {
+			return err
+		}
+		enabledPlatforms[entry.Platform] = true
+		if _, _, discoveryErr := selectModelDiscovery(compiled); discoveryErr == nil {
+			hasDiscoveryProtocol = true
+		} else if firstDiscoveryErr == nil {
+			firstDiscoveryErr = discoveryErr
+		}
 	}
-	compiled, err := s.sourceProtocol(*source)
-	if err != nil {
-		return err
+	for index, key := range source.APIKeys {
+		for _, proto := range key.Protocols {
+			if !enabledPlatforms[proto] {
+				return fmt.Errorf("API Key #%d references protocol %q not enabled on this source", index+1, proto)
+			}
+		}
 	}
-	if source.AutoFetchModels {
-		_, _, err = selectModelDiscovery(compiled)
+	if !source.AutoFetchModels {
+		return nil
 	}
-	return err
+	if source.HasCustomFetchEndpoints() {
+		endpoints := source.EffectiveFetchEndpoints()
+		if len(endpoints) == 0 {
+			return fmt.Errorf("自动拉取开启且启用自定义拉取地址时，至少需要启用一条拉取地址")
+		}
+		for _, ep := range endpoints {
+			compiled, err := s.compilePlatformProtocol(ep.Platform)
+			if err != nil {
+				return err
+			}
+			if _, _, err := selectModelDiscovery(compiled); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if !hasDiscoveryProtocol {
+		return firstDiscoveryErr
+	}
+	return nil
 }
 
-// saveSource installs a verified source contract once. Subsequent metadata
-// edits preserve the operator's capabilities, operation and waiting policy.
+// saveSource installs verified source contracts once. Subsequent metadata
+// edits preserve the operator's capabilities, operation and conversion policy per protocol.
 func (s *Server) saveSource(ctx context.Context, source storage.ModelSource) error {
 	return s.saveSourceChanges(ctx, storage.BoundSourceUpdate{Source: source})
 }
 
 func (s *Server) saveSourceChanges(ctx context.Context, update storage.BoundSourceUpdate) (err error) {
 	source := update.Source
+	source.Normalize()
 	defer func() {
 		if err == nil {
-			s.noteSourceSaved(source.ID, source.AutoFetchModels && source.Platform != "")
+			s.noteSourceSaved(source.ID, source.AutoFetchModels && len(source.Protocols) > 0)
 		}
 	}()
 	policies, bindings, generation, err := s.store.ConversionSnapshot(ctx)
 	if err != nil {
 		return err
 	}
-	binding := storage.ProtocolBinding{Kind: "source", SourceID: source.ID, Unbound: true}
-	if source.Platform == "" {
-		source.AutoFetchModels = false
-	} else {
-		compiled, err := s.sourceProtocol(source)
-		if err != nil {
-			return err
-		}
-		binding = makeProtocolBinding(binding.Key(), compiled)
-		for _, current := range bindings {
-			if current.Key() == binding.Key() && !current.Unbound && current.Binding.ProtocolID == compiled.Identity().DefinitionID {
-				binding = current
-				break
-			}
-		}
-		if err := protocol.IssuesError(protocol.CheckBinding(binding.Binding, compiled)); err != nil {
-			return err
-		}
+	sourceBindings, err := s.buildSourceBindings(&source, bindings)
+	if err != nil {
+		return err
 	}
 	service, err := s.protocolService()
 	if err != nil {
 		return err
 	}
-	updates, err := s.prepareBindingUpdate(ctx, service.View(), policies, bindings, binding)
+	updates, err := s.prepareSourceBindingsUpdate(ctx, service.View(), policies, bindings, source.ID, sourceBindings)
 	if err != nil {
 		return err
 	}
 	update.Source, update.Bindings = source, updates
 	return s.store.SaveBoundSource(ctx, update, generation)
+}
+
+func (s *Server) buildSourceBindings(source *storage.ModelSource, existing []storage.ProtocolBinding) ([]storage.ProtocolBinding, error) {
+	if len(source.Protocols) == 0 {
+		source.AutoFetchModels = false
+		return []storage.ProtocolBinding{{Kind: "source", SourceID: source.ID, Unbound: true}}, nil
+	}
+	result := make([]storage.ProtocolBinding, 0, len(source.Protocols))
+	for _, entry := range source.Protocols {
+		compiled, err := s.compilePlatformProtocol(entry.Platform)
+		if err != nil {
+			return nil, err
+		}
+		protoID := compiled.Identity().DefinitionID
+		binding := makeProtocolBinding(storage.BindingKey{Kind: "source", SourceID: source.ID, ProtocolID: protoID}, compiled)
+		for _, current := range existing {
+			if current.Key() == binding.Key() && !current.Unbound && current.Binding.ProtocolID == protoID {
+				binding = current
+				break
+			}
+		}
+		if err := protocol.IssuesError(protocol.CheckBinding(binding.Binding, compiled)); err != nil {
+			return nil, err
+		}
+		result = append(result, binding)
+	}
+	return result, nil
 }
 
 // --- source_service.go ---
@@ -1140,13 +1568,39 @@ func preserveSourceCredentials(item *storage.ModelSource, existing storage.Model
 		return
 	}
 	item.APIKey = existing.APIKey
-	if len(item.APIKeys) == 0 {
-		item.APIKeys = existing.APIKeys
+	if len(item.APIKeys) > 0 {
+		return
 	}
+	enabled := make(map[string]bool, len(item.EffectiveProtocols()))
+	for _, entry := range item.EffectiveProtocols() {
+		enabled[entry.Platform] = true
+	}
+	preserved := slices.Clone(existing.APIKeys)
+	for i := range preserved {
+		if len(preserved[i].Protocols) == 0 {
+			continue
+		}
+		filtered := make([]string, 0, len(preserved[i].Protocols))
+		for _, proto := range preserved[i].Protocols {
+			if enabled[proto] {
+				filtered = append(filtered, proto)
+			}
+		}
+		preserved[i].Protocols = filtered
+	}
+	item.APIKeys = preserved
 }
 
 func (s *Server) validateSourceURLs(item storage.ModelSource) error {
-	for _, raw := range []string{item.BaseURL, item.FetchBaseURL} {
+	urls := make([]string, 0, 2+len(item.Protocols)+len(item.FetchEndpoints))
+	urls = append(urls, item.BaseURL, item.FetchBaseURL)
+	for _, entry := range item.Protocols {
+		urls = append(urls, entry.BaseURL)
+	}
+	for _, entry := range item.FetchEndpoints {
+		urls = append(urls, entry.URL)
+	}
+	for _, raw := range urls {
 		if raw = strings.TrimSpace(raw); raw == "" {
 			continue
 		}

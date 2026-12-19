@@ -199,6 +199,25 @@ func (s *Server) prepareBindingUpdate(ctx context.Context, view conversionRegist
 	return slices.DeleteFunc(verified, func(binding storage.ProtocolBinding) bool { return !scope.includes(binding.Key()) }), nil
 }
 
+// prepareSourceBindingsUpdate replaces every kind="source" binding of sourceID and verifies
+// all updated source contracts plus affected child model contracts in one pass.
+func (s *Server) prepareSourceBindingsUpdate(ctx context.Context, view conversionRegistry, policies []storage.ConversionPolicyRecord, bindings []storage.ProtocolBinding, sourceID string, sourceBindings []storage.ProtocolBinding) ([]storage.ProtocolBinding, error) {
+	next := slices.DeleteFunc(slices.Clone(bindings), func(binding storage.ProtocolBinding) bool {
+		return binding.Kind == "source" && binding.SourceID == sourceID
+	})
+	keys := make(map[storage.BindingKey]bool, len(sourceBindings))
+	for _, binding := range sourceBindings {
+		keys[binding.Key()] = true
+		next = append(next, binding)
+	}
+	scope := conversionBindingScope{keys: keys}
+	verified, err := s.verifyConversionBindings(ctx, view, policies, next, scope)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(verified, func(binding storage.ProtocolBinding) bool { return !scope.includes(binding.Key()) }), nil
+}
+
 func (s *Server) verifyConversionBindings(ctx context.Context, view conversionRegistry, policies []storage.ConversionPolicyRecord, bindings []storage.ProtocolBinding, scopes ...conversionBindingScope) ([]storage.ProtocolBinding, error) {
 	scope := conversionBindingScope{}
 	if len(scopes) > 0 {

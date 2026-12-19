@@ -293,7 +293,11 @@ func makeProtocolBinding(key storage.BindingKey, compiled *protocol.Compiled) st
 		transports = append(transports, operation.Transport)
 	}
 	sort.Slice(transports, func(i, j int) bool { return transports[i] < transports[j] })
-	return storage.ProtocolBinding{Kind: key.Kind, SourceID: key.SourceID, ModelID: key.ModelID, GroupID: key.GroupID, Binding: protocol.Binding{ProtocolID: compiled.Identity().DefinitionID, RevisionHash: compiled.Hash(), Capabilities: capabilities, Transports: transports}}
+	protoID := key.ProtocolID
+	if key.Kind == "source" && protoID == "" {
+		protoID = compiled.Identity().DefinitionID
+	}
+	return storage.ProtocolBinding{Kind: key.Kind, SourceID: key.SourceID, ModelID: key.ModelID, GroupID: key.GroupID, ProtocolID: protoID, Binding: protocol.Binding{ProtocolID: compiled.Identity().DefinitionID, RevisionHash: compiled.Hash(), Capabilities: capabilities, Transports: transports}}
 }
 
 // --- protocol_catalog.go ---
@@ -699,21 +703,62 @@ func (s *Server) protocolReferences(ctx context.Context, id string) (protocolRef
 			add(ref)
 		}
 	}
+	targetPlatform := "custom:" + id
 	for _, source := range result.sources {
-		if strings.EqualFold(source.Platform, "custom:"+id) {
+		if sourceReferencesPlatform(source, targetPlatform) {
 			add(storage.ProtocolReference{Kind: "source", SourceID: source.ID, Name: source.Name})
 		}
 	}
 	for _, model := range result.models {
-		entry, found := selectProtocolBinding(result.bindings, modelReference(model))
-		if strings.EqualFold(model.Platform, "custom:"+id) {
+		isModelBoundToID := false
+		hasModelOverride := false
+		for _, b := range result.bindings {
+			if b.Kind == "model" && b.SourceID == model.SourceID && b.ModelID == model.ID {
+				hasModelOverride = true
+				isModelBoundToID = !b.Unbound && b.Binding.ProtocolID == id
+				break
+			}
+		}
+		if !hasModelOverride {
+			for _, b := range result.bindings {
+				if b.Kind == "source" && b.SourceID == model.SourceID && !b.Unbound && b.Binding.ProtocolID == id {
+					isModelBoundToID = true
+					break
+				}
+			}
+		}
+		if strings.EqualFold(model.Platform, targetPlatform) {
 			add(storage.ProtocolReference{Kind: "model", SourceID: model.SourceID, ID: model.ID, Name: model.Name})
 		}
-		if (found && !entry.Unbound && entry.Binding.ProtocolID == id) || strings.EqualFold(model.Platform, "custom:"+id) {
+		if isModelBoundToID || strings.EqualFold(model.Platform, targetPlatform) {
 			result.AffectedModels = append(result.AffectedModels, storage.ProtocolReference{Kind: "model", SourceID: model.SourceID, ID: model.ID, Name: model.Name})
 		}
 	}
 	return result, nil
+}
+
+func sourceReferencesPlatform(source storage.ModelSource, targetPlatform string) bool {
+	if strings.EqualFold(source.Platform, targetPlatform) {
+		return true
+	}
+	for _, entry := range source.EffectiveProtocols() {
+		if strings.EqualFold(entry.Platform, targetPlatform) {
+			return true
+		}
+	}
+	for _, entry := range source.FetchEndpoints {
+		if strings.EqualFold(entry.Platform, targetPlatform) {
+			return true
+		}
+	}
+	for _, key := range source.APIKeys {
+		for _, proto := range key.Protocols {
+			if strings.EqualFold(proto, targetPlatform) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) adminProtocolReferences(ctx context.Context, c *app.RequestContext) {
@@ -779,7 +824,7 @@ func (s *Server) adminArchiveProtocol(ctx context.Context, c *app.RequestContext
 		}
 		replacement = "custom:" + input.TargetProtocolID
 		for _, source := range snapshot.sources {
-			if strings.EqualFold(source.Platform, "custom:"+id) && source.AutoFetchModels {
+			if sourceReferencesPlatform(source, "custom:"+id) && source.AutoFetchModels {
 				if _, _, err := selectModelDiscovery(target); err != nil {
 					respondProtocolError(ctx, c, err)
 					return
@@ -787,12 +832,32 @@ func (s *Server) adminArchiveProtocol(ctx context.Context, c *app.RequestContext
 			}
 		}
 	}
+	sourceHasOtherProtocols := func(sourceID string) bool {
+		for _, src := range snapshot.sources {
+			if src.ID != sourceID {
+				continue
+			}
+			for _, entry := range src.EffectiveProtocols() {
+				if !strings.EqualFold(entry.Platform, "custom:"+id) {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	updates := []storage.ProtocolBinding{}
 	for _, ref := range snapshot.References {
 		var entry storage.ProtocolBinding
 		found := false
 		for _, b := range snapshot.bindings {
-			if b.Kind == ref.Kind && b.SourceID == ref.SourceID && ((ref.Kind == "source") || (ref.Kind == "model" && b.ModelID == ref.ID) || (ref.Kind == "group" && b.GroupID == ref.ID)) {
+			if b.Kind != ref.Kind || b.SourceID != ref.SourceID {
+				continue
+			}
+			if ref.Kind == "source" && b.Binding.ProtocolID == id {
+				entry, found = b, true
+				break
+			}
+			if (ref.Kind == "model" && b.ModelID == ref.ID) || (ref.Kind == "group" && b.GroupID == ref.ID) {
 				entry, found = b, true
 				break
 			}
@@ -801,6 +866,10 @@ func (s *Server) adminArchiveProtocol(ctx context.Context, c *app.RequestContext
 		// while an explicit binding overrides it. Preserve that independent contract.
 		if found && (entry.Unbound || entry.Binding.ProtocolID != id) {
 			updates = append(updates, entry)
+			continue
+		}
+		if ref.Kind == "source" && input.Mode == "unbind" && sourceHasOtherProtocols(ref.SourceID) {
+			// Multi-protocol source still retains other active protocols; ArchiveProtocol deletes only the archived protocol binding.
 			continue
 		}
 		if !found {
@@ -814,6 +883,7 @@ func (s *Server) adminArchiveProtocol(ctx context.Context, c *app.RequestContext
 		}
 		if input.Mode == "unbind" {
 			entry.Unbound = true
+			entry.ProtocolID = ""
 			entry.Binding = protocol.Binding{}
 			entry.Combinations = nil
 		} else if target != nil {
@@ -833,6 +903,9 @@ func (s *Server) adminArchiveProtocol(ctx context.Context, c *app.RequestContext
 				}
 			}
 			entry.Binding.ProtocolID, entry.Binding.RevisionHash = input.TargetProtocolID, target.Hash()
+			if entry.Kind == "source" {
+				entry.ProtocolID = input.TargetProtocolID
+			}
 			issues := protocol.CheckBinding(entry.Binding, target)
 			if entry.Kind == "group" {
 				issues = protocol.CheckIngressBinding(entry.Binding, target)
