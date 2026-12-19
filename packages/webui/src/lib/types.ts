@@ -35,6 +35,35 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 export type ThinkingMode = 'both' | 'non-thinking-only' | 'thinking-only'
 /** 源级多 key 调度策略：single（单 key）/ round-robin / random / priority（按列表顺序）。 */
 export type SourceKeyStrategy = 'single' | 'round-robin' | 'random' | 'priority'
+/** 多协议源路由策略：native-first（同入站协议优先）/ priority（严格按列表顺序）。 */
+export type SourceProtocolStrategy = 'native-first' | 'priority'
+
+/** 模型源启用的一项上游协议及可选地址覆写。 */
+export interface SourceProtocol {
+  platform: Platform
+  /** 可选覆写 Base URL；留空共用主 baseUrl，末尾以 / 结尾时不拼接协议路径。 */
+  baseUrl?: string
+}
+
+/** 自定义模型列表拉取地址条目。 */
+export interface SourceFetchEndpoint {
+  id: string
+  platform: Platform
+  /** 拉取 URL；末尾以 / 结尾时不拼接协议 models 路径。 */
+  url: string
+  enabled: boolean
+  note?: string
+}
+
+/** 单条拉取地址的最近一次拉取诊断。 */
+export interface FetchTargetOutcome {
+  id: string
+  platform: string
+  url: string
+  note?: string
+  count: number
+  error?: string
+}
 
 export interface ModelCatalogInfo {
   enabled: boolean
@@ -211,6 +240,8 @@ export interface SourceAPIKey {
   value: string
   note?: string
   disabled?: boolean
+  /** 该 Key 允许使用的协议列表（custom:<id>）；空或省略表示允许源的全部已启用协议。 */
+  protocols?: string[]
   /** 发现集；null/undefined 表示尚未发现，[] 表示无可用模型。 */
   fetchedModels?: string[] | null
   /** 手动源的模型分配；null/undefined 不限制，[] 表示全部禁用。 */
@@ -224,8 +255,10 @@ export interface SourceRefreshState {
   lastAdded?: number
   lastRemoved?: number
   lastError?: string
+  lastWarnings?: string[]
   lastFinishedAt?: string
-  lastKeys?: { index: number; note?: string; count: number; error?: string }[]
+  lastKeys?: { index: number; note?: string; protocols?: string[]; count: number; error?: string }[]
+  lastTargets?: FetchTargetOutcome[]
 }
 
 export interface ModelSource {
@@ -234,11 +267,17 @@ export interface ModelSource {
   baseUrl: string
   apiKey?: string
   platform: Platform
+  /** 源启用的有序协议列表（可多选，支持可选协议级地址覆写）。 */
+  protocols?: SourceProtocol[]
+  /** 多协议路由策略：默认 native-first。 */
+  protocolStrategy?: SourceProtocolStrategy
   enabled: boolean
   autoFetchModels: boolean
   manualModels?: ManualModel[]
-  /** 模型列表拉取专用地址（手动启停开关）：空 = 与 baseUrl 一致。 */
+  /** 单拉取地址兼容字段；多拉取地址由 fetchEndpoints 承载。 */
   fetchBaseUrl?: string
+  /** 自定义模型列表拉取地址列表；空则按已启用协议自动推导。 */
+  fetchEndpoints?: SourceFetchEndpoint[]
   /** 多 key 配置（源级密钥集合）：空 = 单 key（apiKey）。 */
   apiKeys?: SourceAPIKey[]
   keyStrategy?: SourceKeyStrategy

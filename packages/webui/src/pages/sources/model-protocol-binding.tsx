@@ -13,6 +13,7 @@ export function ModelProtocolBinding(props: { model: Model; disabled: boolean })
 function ModelBindingForm({ model, disabled }: { model: Model; disabled: boolean }) {
   const [protocols, setProtocols] = useState<EnabledProtocol[]>([])
   const [current, setCurrent] = useState<ProtocolBindingEntry>()
+  const [inheritedProtocolIds, setInheritedProtocolIds] = useState<string[]>([])
   const [selected, setSelected] = useState('')
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -26,8 +27,14 @@ function ModelBindingForm({ model, disabled }: { model: Model; disabled: boolean
     const requestId = ++generation.current
     void Promise.all([protocolAPI.enabled(), protocolAPI.bindings()]).then(([items, bindings]) => {
       if (generation.current !== requestId) return
-      const entry = bindings.find((entry) => entry.kind === 'model' && entry.sourceId === (model.sourceId ?? '') && entry.modelId === model.id)
-        ?? bindings.find((entry) => entry.kind === 'source' && entry.sourceId === (model.sourceId ?? ''))
+      const modelEntry = bindings.find((entry) => entry.kind === 'model' && entry.sourceId === (model.sourceId ?? '') && entry.modelId === model.id)
+      const sourceEntries = bindings.filter((entry) => entry.kind === 'source' && entry.sourceId === (model.sourceId ?? ''))
+      const entry = modelEntry ?? sourceEntries[0]
+      setInheritedProtocolIds(
+        sourceEntries
+          .filter((item) => !item.unbound && item.binding.protocolId)
+          .map((item) => item.binding.protocolId!),
+      )
       setProtocols(items.filter((item) => item.canGenerate)); setCurrent(entry)
       setSelected(entry?.unbound ? '' : entry?.binding.protocolId ?? ''); setLoaded(true)
     }).catch((err: unknown) => { if (generation.current === requestId) setError(String(err)) })
@@ -61,9 +68,18 @@ function ModelBindingForm({ model, disabled }: { model: Model; disabled: boolean
       await mutate((key) => typeof key === 'string' && (key.includes('models') || key === 'agent-model-readiness'))
     } catch (err) { if (generation.current === requestId) setError(String(err)) } finally { if (generation.current === requestId) setBusy(false) }
   }
+  const statusSummary = !loaded
+    ? '正在检查绑定…'
+    : current?.unbound || !current
+      ? '未绑定协议'
+      : current.kind === 'model'
+        ? `模型级 · ${current.binding.protocolId}`
+        : inheritedProtocolIds.length > 1
+          ? `继承模型源（${inheritedProtocolIds.length} 种协议）· ${inheritedProtocolIds.join('、')}`
+          : `继承模型源 · ${current.binding.protocolId}`
   return <section className="space-y-2 rounded-md border p-3">
     <p className="text-sm font-medium">协议绑定</p>
-    <p className="text-xs text-muted-foreground">{!loaded ? '正在检查绑定…' : current?.unbound || !current ? '未绑定协议' : `${current.kind === 'model' ? '模型级' : '继承模型源'} · ${current.binding.protocolId}`}</p>
+    <p className="text-xs text-muted-foreground">{statusSummary}</p>
     <select aria-label="模型协议" className="w-full rounded-md border bg-card p-2 text-sm" value={selected} disabled={!loaded || disabled || busy || conversionBusy} onChange={(event) => setSelected(event.target.value)}>
       <option value="">未绑定协议</option>
       {protocols.map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}

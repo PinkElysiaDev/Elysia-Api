@@ -5,6 +5,7 @@ import { Z_INDEX } from "@/lib/z-index";
 import { defaultConfig, useModels, useSources } from "@/lib/hooks";
 import type { Model, ModelSource } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { protocolLabel } from "@/lib/protocol";
 import useSWR, { useSWRConfig } from 'swr';
 import { agentModelAPI, type AgentModelReadiness } from '@/lib/agent/model-readiness';
 import { Button } from '@/components/ui/button';
@@ -222,7 +223,11 @@ export function ModelPicker({
                     <span className="font-medium">
                       {group.source.name || group.source.id}
                     </span>
-                    <span className="opacity-60">{group.source.platform}</span>
+                    <span className="opacity-60">
+                      {group.source.protocols?.length
+                        ? group.source.protocols.map((p) => protocolLabel(p.platform, 'short')).join(' / ')
+                        : protocolLabel(group.source.platform, 'short')}
+                    </span>
                   </p>
                   {group.models.map((model) => {
                     flatIndex += 1;

@@ -1,7 +1,8 @@
 import { Zap, type LucideIcon } from 'lucide-react'
-import type { Platform, GroupStrategy } from '@/lib/types'
+import type { Platform, GroupStrategy, ModelSource, SourceProtocol } from '@/lib/types'
 import { protocolLabel } from '@/lib/protocol'
 import { cn, isSuccessStatus } from '@/lib/utils'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 /* ---------- 状态点 ---------- */
 
@@ -47,6 +48,49 @@ export function PlatformBadge({ platform }: { platform: Platform | string }) {
     <span className="inline-flex whitespace-nowrap font-mono text-2xs text-muted-foreground">
       {protocolLabel(platform, 'short') || '未绑定协议'}
     </span>
+  )
+}
+
+/** 列表/卡片中的多协议徽标：单协议保持单徽标原样，多协议展示主协议 + 数量胶囊并在悬停列出全部协议。 */
+export function PlatformBadgeGroup({
+  source,
+  className,
+}: {
+  source: Pick<ModelSource, 'platform' | 'protocols' | 'protocolStrategy'>
+  className?: string
+}) {
+  const protocols: SourceProtocol[] = source.protocols?.length
+    ? source.protocols
+    : source.platform
+      ? [{ platform: source.platform }]
+      : []
+
+  if (protocols.length <= 1) {
+    return <PlatformBadge platform={protocols[0]?.platform ?? ''} />
+  }
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className={cn('inline-flex items-center gap-1 cursor-default', className)}>
+          <PlatformBadge platform={protocols[0].platform} />
+          <CapChip className="px-1.5 font-mono">+{protocols.length - 1}</CapChip>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs space-y-1">
+        <p className="text-2xs font-medium text-foreground">
+          已启用 {protocols.length} 种协议（{source.protocolStrategy === 'priority' ? '按列表顺序' : '同协议优先'}）
+        </p>
+        <ul className="space-y-0.5 font-mono text-2xs text-muted-foreground">
+          {protocols.map((entry, idx) => (
+            <li key={entry.platform}>
+              {idx + 1}. {protocolLabel(entry.platform, 'short')}
+              {entry.baseUrl ? ` · ${entry.baseUrl}` : ''}
+            </li>
+          ))}
+        </ul>
+      </TooltipContent>
+    </Tooltip>
   )
 }
 

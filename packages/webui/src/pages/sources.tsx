@@ -1,6 +1,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
+  AlertTriangle,
   Check,
   ChevronRight,
   Eye,
@@ -22,7 +23,9 @@ import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/compon
 import { Switch } from '@/components/ui/switch'
 import { AsyncState, EmptyText } from '@/components/ui/states'
 import { ExpandRow } from '@/components/expand-row'
-import { CapChip, PlatformBadge } from '@/components/badges'
+import { CapChip, PlatformBadgeGroup } from '@/components/badges'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { protocolLabel } from '@/lib/protocol'
 import { SearchInput } from '@/components/ui/search-input'
 import { ToolbarSummary } from '@/components/toolbar-summary'
 import { useConfirm } from '@/components/ui/confirm-dialog'
@@ -159,13 +162,15 @@ export function SourcesPage() {
     return views
   }, [groupsBySource, debouncedGlobalSearch, debouncedGroupSearch])
 
-  // bar 搜索：名称 / 平台 / Base URL（输入即时回显，过滤按防抖值触发）。
+  // bar 搜索：名称 / 全部协议 / 主地址 / 覆写地址 / 拉取地址（输入即时回显，过滤按防抖值触发）。
   const kw = useDebouncedValue(keyword, 160).trim().toLowerCase()
   const filtered = useMemo(() => {
     if (!kw) return data ?? []
-    return (data ?? []).filter(
-      (s) => `${s.name} ${s.platform} ${s.baseUrl}`.toLowerCase().includes(kw),
-    )
+    return (data ?? []).filter((s) => {
+      const protocolTerms = (s.protocols ?? []).map((p) => `${p.platform} ${p.baseUrl ?? ''}`).join(' ')
+      const fetchTerms = (s.fetchEndpoints ?? []).map((f) => `${f.platform} ${f.url} ${f.note ?? ''}`).join(' ')
+      return `${s.name} ${s.platform} ${s.baseUrl} ${protocolTerms} ${fetchTerms}`.toLowerCase().includes(kw)
+    })
   }, [data, kw])
 
   const enabledCount = useMemo(() => (data ?? []).filter((s) => s.enabled).length, [data])
@@ -268,6 +273,12 @@ export function SourcesPage() {
           .filter((key) => key.error)
           .map((key) => `Key ${key.index + 1}${key.note ? `（${key.note}）` : ''}：${key.error}`)
         toast.error('拉取失败，保留原数据', `${source.name}：${[state.lastError, ...keyErrors].join('；')}`)
+      } else if (state.lastWarnings?.length) {
+        toast.toast({
+          variant: 'default',
+          title: '拉取部分完成（含告警）',
+          description: `${source.name} 共 ${state.lastCount ?? 0} 个模型；${state.lastWarnings.join('；')}`,
+        })
       } else {
         const changes = [
           state.lastAdded ? `新增 ${state.lastAdded}` : '',
@@ -462,12 +473,59 @@ export function SourcesPage() {
                             </span>
                           </TableCell>
                           <TableCell className="py-3.5 text-center">
-                            <PlatformBadge platform={source.platform} />
+                            <PlatformBadgeGroup source={source} />
                           </TableCell>
                           <TableCell className="py-3.5 max-w-[220px]">
-                            <span className="block truncate font-mono text-xs text-muted-foreground" title={source.baseUrl}>
-                              {source.baseUrl}
-                            </span>
+                            {(() => {
+                              const overrideEntries = (source.protocols ?? []).filter((p) => !!p.baseUrl?.trim())
+                              const customFetchEntries = (source.fetchEndpoints ?? []).filter((f) => f.enabled && !!f.url.trim())
+                              const extraCount = overrideEntries.length + customFetchEntries.length
+                              if (extraCount === 0) {
+                                return (
+                                  <span className="block truncate font-mono text-xs text-muted-foreground" title={source.baseUrl}>
+                                    {source.baseUrl}
+                                  </span>
+                                )
+                              }
+                              return (
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span className="flex items-center gap-1 cursor-default">
+                                      <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
+                                        {source.baseUrl}
+                                      </span>
+                                      <CapChip className="shrink-0 px-1.5 font-mono">+{extraCount}</CapChip>
+                                    </span>
+                                  </TooltipTrigger>
+                                  <TooltipContent className="max-w-sm space-y-1.5 font-mono text-2xs">
+                                    <div>
+                                      <p className="font-sans font-medium text-foreground">主 Base URL</p>
+                                      <p className="break-all text-muted-foreground">{source.baseUrl}</p>
+                                    </div>
+                                    {overrideEntries.length > 0 && (
+                                      <div>
+                                        <p className="font-sans font-medium text-foreground">协议覆写地址</p>
+                                        {overrideEntries.map((entry) => (
+                                          <p key={entry.platform} className="break-all text-muted-foreground">
+                                            {protocolLabel(entry.platform, 'short')} → {entry.baseUrl}
+                                          </p>
+                                        ))}
+                                      </div>
+                                    )}
+                                    {customFetchEntries.length > 0 && (
+                                      <div>
+                                        <p className="font-sans font-medium text-foreground">模型拉取地址</p>
+                                        {customFetchEntries.map((ep) => (
+                                          <p key={ep.id} className="break-all text-muted-foreground">
+                                            [{protocolLabel(ep.platform, 'short')}] {ep.url}
+                                          </p>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </TooltipContent>
+                                </Tooltip>
+                              )
+                            })()}
                           </TableCell>
                           <TableCell className="py-3.5 num text-center font-semibold text-foreground">{sourceModels.length}</TableCell>
                           <TableCell className="py-3.5 text-center">
@@ -517,9 +575,33 @@ export function SourcesPage() {
                         </TableRow>
                         <ExpandRow open={isOpen} colSpan={8} className="bg-secondary/15 pl-12 py-3">
                         {() => sourceModels.length === 0 ? (
-                          <EmptyText className="py-4">暂无模型</EmptyText>
+                          <div className="space-y-2">
+                            {source.refreshState?.lastWarnings && source.refreshState.lastWarnings.length > 0 && (
+                              <div className="flex items-start gap-2 rounded-md border border-border/60 bg-wash/60 px-3 py-2 text-xs text-muted-foreground">
+                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden />
+                                <div className="space-y-0.5">
+                                  <p className="font-medium text-foreground">最近一次拉取含部分失败告警</p>
+                                  {source.refreshState.lastWarnings.map((warning, i) => (
+                                    <p key={i}>{warning}</p>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            <EmptyText className="py-4">暂无模型</EmptyText>
+                          </div>
                         ) : (
                           <div className="space-y-3">
+                            {source.refreshState?.lastWarnings && source.refreshState.lastWarnings.length > 0 && (
+                              <div className="flex items-start gap-2 rounded-md border border-border/60 bg-wash/60 px-3 py-2 text-xs text-muted-foreground">
+                                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" aria-hidden />
+                                <div className="space-y-0.5">
+                                  <p className="font-medium text-foreground">最近一次拉取部分成功（已合并可用项）</p>
+                                  {source.refreshState.lastWarnings.map((warning, i) => (
+                                    <p key={i}>{warning}</p>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                             {/* 顶部工具条：跨组搜索 + 更新时间 + 全局选择 + 批量操作 */}
                             <div className="flex flex-wrap items-center gap-2">
                               {groups.length > 1 && (

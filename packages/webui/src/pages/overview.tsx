@@ -18,7 +18,7 @@ import { ElysiaStage } from '@/components/role-watermark'
 import { Seg, type SegOption } from '@/components/ui/seg'
 import { RANGE_OPTIONS } from '@/lib/range-options'
 import { EmptyText, ErrorState } from '@/components/ui/states'
-import { CodePill, PlatformBadge } from '@/components/badges'
+import { CodePill, PlatformBadgeGroup } from '@/components/badges'
 import {
   useHealth,
   useUsageLive,
@@ -148,7 +148,7 @@ function SourceHealthScroller({
           </span>
         </td>
         <td className="overflow-hidden py-3 pr-2">
-          <PlatformBadge platform={source.platform} />
+          <PlatformBadgeGroup source={source} />
         </td>
         <td className="num overflow-hidden py-3 pr-2 text-right font-medium text-foreground">
           {formatNumber(stats.total)}

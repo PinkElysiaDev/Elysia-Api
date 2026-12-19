@@ -163,3 +163,121 @@ test('source selection uses the same visible models as both key-group filters', 
   await page.getByRole('button', { name: '全选', exact: true }).click()
   await expect(page.getByText('已选 3', { exact: true })).toBeVisible()
 })
+
+test('multi-protocol source configures per-protocol override URL, per-key protocols, and multi-fetch URLs with trailing slash preview', async ({ page }) => {
+  let savedSource: ModelSource | null = null
+  let source: ModelSource = {
+    id: 'multi',
+    name: 'Multi source',
+    baseUrl: 'https://api.deepseek.com',
+    platform: 'custom:openai-chat-completions',
+    protocols: [{ platform: 'custom:openai-chat-completions' }],
+    protocolStrategy: 'native-first',
+    enabled: true,
+    autoFetchModels: true,
+    apiKeys: [{ value: 'sk-openai' }, { value: 'sk-claude' }],
+    keyStrategy: 'priority',
+  }
+  await page.addInitScript(() => localStorage.setItem('elysia-webui.panel-token', 'test-token'))
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    let data: unknown = { items: [], total: 0 }
+    if (path.endsWith('/protocols/enabled')) {
+      data = {
+        items: [
+          { id: 'openai-chat-completions', name: 'OpenAI Chat', canGenerate: true, hasModelDiscovery: true },
+          { id: 'anthropic-messages', name: 'Anthropic Messages', canGenerate: true, hasModelDiscovery: true },
+        ],
+      }
+    } else if (path.endsWith('/protocols/bindings')) {
+      data = []
+    } else if (path.endsWith('/model-sources/multi') && route.request().method() === 'PUT') {
+      savedSource = route.request().postDataJSON()
+      source = savedSource!
+      data = source
+    } else if (path.endsWith('/model-sources')) {
+      data = { items: [source] }
+    }
+    await route.fulfill({ json: { ok: true, data } })
+  })
+
+  await page.goto('/#/sources')
+  await page.getByTitle('编辑', { exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '编辑模型源' })
+
+  await dialog.getByRole('button', { name: 'Anthropic Messages', exact: true }).click()
+  await expect(dialog.getByText('同协议优先', { exact: true })).toBeVisible()
+
+  await dialog.getByRole('button', { name: '按协议覆写地址', exact: true }).click()
+  const overrideInputs = dialog.getByPlaceholder('留空共用主 Base URL（末尾 / 不拼接路径）')
+  await expect(overrideInputs).toHaveCount(2)
+  await overrideInputs.nth(1).fill('https://api.deepseek.com/anthropic')
+
+  await dialog.getByRole('button', { name: 'chat_cmpl', exact: true }).first().click()
+  await dialog.getByRole('button', { name: 'anthropic', exact: true }).nth(1).click()
+
+  await dialog.getByText('自定义模型拉取地址', { exact: true }).click()
+  const fetchInputs = dialog.getByPlaceholder('https://api.example.com 或完整路径以 / 结尾')
+  await fetchInputs.first().fill('https://api.deepseek.com/custom/models/')
+  await expect(dialog.getByText('直接请求（尾 / 不拼接路径）：https://api.deepseek.com/custom/models')).toBeVisible()
+
+  await dialog.getByRole('button', { name: '添加地址', exact: true }).click()
+  await fetchInputs.nth(1).fill('https://api.deepseek.com/anthropic')
+
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+
+  expect(savedSource).not.toBeNull()
+  expect(savedSource!.protocols).toEqual([
+    { platform: 'custom:openai-chat-completions' },
+    { platform: 'custom:anthropic-messages', baseUrl: 'https://api.deepseek.com/anthropic' },
+  ])
+  expect(savedSource!.apiKeys?.map((k) => k.protocols)).toEqual([
+    ['custom:openai-chat-completions'],
+    ['custom:anthropic-messages'],
+  ])
+  expect(savedSource!.fetchEndpoints?.map((e) => e.url)).toEqual([
+    'https://api.deepseek.com/custom/models/',
+    'https://api.deepseek.com/anthropic',
+  ])
+})
+
+test('partial-success refresh surfaces warning toast and expanded warning details', async ({ page }) => {
+  const source: ModelSource = {
+    id: 'partial',
+    name: 'Partial source',
+    baseUrl: 'https://api.example.com',
+    platform: 'custom:openai-chat-completions',
+    enabled: true,
+    autoFetchModels: true,
+    apiKeys: [{ value: 'sk-1' }],
+  }
+  await page.addInitScript(() => localStorage.setItem('elysia-webui.panel-token', 'test-token'))
+  await page.route('**/api/admin/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    let data: unknown = { items: [], total: 0 }
+    if (path.endsWith('/model-sources/partial/fetch')) {
+      source.refreshState = {
+        refreshing: false,
+        lastCount: 2,
+        lastWarnings: ['拉取地址 https://broken.example 部分或全部失败：HTTP 502'],
+        lastFinishedAt: '2026-10-08T09:00:00.123Z',
+      }
+      data = { started: true }
+    } else if (path.endsWith('/model-sources')) {
+      data = { items: [source] }
+    } else if (path.endsWith('/models')) {
+      data = {
+        items: [
+          { id: 'm1', name: 'm1', sourceId: 'partial', platform: source.platform, type: 'llm', enabled: true, available: true, maxTokens: 0 },
+        ],
+      }
+    }
+    await route.fulfill({ json: { ok: true, data } })
+  })
+
+  await page.goto('/#/sources')
+  await page.getByTitle('拉取模型', { exact: true }).click()
+  await expect(page.getByText('拉取部分完成（含告警）', { exact: true })).toBeVisible()
+  await expect(page.getByText('最近一次拉取部分成功（已合并可用项）', { exact: true })).toBeVisible()
+})
