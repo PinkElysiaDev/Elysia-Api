@@ -787,9 +787,9 @@ func (s *Server) resolveSourceFetchTargets(source storage.ModelSource) ([]resolv
 	return targets, nil
 }
 
-// fetchHTTPResult caches a single raw HTTP page response across protocols that
-// produce the exact same request for the same key (e.g. OpenAI Chat & Responses
-// hitting the same GET /v1/models with identical Bearer auth).
+// fetchHTTPResult caches a single raw HTTP page response across protocols or
+// protocol-scoped key entries that produce the exact same request with the same
+// credential (e.g. OpenAI Chat & Responses sharing a key on GET /v1/models).
 type fetchHTTPResult struct {
 	done       chan struct{}
 	statusCode int
@@ -806,7 +806,7 @@ func newFetchResponseCache() *fetchResponseCache {
 	return &fetchResponseCache{entries: make(map[string]*fetchHTTPResult)}
 }
 
-func fetchRequestFingerprint(keySlot int, targetURL string, operation protocol.Operation) (string, error) {
+func fetchRequestFingerprint(apiKey string, targetURL string, operation protocol.Operation) (string, error) {
 	resolved, err := protocol.ResolveTargetURL(targetURL, operation, nil)
 	if err != nil {
 		return "", err
@@ -822,9 +822,10 @@ func fetchRequestFingerprint(keySlot int, targetURL string, operation protocol.O
 		headerKeys = append(headerKeys, k)
 	}
 	sort.Strings(headerKeys)
+	digest := credentialDigest(apiKey)
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d\x00%s\x00%s\x00%s\x00%s\x00%s",
-		keySlot, operation.Method, resolved.String(), operation.Auth.Location, operation.Auth.Name, operation.Auth.Prefix)
+	fmt.Fprintf(&b, "%x\x00%s\x00%s\x00%s\x00%s\x00%s",
+		digest, operation.Method, resolved.String(), operation.Auth.Location, operation.Auth.Name, operation.Auth.Prefix)
 	for _, k := range headerKeys {
 		b.WriteByte('\x00')
 		b.WriteString(k)
@@ -864,7 +865,7 @@ func (s *Server) fetchModelsFromSource(ctx context.Context, source storage.Model
 	var firstErr error
 	succeeded := 0
 	for _, target := range targets {
-		entries, err := s.discoverProtocolModelsWithCache(ctx, target.compiled, target.url, apiKey, 0, cache)
+		entries, err := s.discoverProtocolModelsWithCache(ctx, target.compiled, target.url, apiKey, cache)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -902,10 +903,10 @@ func mergeDiscoveredModel(models *[]storage.Model, byID map[string]int, incoming
 }
 
 func (s *Server) discoverProtocolModels(ctx context.Context, compiled *protocol.Compiled, baseURL, apiKey string) ([]protocol.DiscoveredModel, error) {
-	return s.discoverProtocolModelsWithCache(ctx, compiled, baseURL, apiKey, 0, nil)
+	return s.discoverProtocolModelsWithCache(ctx, compiled, baseURL, apiKey, nil)
 }
 
-func (s *Server) discoverProtocolModelsWithCache(ctx context.Context, compiled *protocol.Compiled, baseURL, apiKey string, keySlot int, cache *fetchResponseCache) ([]protocol.DiscoveredModel, error) {
+func (s *Server) discoverProtocolModelsWithCache(ctx context.Context, compiled *protocol.Compiled, baseURL, apiKey string, cache *fetchResponseCache) ([]protocol.DiscoveredModel, error) {
 	if err := s.validateOutbound(baseURL); err != nil {
 		return nil, err
 	}
@@ -919,7 +920,7 @@ func (s *Server) discoverProtocolModelsWithCache(ctx context.Context, compiled *
 	seenIDs, seenCursors := map[string]bool{}, map[string]bool{}
 	limits := compiled.ResourceLimits()
 	for range maxModelDiscoveryPages {
-		fingerprint, _ := fetchRequestFingerprint(keySlot, baseURL, operation)
+		fingerprint, _ := fetchRequestFingerprint(apiKey, baseURL, operation)
 		statusCode, body, err := cache.do(fingerprint, func() (int, []byte, error) {
 			response, reqErr := s.protocolTransport.SendProtocolRequest(ctx, baseURL, apiKey, operation, nil, nil)
 			if reqErr != nil {
@@ -1171,11 +1172,11 @@ func (s *Server) executeDiscoveryMatrix(ctx context.Context, source storage.Mode
 			job := &keyTargetJob{keySlot: slotIdx, targetIndex: targetIdx}
 			jobs = append(jobs, job)
 			wg.Add(1)
-			go func(j *keyTargetJob, k discoveryKeySlot, t resolvedFetchTarget, cacheSlot int) {
+			go func(j *keyTargetJob, k discoveryKeySlot, t resolvedFetchTarget) {
 				defer wg.Done()
 				semaphore <- struct{}{}
 				defer func() { <-semaphore }()
-				entries, err := s.discoverProtocolModelsWithCache(ctx, t.compiled, t.url, k.value, cacheSlot, cache)
+				entries, err := s.discoverProtocolModelsWithCache(ctx, t.compiled, t.url, k.value, cache)
 				if err != nil {
 					j.err = err
 					return
@@ -1184,7 +1185,7 @@ func (s *Server) executeDiscoveryMatrix(ctx context.Context, source storage.Mode
 				for _, entry := range entries {
 					j.models = append(j.models, s.discoveredEntryToModel(source, entry))
 				}
-			}(job, slot, target, slotIdx)
+			}(job, slot, target)
 		}
 		if matched == 0 {
 			unmatchedKeys[slotIdx] = true

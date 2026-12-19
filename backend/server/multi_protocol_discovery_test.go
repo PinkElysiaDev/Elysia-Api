@@ -161,3 +161,61 @@ func TestValidateSourceProtocolRejectsUnknownKeyProtocol(t *testing.T) {
 		t.Fatal("expected error when key references a protocol not enabled on the source")
 	}
 }
+
+func TestMultiProtocolDiscoveryCoalescesSharedCredentialAcrossProtocolScopedKeys(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var openAIHits atomic.Int32
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		openAIHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"deepseek-chat"},{"id":"deepseek-reasoner"}]}`))
+	}))
+	defer upstream.Close()
+
+	s := newRefreshTestServer(t)
+	source := storage.ModelSource{
+		ID:              "deepseek-shared-key",
+		Name:            "DeepSeek Shared Key",
+		BaseURL:         upstream.URL,
+		Enabled:         true,
+		AutoFetchModels: true,
+		Protocols: []storage.SourceProtocol{
+			{Platform: "custom:openai-chat-completions"},
+			{Platform: "custom:openai-responses"},
+		},
+		// Per-protocol UI emits one key entry per protocol row even when the user
+		// reuses the same API key across protocols.
+		APIKeys: []storage.SourceAPIKey{
+			{Value: "sk-shared", Note: "chat", Protocols: []string{"custom:openai-chat-completions"}},
+			{Value: "sk-shared", Note: "responses", Protocols: []string{"custom:openai-responses"}},
+		},
+	}
+	if err := s.validateSourceProtocol(&source); err != nil {
+		t.Fatalf("validateSourceProtocol failed: %v", err)
+	}
+	if err := s.saveSource(ctx, source); err != nil {
+		t.Fatalf("saveSource failed: %v", err)
+	}
+
+	summary, err := s.refreshSourceByID(ctx, source.ID)
+	if err != nil {
+		t.Fatalf("refreshSourceByID failed: %v", err)
+	}
+	if summary.Count != 2 || len(summary.Warnings) != 0 {
+		t.Fatalf("expected 2 merged models with no warnings, got %+v", summary)
+	}
+	if got := openAIHits.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced HTTP request for identical credential across protocols, got %d", got)
+	}
+	reloaded, found, err := s.findSourceByID(ctx, source.ID)
+	if err != nil || !found {
+		t.Fatalf("reload source: found=%v err=%v", found, err)
+	}
+	for i, key := range reloaded.APIKeys {
+		if !slices.Equal(key.FetchedModels, []string{"deepseek-chat", "deepseek-reasoner"}) {
+			t.Fatalf("key #%d fetchedModels mismatch: %+v", i, key.FetchedModels)
+		}
+	}
+}
