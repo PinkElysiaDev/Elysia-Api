@@ -157,7 +157,7 @@ Use "elysia source [command] --help" for more information about a command.
 ````text
 创建模型源（受权限策略控制）
 
-elysia source create --name <名> --base-url <URL> [--platform custom:<id>] [--api-key <key>] [--auto-fetch] [--manual-models a,b] [--fetch-base-url <URL>]
+elysia source create --name <名> --base-url <URL> [--platform custom:<id>] [--protocols custom:a,custom:b] [--protocol-strategy native-first|priority] [--api-key <key>] [--auto-fetch] [--manual-models a,b] [--fetch-base-url <URL>] [--fetch-urls url1,url2]
 
 详细说明：创建模型源（受服务端权限与业务策略控制）。platform 使用 custom:<协议ID>，默认 custom:openai-chat-completions；autoFetchModels=true 标记为自动源（模型列表仍需创建后运行 elysia source refresh 拉取，或用户在页面手动拉取）；手动模型用手动列表或 manualModels。创建前先向用户确认 baseUrl、平台与密钥来源。
 
@@ -165,17 +165,20 @@ Usage:
   elysia source create [flags]
 
 Examples:
-  示例：elysia source create --name 主源 --base-url https://api.example.com --api-key sk-xxx
+  示例：elysia source create --name 主源 --base-url https://api.example.com --protocols custom:openai-chat-completions,custom:anthropic-messages --api-key sk-xxx
 
 Flags:
-      --api-key string          API key（加密存储）
-      --auto-fetch              标记为自动源（创建后如需上游实时模型列表，执行 elysia source refresh）
-      --base-url string         上游 baseUrl（http/https）
-      --fetch-base-url string   模型列表拉取地址（缺省同 base-url）
-  -h, --help                    help for create
-      --manual-models list      手动模型名列表（逗号分隔）
-      --name string             源名称（显示用）
-      --platform string         custom:<协议ID>（默认 custom:openai-chat-completions）
+      --api-key string             API key（加密存储）
+      --auto-fetch                 标记为自动源（创建后如需上游实时模型列表，执行 elysia source refresh）
+      --base-url string            上游主 baseUrl（http/https；以 / 结尾时不拼接协议路径）
+      --fetch-base-url string      单模型列表拉取地址（缺省同 base-url）
+      --fetch-urls list            多模型列表拉取地址（逗号分隔，可写 custom:<id>=<URL> 或纯 URL；以 / 结尾时不拼接协议路径）
+  -h, --help                       help for create
+      --manual-models list         手动模型名列表（逗号分隔）
+      --name string                源名称（显示用）
+      --platform string            单协议快捷项 custom:<协议ID>（默认 custom:openai-chat-completions）
+      --protocol-strategy string   多协议路由策略：native-first（默认）或 priority
+      --protocols list             多协议列表（逗号分隔，可写 custom:<id> 或 custom:<id>=<覆写baseUrl>）
 ````
 
 ### source delete
@@ -242,9 +245,9 @@ Flags:
 ````text
 修改模型源（受权限策略控制；api-key 留空=保留）
 
-elysia source update --source <id|名> [--enabled] [--name <名>] [--base-url <URL>] [--platform <平台>] [--api-key <新key>] [--auto-fetch[=false]] [--manual-models a,b]
+elysia source update --source <id|名> [--enabled] [--name <名>] [--base-url <URL>] [--platform <平台>] [--protocols a,b] [--protocol-strategy native-first|priority] [--api-key <新key>] [--auto-fetch[=false]] [--manual-models a,b] [--fetch-urls url1,url2]
 
-详细说明：修改已有模型源（受服务端权限与业务策略控制）：启停、改名、换 baseUrl/平台、更换 API key（留空=保留原 key）、调整自动拉取或手动模型列表。source 用源 id 或名称指定。
+详细说明：修改已有模型源（受服务端权限与业务策略控制）：启停、改名、换 baseUrl/多协议/路由策略、更换 API key（留空=保留原 key）、调整自动拉取、多拉取地址或手动模型列表。source 用源 id 或名称指定。
 
 Usage:
   elysia source update [flags]
@@ -253,15 +256,18 @@ Examples:
   示例：elysia source update --source 主源 --enabled=false
 
 Flags:
-      --api-key string       新 API key（留空=保留原值）
-      --auto-fetch           自动源标记开关
-      --base-url string      换 baseUrl
-      --enabled              启停
-  -h, --help                 help for update
-      --manual-models list   整体替换手动模型列表
-      --name string          改名
-      --platform string      换平台
-      --source string        源 id 或名称
+      --api-key string             新 API key（留空=保留原值）
+      --auto-fetch                 自动源标记开关
+      --base-url string            换主 baseUrl
+      --enabled                    启停
+      --fetch-urls list            整体替换自定义模型拉取地址列表
+  -h, --help                       help for update
+      --manual-models list         整体替换手动模型列表
+      --name string                改名
+      --platform string            换单协议平台
+      --protocol-strategy string   多协议路由策略：native-first 或 priority
+      --protocols list             整体替换多协议列表（逗号分隔，支持 custom:<id>=<覆写baseUrl>）
+      --source string              源 id 或名称
 ````
 
 ## model

@@ -13,6 +13,7 @@ import (
 )
 
 func TestMultiProtocolGatewayNativeRoutingCacheIsolationAndFailover(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	var failAnthropic atomic.Bool
 	type recordedCall struct {

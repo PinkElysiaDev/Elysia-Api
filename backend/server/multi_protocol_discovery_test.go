@@ -12,6 +12,7 @@ import (
 )
 
 func TestMultiProtocolDiscoveryPerKeyAndDeduplication(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	var openAIHits atomic.Int32
 	var anthropicHits atomic.Int32
@@ -85,6 +86,7 @@ func TestMultiProtocolDiscoveryPerKeyAndDeduplication(t *testing.T) {
 }
 
 func TestMultiFetchEndpointsVerbatimURLAndPartialSuccessWarning(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
