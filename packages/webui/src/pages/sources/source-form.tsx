@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { HelpCircle, Plus, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import { BindingConversionEditor } from './binding-conversion'
 import {
   Dialog,
@@ -16,7 +16,6 @@ import { Switch } from '@/components/ui/switch'
 import { Seg } from '@/components/ui/seg'
 import { FormSection } from '@/components/ui/form-section'
 import { ToggleChip } from '@/components/ui/toggle-chip'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useToast } from '@/components/ui/use-toast'
 import { customPlatformValue, customProtocolID, isCustomPlatform, protocolLabel } from '@/lib/protocol'
 import { api } from '@/lib/api'
@@ -558,27 +557,6 @@ export function SourceFormDialog({
                   onCheckedChange={handleToggleCustomFetch}
                 />
                 <span className="text-sm font-medium">自定义模型拉取地址</span>
-              </label>
-              <label className="flex items-center gap-2">
-                <Switch
-                  checked={form.cacheSynthesis ?? false}
-                  onCheckedChange={(v) => update('cacheSynthesis', v)}
-                />
-                <span className="text-sm font-medium">补缓存断点</span>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <span
-                      className="inline-flex cursor-help items-center text-muted-foreground hover:text-foreground"
-                      aria-label="补缓存断点说明"
-                    >
-                      <HelpCircle className="h-3.5 w-3.5" />
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-xs leading-relaxed">
-                    仅为声明显式缓存断点（cache.breakpoints）的协议（如 Anthropic Messages）在工具定义、系统提示词和最后一条消息末尾自动补齐
-                    ephemeral 缓存标记，减少多轮对话重复计费；OpenAI / Gemini 等自动前缀缓存协议不受影响。
-                  </TooltipContent>
-                </Tooltip>
               </label>
             </div>
             {form.autoFetchModels && !fetchUrlEnabled && autoDiscoveryLabels.length > 0 && (

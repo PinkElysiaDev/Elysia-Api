@@ -65,7 +65,7 @@ flowchart LR
 
 修改 `ttl` 会修改目标字段；省略表示删除，显式 null 保持 null。不要在 `value.ttl` 再保存一份。Chat 自定义副本携带块断点时须声明并用样例证明 `cache.breakpoints`，内置 Chat 默认不替请求开启此能力。缓存 key/retention 与 Gemini 资源引用不能当作同一种缓存对象。
 
-新自定义字段路径用声明式读取/构造映射到 `cache`、节点 `cache` 或 `usage`。统计缺失与明确零值分开；自定义别名用 `exists` 判断存在性，不用真假值选择，确保 0 覆盖旧计数。默认网关矩阵 `TestDefaultPackagesGatewayMatrix`（`backend/server/protocol_package_matrix_test.go`）经真实本地网关检查带 TTL 的 `cache_control` 被提取并按目标处置省略；自定义用量别名没有自动化测试。默认不为无缓存标记请求补标记；模型源显式启用 `cacheSynthesis` 后，可向声明 `cache.breakpoints` 的目标补充结构断点，详见[缓存契约](cache-usage-contracts.md#缓存意图与断点合成)。
+新自定义字段路径用声明式读取/构造映射到 `cache`、节点 `cache` 或 `usage`。统计缺失与明确零值分开；自定义别名用 `exists` 判断存在性，不用真假值选择，确保 0 覆盖旧计数。默认网关矩阵 `TestDefaultPackagesGatewayMatrix`（`backend/server/protocol_package_matrix_test.go`）经真实本地网关检查带 TTL 的 `cache_control` 被提取并按目标处置省略；自定义用量别名没有自动化测试。对于声明 `cache.breakpoints` 的目标协议，网关默认自动补充结构断点；未声明该能力的目标不受影响，详见[缓存契约](cache-usage-contracts.md#缓存意图与断点合成)。
 
 ## 初始化、升级与恢复
 

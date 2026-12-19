@@ -2,7 +2,7 @@
 
 ## Claude Code / Anthropic 请求
 
-编码前，调用记录会保存候选模型、模型源、目标协议、上游修订、目标路径和 `cacheSynthesis` 开关。`systemStructure.before/after` 记录缓存合成前后的 system/developer 节点路径、类型、元数据字段名和缓存数量，最多 64 个节点；不记录提示词、字段值、资源 ID 或凭据。该诊断不依赖正文采集开关，可在调用详情展开，并随完整日志导出。
+编码前，调用记录会保存候选模型、模型源、目标协议、上游修订、目标路径和 `cacheSynthesis` 状态（依据目标协议是否声明 `cache.breakpoints` 自动判定）。`systemStructure.before/after` 记录缓存合成前后的 system/developer 节点路径、类型、元数据字段名和缓存数量，最多 64 个节点；不记录提示词、字段值、资源 ID 或凭据。该诊断不依赖正文采集开关，可在调用详情展开，并随完整日志导出。
 
 Anthropic 请求允许 `messages[].role="system"`。请求解码和编码均使用 Anthropic 模块时，默认保留这些消息的原位置、消息级 `output_config` 和内容块缓存；顶层 `system` 仍在顶层。模型名路由改写不会移动系统消息。该行为同样适用于使用相同模块的自定义协议，响应角色仍要求 `assistant`。
 

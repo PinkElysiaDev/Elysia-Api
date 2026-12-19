@@ -94,8 +94,20 @@ func TestGatewaySingleCandidateKeepsClientRequest(t *testing.T) {
 // still get their own copy.
 func TestGatewaySingleCandidateConversionOwnsRequest(t *testing.T) {
 	t.Parallel()
+	s, _ := newProtocolAdminTestServer(t)
+	activateDiscoveryPresets(t, s)
+	service, err := s.protocolService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatCompiled, _ := service.Pin(protocol.PresetChatCompletionsID)
+	anthropicCompiled, _ := service.Pin(protocol.PresetAnthropicID)
+
 	plan := &gatewayPlan{request: &protocol.Request{Content: []protocol.Node{{Kind: protocol.MessageNode}}}}
-	plan.candidates = []gatewayCandidate{{continuation: &gatewayContinuation{settings: protocol.ContinuationSettings{ClientCarrier: true}}}}
+	plan.candidates = []gatewayCandidate{{
+		compiled:     chatCompiled,
+		continuation: &gatewayContinuation{settings: protocol.ContinuationSettings{ClientCarrier: true}},
+	}}
 	candidate := plan.candidates[0]
 	candidate.continuation.takeParentDigest(plan.request.Content)
 	if !ownsConversionInput(plan, candidate) {
@@ -105,11 +117,11 @@ func TestGatewaySingleCandidateConversionOwnsRequest(t *testing.T) {
 	if ownsConversionInput(plan, candidate) {
 		t.Fatal("a conversion that restores continuation carriers must not adopt the request")
 	}
-	plan.carriers, candidate.model = nil, config.ModelRef{CacheSynthesis: true}
+	plan.carriers, candidate.compiled = nil, anthropicCompiled
 	if ownsConversionInput(plan, candidate) {
-		t.Fatal("a conversion that synthesizes cache breakpoints must not adopt the request")
+		t.Fatal("a conversion whose target protocol synthesizes cache breakpoints must not adopt the request")
 	}
-	candidate.model = config.ModelRef{}
+	candidate.compiled = chatCompiled
 	plan.candidates = append(plan.candidates, gatewayCandidate{})
 	if ownsConversionInput(plan, candidate) {
 		t.Fatal("one of several candidates must not adopt the request")
@@ -168,9 +180,10 @@ func TestGatewayContinuationParentIsTheClientHistory(t *testing.T) {
 	}
 }
 
-// A source with cache synthesis gets its breakpoints on the wire once. The
-// attempt reuses the wire the preparation probe encoded, so the upstream body
-// must be the synthesized request, intact and valid.
+// Any target protocol declaring cache.breakpoints gets structural cache
+// breakpoints synthesized automatically on the wire once. The attempt reuses
+// the wire the preparation probe encoded, so the upstream body must be the
+// synthesized request, intact and valid.
 func TestGatewayCacheSynthesisReachesTheWire(t *testing.T) {
 	t.Parallel()
 	var upstreamBody []byte
@@ -188,10 +201,6 @@ func TestGatewayCacheSynthesisReachesTheWire(t *testing.T) {
 	}
 	anthropic, _ := service.Pin(protocol.PresetAnthropicID)
 	setupGatewayModel(t, s, anthropic, provider.URL)
-	source := storage.ModelSource{ID: "gateway-source", Name: "gateway-source", BaseURL: provider.URL, Platform: "custom:" + protocol.PresetAnthropicID, Enabled: true, CacheSynthesis: true}
-	if err := s.store.UpsertSource(t.Context(), source); err != nil {
-		t.Fatal(err)
-	}
 	body := `{"model":"group","max_tokens":100,"stream":false,"system":"be brief","messages":[{"role":"user","content":"hi"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/gateway/"+protocol.PresetAnthropicID+"/v1/messages", strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer gateway-test-token")

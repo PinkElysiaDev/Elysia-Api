@@ -226,7 +226,7 @@ func (s *Server) forwardGateway(ctx context.Context, c *app.RequestContext, reco
 		candidate.continuation.sink = options.Diagnostics
 	}
 	defer func() { record.appendConversionIssues(options.Diagnostics.Issues()) }()
-	if candidate.model.CacheSynthesis {
+	if candidateSynthesizesCache(candidate) {
 		capabilities := candidate.compiled.Capabilities(protocol.EncodeRequest)
 		if precomputed := encoding.synthesized; precomputed != nil {
 			// The probe already synthesized this request and encoded it. Its wire
@@ -1260,7 +1260,7 @@ func (s *Server) serveGatewaySession(ctx context.Context, c *app.RequestContext,
 	clientModel := plan.responsePlan(nil).clientModel
 	prepared := encoding.request
 	tokens := s.estimateProtocolTokens(prepared)
-	if candidate.model.CacheSynthesis {
+	if candidateSynthesizesCache(candidate) {
 		protocol.SynthesizeCacheBreakpoints(prepared, candidate.compiled.Capabilities(protocol.EncodeRequest), sessionOptions)
 	}
 	if *s.config.GetUsageConfig().EstimateWhenMissing {
@@ -1269,7 +1269,7 @@ func (s *Server) serveGatewaySession(ctx context.Context, c *app.RequestContext,
 	record.SystemStructure.Before = plan.clientStructure
 	record.SystemStructure.After = systemStructure(prepared)
 	wire := encoding.value
-	if candidate.model.CacheSynthesis || wire.IsZero() {
+	if candidateSynthesizesCache(candidate) || wire.IsZero() {
 		wire, err = candidate.compiled.EncodeRequestValue(ctx, prepared, sessionOptions)
 		if err != nil {
 			s.failGateway(ctx, c, record, http.StatusBadRequest, err)

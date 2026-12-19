@@ -334,7 +334,7 @@ func (s *Server) prepareGatewayRequest(ctx context.Context, c *app.RequestContex
 			}
 			return err
 		}
-		if len(prepared) != 0 || candidate.model.CacheSynthesis || candidate.operation.Kind == "submit" {
+		if len(prepared) != 0 || candidateSynthesizesCache(candidate) || candidate.operation.Kind == "submit" {
 			candidate.encoding.value = protocol.Value{}
 			candidate.encoding.options = candidate.encoding.options.WithoutWireValidationScope()
 			candidate.encoding.options.Diagnostics = &protocol.DiagnosticSink{}
@@ -376,6 +376,16 @@ func (s *Server) decodeGatewayRequest(ctx context.Context, c *app.RequestContext
 	return req, input, err
 }
 
+// candidateSynthesizesCache reports whether the selected upstream protocol
+// declares explicit cache.breakpoints and therefore receives automatic
+// structural cache breakpoint synthesis before encoding. Non-breakpoint
+// protocols skip the synthesis path completely so they keep zero-copy
+// single-candidate forwarding.
+func candidateSynthesizesCache(candidate gatewayCandidate) bool {
+	return candidate.compiled != nil &&
+		candidate.compiled.Capabilities(protocol.EncodeRequest)[protocol.CacheBreakpointsCapability]
+}
+
 // ownsConversionInput reports whether a single-candidate conversion may adopt the
 // client's request in place. That skips the engine's semantic re-check and
 // normalized copy of the request, which is what keeps same-protocol forwarding
@@ -383,7 +393,7 @@ func (s *Server) decodeGatewayRequest(ctx context.Context, c *app.RequestContext
 // the client's model and structure on the plan, the continuation parent digest
 // on the candidate.
 func ownsConversionInput(plan *gatewayPlan, candidate gatewayCandidate) bool {
-	return len(plan.candidates) == 1 && !candidate.continuation.needsRecovery(plan.carriers) && !candidate.model.CacheSynthesis
+	return len(plan.candidates) == 1 && !candidate.continuation.needsRecovery(plan.carriers) && !candidateSynthesizesCache(candidate)
 }
 
 func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestContext, view protocol.RegistryView, conversions *gatewayConversionSnapshot, plan *gatewayPlan, candidate gatewayCandidate, operationOptions protocol.EvaluationContext, history *continuationHistory) (_ gatewayCandidate, _ []protocol.ConversionIssue, err error) {
@@ -497,7 +507,7 @@ func (s *Server) prepareGatewayCandidate(ctx context.Context, c *app.RequestCont
 		return gatewayCandidate{}, sink.Issues(), err
 	}
 	var synthesized *gatewaySynthesizedRequest
-	if candidate.model.CacheSynthesis && candidate.operation.Kind == "generate" {
+	if candidateSynthesizesCache(candidate) && candidate.operation.Kind == "generate" {
 		probeOptions := options
 		probeSink := &protocol.DiagnosticSink{}
 		probeOptions.Diagnostics = probeSink

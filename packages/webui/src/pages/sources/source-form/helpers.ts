@@ -178,7 +178,6 @@ export function emptySource(): SourceForm {
     manualModels: [],
     fetchEndpoints: [],
     keyStrategy: 'round-robin',
-    cacheSynthesis: false,
   }
 }
 

@@ -59,8 +59,9 @@ CREATE TABLE IF NOT EXISTS model_sources (id TEXT PRIMARY KEY, name TEXT NOT NUL
   api_key TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
   auto_fetch_models INTEGER NOT NULL DEFAULT 1, manual_models_json TEXT NOT NULL DEFAULT '[]',
   fetch_base_url TEXT NOT NULL DEFAULT '', api_keys TEXT NOT NULL DEFAULT '',
-  key_strategy TEXT NOT NULL DEFAULT 'single', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)
-ALTER TABLE model_sources ADD COLUMN cache_synthesis INTEGER NOT NULL DEFAULT 0
+  key_strategy TEXT NOT NULL DEFAULT 'single', protocols_json TEXT NOT NULL DEFAULT '[]',
+  fetch_endpoints_json TEXT NOT NULL DEFAULT '[]', protocol_strategy TEXT NOT NULL DEFAULT 'native-first',
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL)
 ```
 
 | 字段 | 类型 | 约束 | 含义与读写 |
@@ -74,7 +75,9 @@ ALTER TABLE model_sources ADD COLUMN cache_synthesis INTEGER NOT NULL DEFAULT 0
 | manual_models_json | TEXT（JSON） | DEFAULT '[]' | `[]Model` 手动模型权威集（明文 JSON） |
 | fetch_base_url | TEXT | DEFAULT '' | 模型列表拉取专用地址；空 = 与 base_url 一致 |
 | key_strategy | TEXT | DEFAULT 'single' | 枚举：`single`/`round-robin`/`random`/`priority`（types.go）；请求期展开候选（internal/routing/scheduler.go） |
-| cache_synthesis | INTEGER | DEFAULT 0 | 为声明 cache.breakpoints 的上游补结构断点的运维开关（migrate.go） |
+| protocols_json | TEXT（JSON） | DEFAULT '[]' | 源启用的有序协议列表及可选按协议覆写 Base URL |
+| fetch_endpoints_json | TEXT（JSON） | DEFAULT '[]' | 自定义多拉取地址列表 |
+| protocol_strategy | TEXT | DEFAULT 'native-first' | 多协议路由策略：`native-first` / `priority` |
 | enabled / created_at / updated_at | — | — | 常规 |
 
 删除 = 应用层手级联事务（删源 + models + 组引用 + 相关 protocol_bindings，sources.go；models 表无 FK）。

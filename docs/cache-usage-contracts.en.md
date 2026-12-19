@@ -22,7 +22,7 @@ Breakpoints, keys, retention, minimum TTL, prewarm and explicit resources are di
 
 Types and structure are checked before omission. Empty values normalize without an effect; unknown policies, extra attributes and unknown TTL values do not qualify as standard breakpoints. Unknown extensions remain on native routes and require explicit mapping across protocols. Resources, prewarm, cache modes and minimum lifetime retain their capability and scope checks. Accepted fields do not prove cache creation or hits; omitted hints have no guaranteed upstream effect.
 
-Source-level `cacheSynthesis` is disabled by default. When enabled, it adds structural markers only if the target declares `cache.breakpoints` and fewer than four markers already exist. Anchors are the last tool, system content and message content. Caller markers are preserved, TTLs are not reordered, and reasoning blocks are skipped. Excess caller markers are not trimmed. Added markers use `type:ephemeral`, leaving TTL to existing markers and provider defaults.
+Structural cache breakpoint synthesis is enabled automatically whenever the target protocol declares `cache.breakpoints` (no per-source toggle required) and fewer than four markers already exist. Anchors are the last tool, system content and message content. Caller markers are preserved, TTLs are not reordered, and reasoning blocks are skipped. Excess caller markers are not trimmed. Added markers use `type:ephemeral`, leaving TTL to existing markers and provider defaults; targets that do not declare `cache.breakpoints` are left untouched.
 
 ## Standard counters
 

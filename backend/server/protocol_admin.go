@@ -497,7 +497,7 @@ func prepareCandidateRecord(record *usageRecord, candidate gatewayCandidate, cli
 	setRecordModel(record, candidate.model, builtin.Platform("custom:"+candidate.binding.ProtocolID))
 	record.UpstreamRevision, record.TargetEndpoint, record.TargetFormat = candidate.compiled.Hash(), candidate.operation.Path, candidate.binding.ProtocolID
 	record.ConversionPolicyHash = protocol.ConversionHash(candidate.conversion)
-	record.CacheSynthesis = candidate.model.CacheSynthesis
+	record.CacheSynthesis = candidateSynthesizesCache(candidate)
 	record.SystemStructure = &systemStructureDiagnostic{Before: clientStructure}
 }
 

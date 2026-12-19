@@ -91,9 +91,6 @@ type ModelSource struct {
 	// 存储 JSON 数组整体加密；KeyStrategy 决定调度方式。
 	APIKeys     []SourceAPIKey    `json:"apiKeys,omitempty"`
 	KeyStrategy SourceKeyStrategy `json:"keyStrategy,omitempty"`
-	// CacheSynthesis 让网关为声明 cache.breakpoints 的上游补结构断点。
-	// 默认关闭：开启会改变发往上游的请求体，属显式的运维选择。
-	CacheSynthesis bool `json:"cacheSynthesis,omitempty"`
 	// Protocols 为源启用的有序上游协议列表；空时兼容旧单字段 Platform。
 	Protocols []SourceProtocol `json:"protocols,omitempty"`
 	// ProtocolStrategy 控制多协议源的路由顺序，默认 native-first。

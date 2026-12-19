@@ -246,9 +246,6 @@ type ModelRef struct {
 	ProtocolStrategy  string                `json:"protocolStrategy,omitempty"`
 	ProtocolEndpoints []ProtocolEndpointRef `json:"protocolEndpoints,omitempty"`
 	SourceID          string                `json:"sourceId,omitempty"`
-	// CacheSynthesis 来自源级开关：目标声明 cache.breakpoints 且调用方未打满
-	// 上限时，透传前补结构断点。默认关闭，不改变既有请求体。
-	CacheSynthesis bool `json:"cacheSynthesis,omitempty"`
 }
 
 // Identifier 返回上行请求使用的模型标识：ID 是上游 API 的调用名（拉取模型

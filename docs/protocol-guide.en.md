@@ -104,7 +104,7 @@ zero overrides earlier counters. The default gateway matrix,
 `TestDefaultPackagesGatewayMatrix` in `backend/server/protocol_package_matrix_test.go`,
 checks through the real local gateway that a `cache_control` carrying a TTL is
 extracted and omitted per the target disposition; custom usage aliases have no
-automated test. Requests without cache intent acquire no policy by default. Explicit source-level `cacheSynthesis` can add structural markers for targets declaring `cache.breakpoints`; see [cache contracts](cache-usage-contracts.en.md#cache-intent-and-breakpoint-synthesis).
+automated test. Targets declaring `cache.breakpoints` automatically receive structural breakpoint synthesis (targets without `cache.breakpoints` are unaffected); see [cache contracts](cache-usage-contracts.en.md#cache-intent-and-breakpoint-synthesis).
 
 ## Initialization and recovery
 

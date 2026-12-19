@@ -11,7 +11,6 @@ type sourceKeys struct {
 	keys             []storage.SourceAPIKey
 	strategy         string
 	hasKeyPool       bool
-	cacheSynthesis   bool
 	baseURL          string
 	protocolStrategy string
 	endpoints        []config.ProtocolEndpointRef
@@ -41,7 +40,6 @@ func IndexSources(sources []storage.ModelSource) Sources {
 			hasKeyPool:       len(source.APIKeys) > 0,
 			strategy:         string(source.KeyStrategy),
 			baseURL:          source.BaseURL,
-			cacheSynthesis:   source.CacheSynthesis,
 			protocolStrategy: string(source.EffectiveProtocolStrategy()),
 			endpoints:        endpoints,
 		}
@@ -77,7 +75,6 @@ func (s Sources) Resolve(model storage.Model) (config.ModelRef, bool) {
 		VisionCapable:     model.VisionCapable,
 		ToolsCapable:      model.ToolsCapable,
 		BaseURL:           baseURL,
-		CacheSynthesis:    meta.cacheSynthesis,
 		ProtocolStrategy:  meta.protocolStrategy,
 		ProtocolEndpoints: slices.Clone(meta.endpoints),
 	}
