@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/bytedance/sonic"
@@ -122,42 +123,31 @@ func (s *Store) ArchiveProtocol(ctx context.Context, id, baseline, replacement s
 	if count == 0 {
 		return protocol.ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM protocol_bindings WHERE json_extract(binding, '$.kind')='source' AND (json_extract(binding, '$.protocolId')=? OR json_extract(binding, '$.binding.protocolId')=?)`, id, id); err != nil {
+		return err
+	}
 	for _, binding := range bindings {
 		if err := saveProtocolBinding(ctx, tx, binding); err != nil {
 			return err
 		}
 	}
 	for _, binding := range bindings {
+		if binding.Kind != "model" {
+			continue
+		}
 		platform := ""
 		if !binding.Unbound {
-			platform = "custom:" + binding.Binding.ProtocolID
+			platform = customPlatformPrefix + binding.Binding.ProtocolID
 		}
-		if binding.Kind == "source" {
-			if _, err := tx.ExecContext(ctx, `UPDATE model_sources SET platform=? WHERE id=?`, platform, binding.SourceID); err != nil {
-				return err
-			}
-		}
-		if binding.Kind == "model" {
-			if _, err := tx.ExecContext(ctx, `UPDATE models SET platform=? WHERE source_id=? AND id=?`, platform, binding.SourceID, binding.ModelID); err != nil {
-				return err
-			}
-		}
-	}
-	// The platform column is a compatibility reference; unbound records are
-	// explicitly empty and cannot be reinterpreted as a default protocol.
-	for _, table := range []string{"model_sources", "models"} {
-		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET platform=? WHERE platform=? COLLATE NOCASE`, replacement, "custom:"+id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE models SET platform=? WHERE source_id=? AND id=?`, platform, binding.SourceID, binding.ModelID); err != nil {
 			return err
 		}
 	}
-	if replacement == "" {
-		for _, b := range bindings {
-			if b.Kind == "source" && b.Unbound {
-				if _, err := tx.ExecContext(ctx, `UPDATE model_sources SET auto_fetch_models=0 WHERE id=?`, b.SourceID); err != nil {
-					return err
-				}
-			}
-		}
+	if err := s.rewriteArchivedProtocolInSources(ctx, tx, customPlatformPrefix+id, NormalizePlatformString(replacement)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE models SET platform=? WHERE platform=? COLLATE NOCASE`, replacement, customPlatformPrefix+id); err != nil {
+		return err
 	}
 	now := nowString()
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO protocol_history(id,protocol_id,content_hash,definition,reason,created_at,archived_at)
@@ -175,6 +165,105 @@ func (s *Store) ArchiveProtocol(ctx context.Context, id, baseline, replacement s
 		}
 	}
 	return s.commitConversion(ctx, tx)
+}
+
+func (s *Store) rewriteArchivedProtocolInSources(ctx context.Context, tx *sql.Tx, archivedPlatform, replacement string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+sourceColumns+` FROM model_sources ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	var sources []ModelSource
+	for rows.Next() {
+		item, scanErr := s.scanSource(rows)
+		if scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		sources = append(sources, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, source := range sources {
+		if !replaceProtocolInSource(&source, archivedPlatform, replacement) {
+			continue
+		}
+		if len(source.Protocols) == 0 {
+			source.AutoFetchModels = false
+		}
+		if err := s.saveSourceRecord(ctx, tx, source, false); err != nil {
+			return err
+		}
+		if len(source.Protocols) > 0 {
+			unboundKey, err := unboundSourceBindingKey(source.ID)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM protocol_bindings WHERE binding_key=?`, unboundKey); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func replaceProtocolInSource(source *ModelSource, archivedPlatform, replacement string) bool {
+	changed := false
+	nextProtocols := make([]SourceProtocol, 0, len(source.Protocols))
+	for _, entry := range source.Protocols {
+		if strings.EqualFold(entry.Platform, archivedPlatform) {
+			changed = true
+			if replacement != "" {
+				entry.Platform = replacement
+				nextProtocols = append(nextProtocols, entry)
+			}
+			continue
+		}
+		nextProtocols = append(nextProtocols, entry)
+	}
+	if strings.EqualFold(source.Platform, archivedPlatform) {
+		changed = true
+		source.Platform = replacement
+	}
+	source.Protocols = nextProtocols
+
+	nextFetch := make([]SourceFetchEndpoint, 0, len(source.FetchEndpoints))
+	for _, entry := range source.FetchEndpoints {
+		if strings.EqualFold(entry.Platform, archivedPlatform) {
+			changed = true
+			if replacement != "" {
+				entry.Platform = replacement
+				nextFetch = append(nextFetch, entry)
+			}
+			continue
+		}
+		nextFetch = append(nextFetch, entry)
+	}
+	source.FetchEndpoints = nextFetch
+
+	for i := range source.APIKeys {
+		if len(source.APIKeys[i].Protocols) == 0 {
+			continue
+		}
+		nextKeyProtos := make([]string, 0, len(source.APIKeys[i].Protocols))
+		for _, proto := range source.APIKeys[i].Protocols {
+			if strings.EqualFold(proto, archivedPlatform) {
+				changed = true
+				if replacement != "" {
+					nextKeyProtos = append(nextKeyProtos, replacement)
+				}
+				continue
+			}
+			nextKeyProtos = append(nextKeyProtos, proto)
+		}
+		source.APIKeys[i].Protocols = nextKeyProtos
+	}
+	if changed {
+		source.Normalize()
+	}
+	return changed
 }
 
 type ProtocolReference struct {

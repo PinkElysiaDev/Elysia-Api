@@ -13,7 +13,7 @@ import (
 	"github.com/bytedance/sonic"
 )
 
-const sourceColumns = `id, name, base_url, api_key, platform, enabled, auto_fetch_models, manual_models_json, fetch_base_url, api_keys, key_strategy, cache_synthesis, created_at, updated_at`
+const sourceColumns = `id, name, base_url, api_key, platform, enabled, auto_fetch_models, manual_models_json, fetch_base_url, api_keys, key_strategy, cache_synthesis, protocols_json, fetch_endpoints_json, protocol_strategy, created_at, updated_at`
 
 func (s *Store) ListSources(ctx context.Context) ([]ModelSource, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+sourceColumns+` FROM model_sources ORDER BY name`)
@@ -35,8 +35,8 @@ func (s *Store) ListSources(ctx context.Context) ([]ModelSource, error) {
 func (s *Store) scanSource(row interface{ Scan(...any) error }) (ModelSource, error) {
 	var item ModelSource
 	var enabled, autoFetch, cacheSynthesis int
-	var manual, fetchBase, storedKeys, strategy, created, updated string
-	if err := row.Scan(&item.ID, &item.Name, &item.BaseURL, &item.APIKey, &item.Platform, &enabled, &autoFetch, &manual, &fetchBase, &storedKeys, &strategy, &cacheSynthesis, &created, &updated); err != nil {
+	var manual, fetchBase, storedKeys, strategy, protocolsJSON, fetchEndpointsJSON, protocolStrategy, created, updated string
+	if err := row.Scan(&item.ID, &item.Name, &item.BaseURL, &item.APIKey, &item.Platform, &enabled, &autoFetch, &manual, &fetchBase, &storedKeys, &strategy, &cacheSynthesis, &protocolsJSON, &fetchEndpointsJSON, &protocolStrategy, &created, &updated); err != nil {
 		return item, err
 	}
 	item.Enabled = sqlIntToBool(enabled)
@@ -44,15 +44,23 @@ func (s *Store) scanSource(row interface{ Scan(...any) error }) (ModelSource, er
 	item.FetchBaseURL = fetchBase
 	item.KeyStrategy = SourceKeyStrategy(strategy)
 	item.CacheSynthesis = sqlIntToBool(cacheSynthesis)
+	item.ProtocolStrategy = SourceProtocolStrategy(protocolStrategy)
 	item.CreatedAt = parseTime(created)
 	item.UpdatedAt = parseTime(updated)
 	item.APIKey = s.decryptOrClear("source api_key", item.ID, item.APIKey)
 	_ = sonic.ConfigStd.Unmarshal([]byte(manual), &item.ManualModels)
+	if protocolsJSON != "" {
+		_ = sonic.ConfigStd.Unmarshal([]byte(protocolsJSON), &item.Protocols)
+	}
+	if fetchEndpointsJSON != "" {
+		_ = sonic.ConfigStd.Unmarshal([]byte(fetchEndpointsJSON), &item.FetchEndpoints)
+	}
 	if storedKeys != "" {
 		if plain := s.decryptOrClear("source api_keys", item.ID, storedKeys); plain != "" {
 			_ = sonic.ConfigStd.Unmarshal([]byte(plain), &item.APIKeys)
 		}
 	}
+	item.Normalize()
 	return item, nil
 }
 
@@ -96,7 +104,7 @@ func (s *Store) SaveBoundSource(ctx context.Context, update BoundSourceUpdate, e
 	if err := s.saveSourceRecord(ctx, tx, item, update.IsCreate); err != nil {
 		return err
 	}
-	if _, err := saveBindingUpdates(ctx, tx, BindingKey{Kind: "source", SourceID: item.ID}, update.Bindings); err != nil {
+	if err := replaceSourceBindings(ctx, tx, item.ID, update.Bindings); err != nil {
 		return err
 	}
 	if update.SyncManualModels {
@@ -111,6 +119,7 @@ func (s *Store) saveSourceRecord(ctx context.Context, executor protocolSQLExecut
 	if strings.TrimSpace(item.ID) == "" {
 		return errors.New("source id is required")
 	}
+	item.Normalize()
 	item.APIKeys = slices.Clone(item.APIKeys)
 	for i := range item.APIKeys {
 		if item.AutoFetchModels {
@@ -120,6 +129,14 @@ func (s *Store) saveSourceRecord(ctx context.Context, executor protocolSQLExecut
 		}
 	}
 	manual, err := sonic.ConfigStd.Marshal(item.ManualModels)
+	if err != nil {
+		return err
+	}
+	protocolsJSON, err := marshalJSONSliceOrEmpty(item.Protocols)
+	if err != nil {
+		return err
+	}
+	fetchEndpointsJSON, err := marshalJSONSliceOrEmpty(item.FetchEndpoints)
 	if err != nil {
 		return err
 	}
@@ -143,12 +160,20 @@ func (s *Store) saveSourceRecord(ctx context.Context, executor protocolSQLExecut
 		strategy = string(KeyStrategySingle)
 	}
 	now := nowString()
-	query := `INSERT INTO model_sources(id, name, base_url, api_key, platform, enabled, auto_fetch_models, manual_models_json, fetch_base_url, api_keys, key_strategy, cache_synthesis, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	query := `INSERT INTO model_sources(id, name, base_url, api_key, platform, enabled, auto_fetch_models, manual_models_json, fetch_base_url, api_keys, key_strategy, cache_synthesis, protocols_json, fetch_endpoints_json, protocol_strategy, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if !isCreate {
-		query += ` ON CONFLICT(id) DO UPDATE SET name=excluded.name, base_url=excluded.base_url, api_key=excluded.api_key, platform=excluded.platform, enabled=excluded.enabled, auto_fetch_models=excluded.auto_fetch_models, manual_models_json=excluded.manual_models_json, fetch_base_url=excluded.fetch_base_url, api_keys=excluded.api_keys, key_strategy=excluded.key_strategy, cache_synthesis=excluded.cache_synthesis, updated_at=excluded.updated_at`
+		query += ` ON CONFLICT(id) DO UPDATE SET name=excluded.name, base_url=excluded.base_url, api_key=excluded.api_key, platform=excluded.platform, enabled=excluded.enabled, auto_fetch_models=excluded.auto_fetch_models, manual_models_json=excluded.manual_models_json, fetch_base_url=excluded.fetch_base_url, api_keys=excluded.api_keys, key_strategy=excluded.key_strategy, cache_synthesis=excluded.cache_synthesis, protocols_json=excluded.protocols_json, fetch_endpoints_json=excluded.fetch_endpoints_json, protocol_strategy=excluded.protocol_strategy, updated_at=excluded.updated_at`
 	}
-	_, err = executor.ExecContext(ctx, query, item.ID, item.Name, item.BaseURL, storedKey, item.Platform, sqlBoolToInt(item.Enabled), sqlBoolToInt(item.AutoFetchModels), string(manual), item.FetchBaseURL, storedKeys, strategy, sqlBoolToInt(item.CacheSynthesis), now, now)
+	_, err = executor.ExecContext(ctx, query, item.ID, item.Name, item.BaseURL, storedKey, item.Platform, sqlBoolToInt(item.Enabled), sqlBoolToInt(item.AutoFetchModels), string(manual), item.FetchBaseURL, storedKeys, strategy, sqlBoolToInt(item.CacheSynthesis), protocolsJSON, fetchEndpointsJSON, string(item.ProtocolStrategy), now, now)
 	return err
+}
+
+func marshalJSONSliceOrEmpty[T any](items []T) (string, error) {
+	if len(items) == 0 {
+		return "[]", nil
+	}
+	raw, err := sonic.ConfigStd.Marshal(items)
+	return string(raw), err
 }
 
 // UpdateSourceAPIKeys 供历史数据迁移改写 Key 列表；在线刷新使用 CommitSourceRefresh。

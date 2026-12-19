@@ -47,6 +47,7 @@ func (s *Store) ConversionSnapshot(ctx context.Context) ([]ConversionPolicyRecor
 			rows.Close()
 			return nil, nil, 0, err
 		}
+		b.ProtocolID = b.effectiveSourceProtocolID()
 		bindings = append(bindings, b)
 	}
 	err = rows.Err()

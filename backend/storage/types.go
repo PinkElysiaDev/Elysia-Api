@@ -3,12 +3,15 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 )
+
+const customPlatformPrefix = "custom:"
 
 type Store struct {
 	*LogStore
@@ -46,6 +49,33 @@ type LogStore struct {
 	systemWriteSeq atomic.Uint64
 }
 
+// SourceProtocolStrategy 决定多协议模型源在路由时的协议选择优先级。
+type SourceProtocolStrategy string
+
+const (
+	// ProtocolStrategyNativeFirst 优先命中与客户端入站协议相同的上游协议（零转换损耗），其余按列表顺序回退。
+	ProtocolStrategyNativeFirst SourceProtocolStrategy = "native-first"
+	// ProtocolStrategyPriority 严格按模型源配置的协议列表顺序路由。
+	ProtocolStrategyPriority SourceProtocolStrategy = "priority"
+)
+
+// SourceProtocol 声明模型源启用的一种上游 API 协议及可选地址覆写。
+type SourceProtocol struct {
+	Platform string `json:"platform"`
+	// BaseURL 可选：留空时共用模型源主 BaseURL；以 "/" 结尾时不拼接协议路径。
+	BaseURL string `json:"baseUrl,omitempty"`
+}
+
+// SourceFetchEndpoint 声明一条自定义模型列表拉取地址。
+type SourceFetchEndpoint struct {
+	ID       string `json:"id"`
+	Platform string `json:"platform"`
+	// URL 为拉取地址；以 "/" 结尾时按完整路径请求，不拼接协议 models 路径。
+	URL     string `json:"url"`
+	Enabled bool   `json:"enabled"`
+	Note    string `json:"note,omitempty"`
+}
+
 type ModelSource struct {
 	ID              string  `json:"id"`
 	Name            string  `json:"name"`
@@ -55,18 +85,199 @@ type ModelSource struct {
 	Enabled         bool    `json:"enabled"`
 	AutoFetchModels bool    `json:"autoFetchModels"`
 	ManualModels    []Model `json:"manualModels,omitempty"`
-	// FetchBaseURL 为模型列表拉取专用地址（方向5）：空 = 与 BaseURL 一致（现状）。
-	// 用于拉取端点与请求端点不同源（域名/端口/协议不一致）的站点。
+	// FetchBaseURL 为单拉取地址兼容字段；多拉取地址由 FetchEndpoints 承载。
 	FetchBaseURL string `json:"fetchBaseUrl,omitempty"`
-	// APIKeys 为多 Key 配置（方向6）：空列表 = 单 key 模式（用 APIKey 字段）。
+	// APIKeys 为多 Key 配置：空列表 = 单 key 模式（用 APIKey 字段）。
 	// 存储 JSON 数组整体加密；KeyStrategy 决定调度方式。
 	APIKeys     []SourceAPIKey    `json:"apiKeys,omitempty"`
 	KeyStrategy SourceKeyStrategy `json:"keyStrategy,omitempty"`
 	// CacheSynthesis 让网关为声明 cache.breakpoints 的上游补结构断点。
 	// 默认关闭：开启会改变发往上游的请求体，属显式的运维选择。
-	CacheSynthesis bool      `json:"cacheSynthesis,omitempty"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	CacheSynthesis bool `json:"cacheSynthesis,omitempty"`
+	// Protocols 为源启用的有序上游协议列表；空时兼容旧单字段 Platform。
+	Protocols []SourceProtocol `json:"protocols,omitempty"`
+	// ProtocolStrategy 控制多协议源的路由顺序，默认 native-first。
+	ProtocolStrategy SourceProtocolStrategy `json:"protocolStrategy,omitempty"`
+	// FetchEndpoints 为自定义模型拉取地址列表；空时按源已启用协议自动推导。
+	FetchEndpoints []SourceFetchEndpoint `json:"fetchEndpoints,omitempty"`
+	CreatedAt      time.Time             `json:"createdAt"`
+	UpdatedAt      time.Time             `json:"updatedAt"`
+}
+
+// NormalizePlatformString 统一规范化协议平台标识，保留 custom:<id> 的 ID 大小写。
+func NormalizePlatformString(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) >= len(customPlatformPrefix) && strings.EqualFold(trimmed[:len(customPlatformPrefix)], customPlatformPrefix) {
+		return customPlatformPrefix + strings.TrimSpace(trimmed[len(customPlatformPrefix):])
+	}
+	return strings.ToLower(trimmed)
+}
+
+// ProtocolIDFromPlatform 从 custom:<id> 形式的平台标识中提取协议 ID。
+func ProtocolIDFromPlatform(platform string) (string, bool) {
+	normalized := NormalizePlatformString(platform)
+	if !strings.HasPrefix(normalized, customPlatformPrefix) {
+		return "", false
+	}
+	id := strings.TrimSpace(strings.TrimPrefix(normalized, customPlatformPrefix))
+	return id, id != ""
+}
+
+// Normalize 统一规范化模型源的多协议、多拉取地址与按 Key 协议配置，
+// 并双向同步主兼容字段（Platform、FetchBaseURL），确保上下游读取一致。
+func (s *ModelSource) Normalize() {
+	s.BaseURL = strings.TrimSpace(s.BaseURL)
+	s.FetchBaseURL = strings.TrimSpace(s.FetchBaseURL)
+	s.Platform = NormalizePlatformString(s.Platform)
+
+	s.Protocols = normalizeSourceProtocols(s.Protocols, s.Platform)
+	if len(s.Protocols) > 0 {
+		s.Platform = s.Protocols[0].Platform
+	} else {
+		s.Platform = ""
+	}
+
+	if s.ProtocolStrategy != ProtocolStrategyPriority {
+		s.ProtocolStrategy = ProtocolStrategyNativeFirst
+	}
+
+	s.FetchEndpoints = normalizeFetchEndpoints(s.FetchEndpoints, s.FetchBaseURL, s.Platform)
+	s.FetchBaseURL = firstEnabledFetchURL(s.FetchEndpoints)
+
+	for i := range s.APIKeys {
+		s.APIKeys[i].Protocols = normalizePlatformList(s.APIKeys[i].Protocols)
+	}
+}
+
+func normalizeSourceProtocols(entries []SourceProtocol, legacyPlatform string) []SourceProtocol {
+	if len(entries) == 0 && legacyPlatform != "" {
+		return []SourceProtocol{{Platform: legacyPlatform}}
+	}
+	normalized := make([]SourceProtocol, 0, len(entries))
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		platform := NormalizePlatformString(entry.Platform)
+		if platform == "" || seen[platform] {
+			continue
+		}
+		seen[platform] = true
+		normalized = append(normalized, SourceProtocol{
+			Platform: platform,
+			BaseURL:  strings.TrimSpace(entry.BaseURL),
+		})
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
+}
+
+func normalizeFetchEndpoints(entries []SourceFetchEndpoint, legacyFetchBaseURL, primaryPlatform string) []SourceFetchEndpoint {
+	if len(entries) == 0 && legacyFetchBaseURL != "" && primaryPlatform != "" {
+		return []SourceFetchEndpoint{{
+			ID:       "fetch-1",
+			Platform: primaryPlatform,
+			URL:      legacyFetchBaseURL,
+			Enabled:  true,
+		}}
+	}
+	normalized := make([]SourceFetchEndpoint, 0, len(entries))
+	seenIDs := make(map[string]bool, len(entries))
+	for i, entry := range entries {
+		rawURL := strings.TrimSpace(entry.URL)
+		if rawURL == "" {
+			continue
+		}
+		id := strings.TrimSpace(entry.ID)
+		if id == "" || seenIDs[id] {
+			id = fmt.Sprintf("fetch-%d", i+1)
+		}
+		seenIDs[id] = true
+		normalized = append(normalized, SourceFetchEndpoint{
+			ID:       id,
+			Platform: NormalizePlatformString(entry.Platform),
+			URL:      rawURL,
+			Enabled:  entry.Enabled,
+			Note:     strings.TrimSpace(entry.Note),
+		})
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
+}
+
+func firstEnabledFetchURL(entries []SourceFetchEndpoint) string {
+	for _, entry := range entries {
+		if entry.Enabled && entry.URL != "" {
+			return entry.URL
+		}
+	}
+	return ""
+}
+
+func normalizePlatformList(platforms []string) []string {
+	if len(platforms) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(platforms))
+	seen := make(map[string]bool, len(platforms))
+	for _, raw := range platforms {
+		platform := NormalizePlatformString(raw)
+		if platform == "" || seen[platform] {
+			continue
+		}
+		seen[platform] = true
+		out = append(out, platform)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// EffectiveProtocols 返回源当前启用的有序协议列表（兼容未先调用 Normalize 的旧构造）。
+func (s ModelSource) EffectiveProtocols() []SourceProtocol {
+	return normalizeSourceProtocols(s.Protocols, NormalizePlatformString(s.Platform))
+}
+
+// EffectiveBaseURL 解析某协议在当前源下的生效 BaseURL：协议有独立覆写时优先覆写，否则共用源主 BaseURL。
+func (s ModelSource) EffectiveBaseURL(platform string) string {
+	target := NormalizePlatformString(platform)
+	for _, entry := range s.EffectiveProtocols() {
+		if entry.Platform == target && entry.BaseURL != "" {
+			return entry.BaseURL
+		}
+	}
+	return strings.TrimSpace(s.BaseURL)
+}
+
+// EffectiveProtocolStrategy 返回规范化后的多协议路由策略。
+func (s ModelSource) EffectiveProtocolStrategy() SourceProtocolStrategy {
+	if s.ProtocolStrategy == ProtocolStrategyPriority {
+		return ProtocolStrategyPriority
+	}
+	return ProtocolStrategyNativeFirst
+}
+
+// HasCustomFetchEndpoints 报告源是否显式配置了自定义模型拉取地址列表。
+func (s ModelSource) HasCustomFetchEndpoints() bool {
+	return len(s.FetchEndpoints) > 0 || strings.TrimSpace(s.FetchBaseURL) != ""
+}
+
+// EffectiveFetchEndpoints 返回已启用的自定义模型拉取地址。
+func (s ModelSource) EffectiveFetchEndpoints() []SourceFetchEndpoint {
+	entries := normalizeFetchEndpoints(s.FetchEndpoints, strings.TrimSpace(s.FetchBaseURL), NormalizePlatformString(s.Platform))
+	enabled := make([]SourceFetchEndpoint, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Enabled {
+			enabled = append(enabled, entry)
+		}
+	}
+	return enabled
 }
 
 // EffectiveKeys 过滤停用和空 Key；仅未配置 Key 池时回退 APIKey。
@@ -79,6 +290,7 @@ func (s ModelSource) EffectiveKeys() []SourceAPIKey {
 			} else {
 				key.FetchedModels = nil
 			}
+			key.Protocols = normalizePlatformList(key.Protocols)
 			enabled = append(enabled, key)
 		}
 	}
@@ -91,11 +303,13 @@ func (s ModelSource) EffectiveKeys() []SourceAPIKey {
 	return nil
 }
 
-// SourceAPIKey 是模型源多 Key 配置中的一条（方向6）。
+// SourceAPIKey 是模型源多 Key 配置中的一条。
 type SourceAPIKey struct {
 	Value    string `json:"value"`
 	Note     string `json:"note,omitempty"`
 	Disabled bool   `json:"disabled,omitempty"`
+	// Protocols 限制该 Key 仅可用于指定协议（custom:<id>）；空切片表示允许源的全部已启用协议。
+	Protocols []string `json:"protocols,omitempty"`
 	// FetchedModels 是发现集；nil 表示尚未发现，空数组表示无可用模型。
 	FetchedModels []string `json:"fetchedModels"`
 	// AllowedModels 仅用于手动源的模型分配；nil 不限制，空数组表示全部禁用。
@@ -106,6 +320,20 @@ type SourceAPIKey struct {
 func (k SourceAPIKey) KeyAllowsModel(modelID string) bool {
 	return (k.FetchedModels == nil || slices.Contains(k.FetchedModels, modelID)) &&
 		(k.AllowedModels == nil || slices.Contains(k.AllowedModels, modelID))
+}
+
+// KeyAllowsProtocol 报告 Key 是否允许用于给定协议；未限制（空）时对所有已启用协议放行。
+func (k SourceAPIKey) KeyAllowsProtocol(platform string) bool {
+	if len(k.Protocols) == 0 {
+		return true
+	}
+	target := NormalizePlatformString(platform)
+	for _, allowed := range k.Protocols {
+		if NormalizePlatformString(allowed) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // SourceKeyStrategy 是源级 key 调度策略。
