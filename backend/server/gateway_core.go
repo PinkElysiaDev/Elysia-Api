@@ -1288,7 +1288,11 @@ func (s *Server) collectGatewayCandidates(view protocol.RegistryView, conversion
 	if sticky := s.affinity.get(record.KeyHash, plan.group.ID); sticky != "" {
 		models = applyAffinity(models, sticky)
 	}
-	models = s.scheduler.ExpandKeys(models)
+	var bindings []storage.ProtocolBinding
+	if conversions != nil {
+		bindings = conversions.bindings
+	}
+	models = s.scheduler.ExpandProtocolAndKeys(models, plan.ingress.Identity().DefinitionID, bindings)
 	var diagnostics []protocol.ConversionIssue
 	for _, model := range models {
 		candidate, err := conversions.cachedCandidate(view, model, plan.operation.Transport, plan.operation.Kind)

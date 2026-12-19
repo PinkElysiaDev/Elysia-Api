@@ -2,6 +2,7 @@ package routing
 
 import (
 	"math/rand"
+	"strings"
 	"sync"
 
 	"github.com/elysia-api/backend/config"
@@ -41,6 +42,12 @@ func (c *cursor) forget(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.positions, id)
+	prefix := id + "\x00"
+	for key := range c.positions {
+		if strings.HasPrefix(key, prefix) {
+			delete(c.positions, key)
+		}
+	}
 }
 
 func (s *Scheduler) ForgetGroup(id string)  { s.groups.forget(id) }
@@ -94,6 +101,160 @@ func (s *Scheduler) Candidates(group *config.ModelGroupConfig) []config.ModelRef
 	return orderedCandidates(group, rrStart)
 }
 
+// ExpandProtocolAndKeys expands each candidate model into ordered (protocol, key)
+// attempts. Protocols follow model-level overrides first, then native-first (matching
+// ingressProtocolID for zero-loss passthrough) or list priority. Keys are filtered to
+// those permitted for each protocol, naturally coupling discovered models to the
+// protocols of the key(s) that own them.
+func (s *Scheduler) ExpandProtocolAndKeys(candidates []config.ModelRef, ingressProtocolID string, bindings []storage.ProtocolBinding) []config.ModelRef {
+	expanded := make([]config.ModelRef, 0, len(candidates))
+	for _, candidate := range candidates {
+		endpoints, isUnboundModel := orderedCandidateEndpoints(candidate, ingressProtocolID, bindings)
+		if isUnboundModel {
+			// Keep one slot so downstream candidate construction surfaces the explicit unbound diagnostic.
+			clone := candidate
+			clone.APIKeys, clone.KeyCredentials, clone.ProtocolEndpoints = nil, nil, nil
+			expanded = append(expanded, clone)
+			continue
+		}
+		for _, ep := range endpoints {
+			if ep.BaseURL == "" {
+				continue
+			}
+			base := candidate
+			base.BaseURL = ep.BaseURL
+			if ep.Platform != "" {
+				base.Platform = ep.Platform
+			}
+			if ep.ProtocolID != "" {
+				base.ProtocolID = ep.ProtocolID
+			}
+			base.APIKeys, base.KeyCredentials, base.ProtocolEndpoints = nil, nil, nil
+
+			if len(candidate.KeyCredentials) > 0 {
+				permittedKeys := filterCredentialsByProtocol(candidate.KeyCredentials, ep.Platform)
+				if len(permittedKeys) == 0 {
+					continue
+				}
+				cursorKey := candidate.SourceID
+				if ep.ProtocolID != "" {
+					cursorKey = candidate.SourceID + "\x00" + ep.ProtocolID
+				}
+				expanded = append(expanded, s.expandKeysForCandidate(base, permittedKeys, cursorKey)...)
+				continue
+			}
+			if len(candidate.APIKeys) > 0 {
+				cursorKey := candidate.SourceID
+				if ep.ProtocolID != "" {
+					cursorKey = candidate.SourceID + "\x00" + ep.ProtocolID
+				}
+				expanded = append(expanded, s.expandKeysForCandidate(base, candidate.APIKeys, cursorKey)...)
+				continue
+			}
+			expanded = append(expanded, base)
+		}
+	}
+	return expanded
+}
+
+func orderedCandidateEndpoints(candidate config.ModelRef, ingressProtocolID string, bindings []storage.ProtocolBinding) ([]config.ProtocolEndpointRef, bool) {
+	if override, hasOverride := findModelProtocolBinding(bindings, candidate.SourceID, candidate.ID); hasOverride {
+		if override.Unbound {
+			return nil, true
+		}
+		protoID := override.Binding.ProtocolID
+		platform := "custom:" + protoID
+		baseURL := candidate.BaseURL
+		for _, ep := range candidate.ProtocolEndpoints {
+			if ep.ProtocolID == protoID && ep.BaseURL != "" {
+				baseURL = ep.BaseURL
+				break
+			}
+		}
+		return []config.ProtocolEndpointRef{{Platform: platform, ProtocolID: protoID, BaseURL: baseURL}}, false
+	}
+
+	endpoints := candidate.ProtocolEndpoints
+	if len(endpoints) == 0 {
+		protoID := candidate.ProtocolID
+		if protoID == "" {
+			protoID, _ = storage.ProtocolIDFromPlatform(candidate.Platform)
+		}
+		return []config.ProtocolEndpointRef{{
+			Platform:   candidate.Platform,
+			ProtocolID: protoID,
+			BaseURL:    candidate.BaseURL,
+		}}, false
+	}
+	if len(endpoints) <= 1 || candidate.ProtocolStrategy == string(storage.ProtocolStrategyPriority) || ingressProtocolID == "" {
+		return endpoints, false
+	}
+	nativeIndex := -1
+	for i, ep := range endpoints {
+		if ep.ProtocolID == ingressProtocolID {
+			nativeIndex = i
+			break
+		}
+	}
+	if nativeIndex <= 0 {
+		return endpoints, false
+	}
+	reordered := make([]config.ProtocolEndpointRef, 0, len(endpoints))
+	reordered = append(reordered, endpoints[nativeIndex])
+	reordered = append(reordered, endpoints[:nativeIndex]...)
+	reordered = append(reordered, endpoints[nativeIndex+1:]...)
+	return reordered, false
+}
+
+func findModelProtocolBinding(bindings []storage.ProtocolBinding, sourceID, modelID string) (storage.ProtocolBinding, bool) {
+	for _, entry := range bindings {
+		if entry.Kind == "model" && entry.SourceID == sourceID && entry.ModelID == modelID {
+			return entry, true
+		}
+	}
+	return storage.ProtocolBinding{}, false
+}
+
+func filterCredentialsByProtocol(credentials []config.KeyCredentialRef, platform string) []string {
+	permitted := make([]string, 0, len(credentials))
+	for _, cred := range credentials {
+		keyHelper := storage.SourceAPIKey{Protocols: cred.Protocols}
+		if platform == "" || keyHelper.KeyAllowsProtocol(platform) {
+			permitted = append(permitted, cred.Value)
+		}
+	}
+	return permitted
+}
+
+func (s *Scheduler) expandKeysForCandidate(base config.ModelRef, keys []string, cursorKey string) []config.ModelRef {
+	if len(keys) == 0 {
+		return []config.ModelRef{base}
+	}
+	if len(keys) == 1 {
+		base.APIKey = keys[0]
+		return []config.ModelRef{base}
+	}
+	switch storage.SourceKeyStrategy(base.KeyStrategy) {
+	case storage.KeyStrategyPriority:
+		out := make([]config.ModelRef, 0, len(keys))
+		for _, key := range keys {
+			withKey := base
+			withKey.APIKey = key
+			out = append(out, withKey)
+		}
+		return out
+	case storage.KeyStrategyRoundRobin:
+		base.APIKey = keys[s.keys.next(cursorKey, len(keys), false)]
+		return []config.ModelRef{base}
+	case storage.KeyStrategyRandom:
+		base.APIKey = keys[rand.Intn(len(keys))]
+		return []config.ModelRef{base}
+	default:
+		base.APIKey = keys[0]
+		return []config.ModelRef{base}
+	}
+}
+
 func (s *Scheduler) ExpandKeys(candidates []config.ModelRef) []config.ModelRef {
 	multi := false
 	for i := range candidates {
@@ -110,29 +271,10 @@ func (s *Scheduler) ExpandKeys(candidates []config.ModelRef) []config.ModelRef {
 		clone := candidate
 		clone.APIKeys = nil
 		if len(candidate.APIKeys) == 0 {
-			// config 直配路径可能声明了策略但没配 apiKeys:索引/随机会 panic
-			// (rand.Intn(0)),回落单 key 原样。
 			expanded = append(expanded, clone)
 			continue
 		}
-		switch storage.SourceKeyStrategy(candidate.KeyStrategy) {
-		case storage.KeyStrategyPriority:
-			for _, key := range candidate.APIKeys {
-				withKey := clone
-				withKey.APIKey = key
-				expanded = append(expanded, withKey)
-			}
-		case storage.KeyStrategyRoundRobin:
-			// Source cursors retain the next ordinal: different models may have
-			// different permitted-key counts for the same source.
-			clone.APIKey = candidate.APIKeys[s.keys.next(candidate.SourceID, len(candidate.APIKeys), false)]
-			expanded = append(expanded, clone)
-		case storage.KeyStrategyRandom:
-			clone.APIKey = candidate.APIKeys[rand.Intn(len(candidate.APIKeys))]
-			expanded = append(expanded, clone)
-		default: // single / 未知策略：单 key 原样
-			expanded = append(expanded, clone)
-		}
+		expanded = append(expanded, s.expandKeysForCandidate(clone, candidate.APIKeys, candidate.SourceID)...)
 	}
 	return expanded
 }

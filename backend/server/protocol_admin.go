@@ -245,7 +245,12 @@ func checkBindingCapabilities(capabilities protocol.CapabilitySet, canUseTools, 
 }
 
 func selectProtocolBinding(bindings []storage.ProtocolBinding, model config.ModelRef) (storage.ProtocolBinding, bool) {
-	var source *storage.ProtocolBinding
+	targetProtocol := model.ProtocolID
+	if targetProtocol == "" {
+		targetProtocol, _ = storage.ProtocolIDFromPlatform(model.Platform)
+	}
+	var matchedSource *storage.ProtocolBinding
+	var fallbackSource *storage.ProtocolBinding
 	for _, entry := range bindings {
 		if entry.SourceID != model.SourceID {
 			continue
@@ -255,11 +260,18 @@ func selectProtocolBinding(bindings []storage.ProtocolBinding, model config.Mode
 		}
 		if entry.Kind == "source" {
 			value := entry
-			source = &value
+			if targetProtocol != "" && (entry.ProtocolID == targetProtocol || entry.Binding.ProtocolID == targetProtocol) {
+				matchedSource = &value
+			} else if fallbackSource == nil {
+				fallbackSource = &value
+			}
 		}
 	}
-	if source != nil {
-		return *source, true
+	if matchedSource != nil {
+		return *matchedSource, true
+	}
+	if fallbackSource != nil {
+		return *fallbackSource, true
 	}
 	return storage.ProtocolBinding{}, false
 }

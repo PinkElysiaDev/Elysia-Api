@@ -197,14 +197,91 @@ func agentTransport(binding protocol.Binding, compiled *protocol.Compiled) proto
 	return protocol.HTTPJSON
 }
 
-func checkAgentModel(ctx context.Context, view protocol.RegistryView, bindings []storage.ProtocolBinding, model storage.Model) agentModelReadiness {
+func checkAgentModel(ctx context.Context, view protocol.RegistryView, bindings []storage.ProtocolBinding, model storage.Model, source ...storage.ModelSource) agentModelReadiness {
+	var src *storage.ModelSource
+	if len(source) > 0 {
+		src = &source[0]
+	}
+	candidates := candidateAgentBindings(bindings, model, src)
+	if len(candidates) == 0 {
+		return checkAgentModelForBinding(ctx, view, bindings, model, storage.ProtocolBinding{}, false)
+	}
+	var fallback *agentModelReadiness
+	for _, entry := range candidates {
+		status := checkAgentModelForBinding(ctx, view, bindings, model, entry, true)
+		if status.Available {
+			return status
+		}
+		if fallback == nil || (status.CanRepair && !fallback.CanRepair) {
+			copyStatus := status
+			fallback = &copyStatus
+		}
+	}
+	return *fallback
+}
+
+// candidateAgentBindings returns model-level override if present, otherwise all
+// source bindings ordered by source.Protocols and filtered to protocols allowed
+// by at least one key permitted for this model.
+func candidateAgentBindings(bindings []storage.ProtocolBinding, model storage.Model, source *storage.ModelSource) []storage.ProtocolBinding {
+	for _, entry := range bindings {
+		if entry.Kind == "model" && entry.SourceID == model.SourceID && entry.ModelID == model.ID {
+			return []storage.ProtocolBinding{entry}
+		}
+	}
+	byProtocol := make(map[string]storage.ProtocolBinding)
+	var allSource []storage.ProtocolBinding
+	for _, entry := range bindings {
+		if entry.Kind != "source" || entry.SourceID != model.SourceID {
+			continue
+		}
+		allSource = append(allSource, entry)
+		if !entry.Unbound && entry.Binding.ProtocolID != "" {
+			byProtocol[entry.Binding.ProtocolID] = entry
+		}
+	}
+	if source == nil || len(source.EffectiveProtocols()) == 0 {
+		return allSource
+	}
+	keys := source.EffectiveKeys()
+	hasKeyPool := len(source.APIKeys) > 0
+	ordered := make([]storage.ProtocolBinding, 0, len(allSource))
+	for _, proto := range source.EffectiveProtocols() {
+		protoID, ok := storage.ProtocolIDFromPlatform(proto.Platform)
+		if !ok {
+			continue
+		}
+		entry, exists := byProtocol[protoID]
+		if !exists {
+			continue
+		}
+		if hasKeyPool && !anyKeyAllowsModelAndProtocol(keys, model.Identifier(), proto.Platform) {
+			continue
+		}
+		ordered = append(ordered, entry)
+	}
+	if len(ordered) > 0 {
+		return ordered
+	}
+	return allSource
+}
+
+func anyKeyAllowsModelAndProtocol(keys []storage.SourceAPIKey, modelID, platform string) bool {
+	for _, key := range keys {
+		if key.KeyAllowsModel(modelID) && key.KeyAllowsProtocol(platform) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkAgentModelForBinding(ctx context.Context, view protocol.RegistryView, bindings []storage.ProtocolBinding, model storage.Model, entry storage.ProtocolBinding, found bool) agentModelReadiness {
 	result := agentModelReadiness{SourceID: model.SourceID, ModelID: model.ID, ModelName: model.Name, ModelTools: model.ToolsCapable, CapabilitySource: model.CapabilitySource}
 	fail := func(code, path, reason string) agentModelReadiness {
 		result.ReasonCode, result.Reason = code, reason
 		result.Issues = gatewayIssue(protocol.Identity{DefinitionID: result.ProtocolID}, protocol.UnsupportedCapability, path, reason).Issues
 		return result
 	}
-	entry, found := selectProtocolBinding(bindings, modelReference(model))
 	result.BindingKind = entry.Kind
 	if !found || entry.Unbound {
 		if entry.Kind == "model" {
@@ -234,7 +311,9 @@ func checkAgentModel(ctx context.Context, view protocol.RegistryView, bindings [
 		result.ReasonCode, result.Reason, result.Issues = "binding_verification_stale", "协议绑定验证过期或与当前修订不兼容，请重新验证", issues
 		return result
 	}
-	candidate, failure := makeGatewayCandidate(view, bindings, modelReference(model), agentTransport(entry.Binding, compiled), "generate")
+	ref := modelReference(model)
+	ref.ProtocolID = result.ProtocolID
+	candidate, failure := makeGatewayCandidate(view, bindings, ref, agentTransport(entry.Binding, compiled), "generate")
 	if failure != nil || candidate.operation.Kind != "generate" {
 		result.CanRepair = false
 		return fail("protocol_mapping_missing", "/operations", "Agent 需要兼容的同步生成操作及响应映射")
@@ -263,10 +342,23 @@ func (s *Server) adminAgentModels(ctx context.Context, c *app.RequestContext) {
 		respondProtocolError(ctx, c, err)
 		return
 	}
+	sources, err := s.store.ListSources(ctx)
+	if err != nil {
+		respondProtocolError(ctx, c, err)
+		return
+	}
+	sourceByID := make(map[string]storage.ModelSource, len(sources))
+	for _, src := range sources {
+		sourceByID[src.ID] = src
+	}
 	items := []agentModelReadiness{}
 	view := service.View()
 	for _, model := range models {
-		items = append(items, checkAgentModel(ctx, view, bindings, model))
+		if src, exists := sourceByID[model.SourceID]; exists {
+			items = append(items, checkAgentModel(ctx, view, bindings, model, src))
+		} else {
+			items = append(items, checkAgentModel(ctx, view, bindings, model))
+		}
 	}
 	respondOK(ctx, c, utils.H{"items": items})
 }
@@ -297,7 +389,8 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 		respondFail(ctx, c, http.StatusNotFound, "model_not_found", "模型不存在")
 		return
 	}
-	if err := applyAgentPermittedKey(ctx, s.store, &model); err != nil {
+	source, sourceFound, err := s.findSourceByID(ctx, model.SourceID)
+	if err != nil {
 		respondProtocolError(ctx, c, err)
 		return
 	}
@@ -307,7 +400,12 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 		return
 	}
 	view := service.View()
-	status := checkAgentModel(ctx, view, bindings, model)
+	var status agentModelReadiness
+	if sourceFound {
+		status = checkAgentModel(ctx, view, bindings, model, source)
+	} else {
+		status = checkAgentModel(ctx, view, bindings, model)
+	}
 	if !status.CanRepair && !status.Available {
 		respondFail(ctx, c, http.StatusBadRequest, status.ReasonCode, status.Reason)
 		return
@@ -317,7 +415,13 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 		respondOK(ctx, c, status)
 		return
 	}
-	entry, _ := selectProtocolBinding(bindings, modelReference(model))
+	if err := applyAgentPermittedKeyForProtocol(ctx, s.store, &model, "custom:"+status.ProtocolID); err != nil {
+		respondProtocolError(ctx, c, err)
+		return
+	}
+	ref := modelReference(model)
+	ref.ProtocolID = status.ProtocolID
+	entry, _ := selectProtocolBinding(bindings, ref)
 	compiled, _ := view.Pin(entry.Binding.ProtocolID)
 	entry = repairedModelBinding(entry, compiled, model)
 	if err := protocol.IssuesError(protocol.CheckBinding(entry.Binding, compiled)); err != nil {
@@ -334,7 +438,9 @@ func (s *Server) adminVerifyAgentTools(ctx context.Context, c *app.RequestContex
 		return
 	}
 	model.ToolsCapable = true
-	candidate, failure := makeGatewayCandidate(view, []storage.ProtocolBinding{entry}, modelReference(model), agentTransport(entry.Binding, compiled), "generate")
+	ref = modelReference(model)
+	ref.ProtocolID = entry.Binding.ProtocolID
+	candidate, failure := makeGatewayCandidate(view, []storage.ProtocolBinding{entry}, ref, agentTransport(entry.Binding, compiled), "generate")
 	if failure != nil {
 		respondProtocolError(ctx, c, failure)
 		return
@@ -475,16 +581,29 @@ func (caller *agentStreamCaller) callBoundProtocol(ctx context.Context, input ag
 	if err != nil {
 		return nil, err
 	}
-	ref := modelReference(model)
+	source, sourceFound, err := caller.server.findSourceByID(ctx, model.SourceID)
+	if err != nil {
+		return nil, err
+	}
 	service, err := caller.server.protocolService()
 	if err != nil {
 		return nil, err
 	}
 	view := service.View()
-	readiness := checkAgentModel(ctx, view, bindings, model)
+	var readiness agentModelReadiness
+	if sourceFound {
+		readiness = checkAgentModel(ctx, view, bindings, model, source)
+	} else {
+		readiness = checkAgentModel(ctx, view, bindings, model)
+	}
 	if !readiness.Available {
 		return nil, agentReadinessError{readiness}
 	}
+	if err := applyAgentPermittedKeyForProtocol(ctx, caller.server.store, &model, "custom:"+readiness.ProtocolID); err != nil {
+		return nil, err
+	}
+	ref := modelReference(model)
+	ref.ProtocolID = readiness.ProtocolID
 	entry, _ := selectProtocolBinding(bindings, ref)
 	compiled, _ := view.Pin(entry.Binding.ProtocolID)
 	transport := agentTransport(entry.Binding, compiled)
@@ -1566,6 +1685,10 @@ type agentStreamCaller struct{ server *Server }
 
 func newAgentStreamCaller(s *Server) *agentStreamCaller { return &agentStreamCaller{server: s} }
 func applyAgentPermittedKey(ctx context.Context, store *storage.Store, model *storage.Model) error {
+	return applyAgentPermittedKeyForProtocol(ctx, store, model, "")
+}
+
+func applyAgentPermittedKeyForProtocol(ctx context.Context, store *storage.Store, model *storage.Model, platform string) error {
 	sources, err := store.ListSources(ctx)
 	if err != nil {
 		return fmt.Errorf("read model source permissions: %w", err)
@@ -1573,6 +1696,12 @@ func applyAgentPermittedKey(ctx context.Context, store *storage.Store, model *st
 	for _, source := range sources {
 		if source.ID != model.SourceID {
 			continue
+		}
+		if platform != "" {
+			model.Platform = platform
+			if baseURL := source.EffectiveBaseURL(platform); baseURL != "" {
+				model.BaseURL = baseURL
+			}
 		}
 		effective := source.EffectiveKeys()
 		if len(effective) == 0 {
@@ -1583,12 +1712,12 @@ func applyAgentPermittedKey(ctx context.Context, store *storage.Store, model *st
 			return nil
 		}
 		for _, key := range effective {
-			if key.KeyAllowsModel(model.Identifier()) {
+			if key.KeyAllowsModel(model.Identifier()) && (platform == "" || key.KeyAllowsProtocol(platform)) {
 				model.APIKey = key.Value
 				return nil
 			}
 		}
-		return fmt.Errorf("模型源 %q 的所有 key 都无权服务模型 %q（按 key 拉取分组）", source.Name, model.Name)
+		return fmt.Errorf("模型源 %q 的所有 key 都无权服务模型 %q（按 key 拉取分组或协议限定）", source.Name, model.Name)
 	}
 	return fmt.Errorf("model source %q is unavailable", model.SourceID)
 }

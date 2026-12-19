@@ -362,13 +362,14 @@ type gatewayConversionPlans struct {
 }
 
 type gatewayCandidateCacheKey struct {
-	viewSeq   uint64
-	sourceID  string
-	modelID   string
-	baseURL   string
-	apiKey    [16]byte
-	transport protocol.Transport
-	kind      string
+	viewSeq    uint64
+	sourceID   string
+	modelID    string
+	protocolID string
+	baseURL    string
+	apiKey     [16]byte
+	transport  protocol.Transport
+	kind       string
 }
 
 // Candidate and context entries are keyed per registry publication. Cap them so
@@ -457,14 +458,19 @@ func (snapshot *gatewayConversionSnapshot) cachedCandidate(view protocol.Registr
 	if view.PublicationSequence() == 0 {
 		return makeGatewayCandidate(view, snapshot.bindings, model, transport, kind)
 	}
+	protocolID := model.ProtocolID
+	if protocolID == "" {
+		protocolID, _ = storage.ProtocolIDFromPlatform(model.Platform)
+	}
 	key := gatewayCandidateCacheKey{
-		viewSeq:   view.PublicationSequence(),
-		sourceID:  model.SourceID,
-		modelID:   model.ID,
-		baseURL:   model.BaseURL,
-		apiKey:    credentialDigest(model.APIKey),
-		transport: transport,
-		kind:      kind,
+		viewSeq:    view.PublicationSequence(),
+		sourceID:   model.SourceID,
+		modelID:    model.ID,
+		protocolID: protocolID,
+		baseURL:    model.BaseURL,
+		apiKey:     credentialDigest(model.APIKey),
+		transport:  transport,
+		kind:       kind,
 	}
 	if current := snapshot.readCandidates.Load(); current != nil {
 		if entry, ok := (*current)[key]; ok {

@@ -213,22 +213,39 @@ type ModelGroupConfig struct {
 	ToolsCapable          *bool      `json:"toolsCapable,omitempty"`
 }
 
+// ProtocolEndpointRef 描述模型所属源的一项已启用上游协议及其生效 BaseURL。
+type ProtocolEndpointRef struct {
+	Platform   string `json:"platform"`
+	ProtocolID string `json:"protocolId"`
+	BaseURL    string `json:"baseUrl"`
+}
+
+// KeyCredentialRef 描述对当前模型放行的单条上游 API Key 及其协议白名单。
+// Protocols 为空表示允许该源的全部已启用协议。
+type KeyCredentialRef struct {
+	Value     string   `json:"value"`
+	Protocols []string `json:"protocols,omitempty"`
+}
+
 type ModelRef struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	BaseURL  string `json:"baseUrl"`
 	APIKey   string `json:"apiKey,omitempty"`
 	Platform string `json:"platform"`
+	// ProtocolID 是候选展开后锁定的上游协议 ID，用于精准定位多协议源的绑定与候选缓存。
+	ProtocolID string `json:"protocolId,omitempty"`
 	// 模型级能力（来自模型表，目录回填/用户编辑）：用于组内候选软过滤——
 	// 请求携带多模态输入或工具时优先选择声明支持的候选，不参与硬拒绝。
 	VisionCapable bool `json:"visionCapable,omitempty"`
 	ToolsCapable  bool `json:"toolsCapable,omitempty"`
-	// 多 Key（方向6）：所属源的有效 key 列表与调度策略。非空时由
-	// expandCandidatesByKeyStrategy 在请求时为每次尝试选定实际使用的 key
-	// （写入克隆后的 APIKey），APIKey 保留为单 key 回退值。
-	APIKeys     []string `json:"apiKeys,omitempty"`
-	KeyStrategy string   `json:"keyStrategy,omitempty"`
-	SourceID    string   `json:"sourceId,omitempty"`
+	// 多 Key：所属源的有效 key 列表与调度策略。非空时由调度器展开为具体尝试候选。
+	APIKeys           []string              `json:"apiKeys,omitempty"`
+	KeyCredentials    []KeyCredentialRef    `json:"keyCredentials,omitempty"`
+	KeyStrategy       string                `json:"keyStrategy,omitempty"`
+	ProtocolStrategy  string                `json:"protocolStrategy,omitempty"`
+	ProtocolEndpoints []ProtocolEndpointRef `json:"protocolEndpoints,omitempty"`
+	SourceID          string                `json:"sourceId,omitempty"`
 	// CacheSynthesis 来自源级开关：目标声明 cache.breakpoints 且调用方未打满
 	// 上限时，透传前补结构断点。默认关闭，不改变既有请求体。
 	CacheSynthesis bool `json:"cacheSynthesis,omitempty"`

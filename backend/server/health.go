@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/elysia-api/backend/config"
+	"github.com/elysia-api/backend/internal/routing"
 	"github.com/elysia-api/backend/protocol"
 	"github.com/elysia-api/backend/storage"
 )
@@ -53,13 +54,36 @@ func (s *Server) prepareHealthProbe(ctx context.Context, model storage.Model) (g
 	if err != nil {
 		return gatewayCandidate{}, nil, err
 	}
-	ref := config.ModelRef{ID: model.ID, Name: model.Name, SourceID: model.SourceID, BaseURL: model.BaseURL, APIKey: model.APIKey}
+	refs := []config.ModelRef{{
+		ID:       model.ID,
+		Name:     model.Name,
+		SourceID: model.SourceID,
+		BaseURL:  model.BaseURL,
+		APIKey:   model.APIKey,
+		Platform: model.Platform,
+	}}
+	if source, found, findErr := s.findSourceByID(ctx, model.SourceID); findErr == nil && found {
+		if resolved, ok := routing.IndexSources([]storage.ModelSource{source}).Resolve(model); ok {
+			if expanded := s.scheduler.ExpandProtocolAndKeys([]config.ModelRef{resolved}, "", bindings); len(expanded) > 0 {
+				refs = expanded
+			}
+		}
+	}
 	view := service.View()
 	var candidate gatewayCandidate
 	var failure *protocol.ConversionError
-	for _, transport := range []protocol.Transport{protocol.HTTPJSON, protocol.SSE, protocol.NDJSON} {
-		candidate, failure = makeGatewayCandidate(view, bindings, ref, transport, "generate")
-		if failure == nil {
+	for _, ref := range refs {
+		for _, transport := range []protocol.Transport{protocol.HTTPJSON, protocol.SSE, protocol.NDJSON} {
+			cand, candErr := makeGatewayCandidate(view, bindings, ref, transport, "generate")
+			if candErr == nil && cand.operation.Kind == "generate" {
+				candidate, failure = cand, nil
+				break
+			}
+			if failure == nil {
+				candidate, failure = cand, candErr
+			}
+		}
+		if failure == nil && candidate.operation.Kind == "generate" {
 			break
 		}
 	}

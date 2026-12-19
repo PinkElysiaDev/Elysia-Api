@@ -55,9 +55,16 @@ func resolveGatewayConversion(policies []storage.ConversionPolicyRecord, binding
 			layers = append(layers, p.Policy)
 		}
 	}
+	targetProtocolID := upstream.Identity().DefinitionID
 	for _, kind := range []string{"source", "model"} {
 		for _, b := range bindings {
-			if b.Kind != kind || b.SourceID != model.SourceID || (kind == "model" && b.ModelID != model.ID) || b.Conversion == nil {
+			if b.Kind != kind || b.SourceID != model.SourceID || b.Conversion == nil {
+				continue
+			}
+			if kind == "model" && b.ModelID != model.ID {
+				continue
+			}
+			if kind == "source" && b.Binding.ProtocolID != "" && b.Binding.ProtocolID != targetProtocolID {
 				continue
 			}
 			selection := b.Conversion
