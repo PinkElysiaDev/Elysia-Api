@@ -68,8 +68,8 @@ export async function configureAuditSource(admin, source, contract) {
   await admin('model-sources', source)
   const binding = { protocolId: contract.id, revisionHash: contract.revision, capabilities: contract.capabilities, transports: [...new Set(operations.map(operation => operation.transport))].sort() }
   await admin('protocols/bindings', { kind: 'source', sourceId: source.id, binding }, 'PUT')
-  const stored = (await admin('protocols/bindings')).filter(entry => entry.kind === 'source' && entry.sourceId === source.id)
-  assert.equal(stored.length, 1, `Missing unique source binding: ${source.id}`)
+  const stored = (await admin('protocols/bindings')).filter(entry => entry.kind === 'source' && entry.sourceId === source.id && entry.binding?.protocolId === contract.id)
+  assert.equal(stored.length, 1, `Missing unique source binding: ${source.id}/${contract.id}`)
   assert.ok(!stored[0].unbound, `Source remains unbound: ${source.id}`)
   assert.deepEqual(stored[0].binding, binding, `Persisted binding differs: ${source.id}`)
   assert.ok(stored[0].combinations?.length && stored[0].combinations.every(report => report.kind === 'offline' && report.targetHash === contract.revision && report.targetSamplesHash === contract.samplesHash && report.compilerVersion === contract.compiler), `Stale combination evidence: ${source.id}`)

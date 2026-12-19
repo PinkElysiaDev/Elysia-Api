@@ -409,16 +409,19 @@ func sourceCommands() []*cliCommand {
 			handler: func(s *Server) CLIHandler { return &listSourcesTool{server: s} },
 			mapper:  func(inv *cliInvocation) (map[string]any, error) { return map[string]any{}, nil }},
 		&cliCommand{group: "source", name: "create", summary: "创建模型源（受权限策略控制）",
-			usage:   "elysia source create --name <名> --base-url <URL> [--platform custom:<id>] [--api-key <key>] [--auto-fetch] [--manual-models a,b] [--fetch-base-url <URL>]",
-			example: `elysia source create --name 主源 --base-url https://api.example.com --api-key sk-xxx`,
+			usage:   "elysia source create --name <名> --base-url <URL> [--platform custom:<id>] [--protocols custom:a,custom:b] [--protocol-strategy native-first|priority] [--api-key <key>] [--auto-fetch] [--manual-models a,b] [--fetch-base-url <URL>] [--fetch-urls url1,url2]",
+			example: `elysia source create --name 主源 --base-url https://api.example.com --protocols custom:openai-chat-completions,custom:anthropic-messages --api-key sk-xxx`,
 			flags: []cliFlagSpec{
 				{"name", "源名称（显示用）", false, false},
-				{"base-url", "上游 baseUrl（http/https）", false, false},
-				{"platform", "custom:<协议ID>（默认 custom:openai-chat-completions）", false, false},
+				{"base-url", "上游主 baseUrl（http/https；以 / 结尾时不拼接协议路径）", false, false},
+				{"platform", "单协议快捷项 custom:<协议ID>（默认 custom:openai-chat-completions）", false, false},
+				{"protocols", "多协议列表（逗号分隔，可写 custom:<id> 或 custom:<id>=<覆写baseUrl>）", false, true},
+				{"protocol-strategy", "多协议路由策略：native-first（默认）或 priority", false, false},
 				{"api-key", "API key（加密存储）", false, false},
 				{"auto-fetch", "标记为自动源（创建后如需上游实时模型列表，执行 elysia source refresh）", true, false},
 				{"manual-models", "手动模型名列表（逗号分隔）", false, true},
-				{"fetch-base-url", "模型列表拉取地址（缺省同 base-url）", false, false},
+				{"fetch-base-url", "单模型列表拉取地址（缺省同 base-url）", false, false},
+				{"fetch-urls", "多模型列表拉取地址（逗号分隔，可写 custom:<id>=<URL> 或纯 URL；以 / 结尾时不拼接协议路径）", false, true},
 			},
 			handler: func(s *Server) CLIHandler { return &createSourceTool{server: s} },
 			mapper: func(inv *cliInvocation) (map[string]any, error) {
@@ -430,24 +433,30 @@ func sourceCommands() []*cliCommand {
 					return nil, err
 				}
 				inv.setStr(params, "platform", "platform")
+				inv.setList(params, "protocols", "protocols")
+				inv.setStr(params, "protocol-strategy", "protocolStrategy")
 				inv.setStr(params, "api-key", "apiKey")
 				inv.setBool(params, "auto-fetch", "autoFetchModels")
 				inv.setList(params, "manual-models", "manualModels")
 				inv.setStr(params, "fetch-base-url", "fetchBaseUrl")
+				inv.setList(params, "fetch-urls", "fetchUrls")
 				return params, nil
 			}},
 		&cliCommand{group: "source", name: "update", summary: "修改模型源（受权限策略控制；api-key 留空=保留）",
-			usage:   "elysia source update --source <id|名> [--enabled] [--name <名>] [--base-url <URL>] [--platform <平台>] [--api-key <新key>] [--auto-fetch[=false]] [--manual-models a,b]",
+			usage:   "elysia source update --source <id|名> [--enabled] [--name <名>] [--base-url <URL>] [--platform <平台>] [--protocols a,b] [--protocol-strategy native-first|priority] [--api-key <新key>] [--auto-fetch[=false]] [--manual-models a,b] [--fetch-urls url1,url2]",
 			example: `elysia source update --source 主源 --enabled=false`,
 			flags: []cliFlagSpec{
 				{"source", "源 id 或名称", false, false},
 				{"enabled", "启停", true, false},
 				{"name", "改名", false, false},
-				{"base-url", "换 baseUrl", false, false},
-				{"platform", "换平台", false, false},
+				{"base-url", "换主 baseUrl", false, false},
+				{"platform", "换单协议平台", false, false},
+				{"protocols", "整体替换多协议列表（逗号分隔，支持 custom:<id>=<覆写baseUrl>）", false, true},
+				{"protocol-strategy", "多协议路由策略：native-first 或 priority", false, false},
 				{"api-key", "新 API key（留空=保留原值）", false, false},
 				{"auto-fetch", "自动源标记开关", true, false},
 				{"manual-models", "整体替换手动模型列表", false, true},
+				{"fetch-urls", "整体替换自定义模型拉取地址列表", false, true},
 			},
 			handler: func(s *Server) CLIHandler { return &updateSourceTool{server: s} },
 			mapper: func(inv *cliInvocation) (map[string]any, error) {
@@ -459,9 +468,12 @@ func sourceCommands() []*cliCommand {
 				inv.setStr(params, "name", "name")
 				inv.setStr(params, "base-url", "baseUrl")
 				inv.setStr(params, "platform", "platform")
+				inv.setList(params, "protocols", "protocols")
+				inv.setStr(params, "protocol-strategy", "protocolStrategy")
 				inv.setStr(params, "api-key", "apiKey")
 				inv.setBool(params, "auto-fetch", "autoFetchModels")
 				inv.setList(params, "manual-models", "manualModels")
+				inv.setList(params, "fetch-urls", "fetchUrls")
 				return params, nil
 			}},
 		&cliCommand{group: "source", name: "delete", summary: "删除模型源（不可逆，受权限策略控制；级联删模型与组引用）",

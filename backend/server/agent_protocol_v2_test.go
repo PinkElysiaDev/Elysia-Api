@@ -382,8 +382,10 @@ func TestAgentUsesBoundCustomProtocolAndRejectsToolMismatch(t *testing.T) {
 	if err := s.store.ReplaceSourceModels(t.Context(), sources[0], []storage.Model{{ID: "fake-model", Name: "fake-model", BaseURL: provider.URL, ToolsCapable: true, Enabled: true, Available: true}}); err != nil {
 		t.Fatal(err)
 	}
-	binding := makeProtocolBinding(storage.BindingKey{Kind: "source", SourceID: "s1"}, compiled)
-	if err := s.store.SaveProtocolBinding(t.Context(), binding); err != nil {
+	sources[0].Platform = "custom:" + compiled.Identity().DefinitionID
+	sources[0].Protocols = nil
+	binding := makeProtocolBinding(storage.BindingKey{Kind: "source", SourceID: "s1", ProtocolID: compiled.Identity().DefinitionID}, compiled)
+	if err := s.store.SaveBoundSource(t.Context(), storage.BoundSourceUpdate{Source: sources[0], Bindings: []storage.ProtocolBinding{binding}}); err != nil {
 		t.Fatal(err)
 	}
 	input := agent.CallRequest{Model: "fake-model", ModelSourceID: "s1", Content: []protocol.Node{{Kind: protocol.MessageNode, Role: protocol.StringValue("user"), Children: []protocol.Node{{Kind: protocol.TextNode, Payload: protocol.StringValue("hello")}}}}, Tools: []protocol.Tool{{Kind: protocol.FunctionTool, Name: protocol.StringValue("lookup"), InputSchema: mustProtocolValue(t, `{"type":"object"}`)}}}

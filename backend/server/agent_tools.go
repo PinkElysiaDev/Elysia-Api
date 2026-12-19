@@ -460,12 +460,15 @@ func agentManualModels(source storage.ModelSource, names []string) []storage.Mod
 func agentSourceView(source storage.ModelSource, modelCount int) map[string]any {
 	return map[string]any{
 		"id": source.ID, "name": source.Name, "baseUrl": source.BaseURL,
-		"platform": source.Platform, "enabled": source.Enabled,
-		"autoFetchModels": source.AutoFetchModels,
-		"keyStrategy":     source.KeyStrategy,
-		"apiKeyMasked":    maskSecret(source.APIKey),
-		"keyCount":        len(source.APIKeys),
-		"modelCount":      modelCount,
+		"platform": source.Platform, "protocols": source.EffectiveProtocols(),
+		"protocolStrategy": source.EffectiveProtocolStrategy(),
+		"fetchEndpoints":   source.FetchEndpoints,
+		"enabled":          source.Enabled,
+		"autoFetchModels":  source.AutoFetchModels,
+		"keyStrategy":      source.KeyStrategy,
+		"apiKeyMasked":     maskSecret(source.APIKey),
+		"keyCount":         len(source.APIKeys),
+		"modelCount":       modelCount,
 	}
 }
 
@@ -760,19 +763,75 @@ func (t *createSourceTool) Description() string {
 		"手动模型用手动列表或 manualModels。创建前先向用户确认 baseUrl、平台与密钥来源。"
 }
 
+func parseAgentSourceProtocols(raw json.RawMessage) ([]storage.SourceProtocol, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var objects []storage.SourceProtocol
+	if err := sonic.ConfigStd.Unmarshal(raw, &objects); err == nil {
+		return objects, nil
+	}
+	var specs []string
+	if err := sonic.ConfigStd.Unmarshal(raw, &specs); err != nil {
+		return nil, fmt.Errorf("protocols must be an array of strings or {platform, baseUrl} objects")
+	}
+	result := make([]storage.SourceProtocol, 0, len(specs))
+	for _, spec := range specs {
+		spec = strings.TrimSpace(spec)
+		if spec == "" {
+			continue
+		}
+		platform, baseURL, hasOverride := strings.Cut(spec, "=")
+		entry := storage.SourceProtocol{Platform: strings.TrimSpace(platform)}
+		if hasOverride {
+			entry.BaseURL = strings.TrimSpace(baseURL)
+		}
+		result = append(result, entry)
+	}
+	return result, nil
+}
+
+func parseAgentFetchURLs(urls []string, defaultPlatform string) []storage.SourceFetchEndpoint {
+	endpoints := make([]storage.SourceFetchEndpoint, 0, len(urls))
+	for i, raw := range urls {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		platform := defaultPlatform
+		targetURL := raw
+		if prefix, rest, hasSep := strings.Cut(raw, "="); hasSep && strings.HasPrefix(strings.ToLower(strings.TrimSpace(prefix)), "custom:") {
+			platform = strings.TrimSpace(prefix)
+			targetURL = strings.TrimSpace(rest)
+		}
+		endpoints = append(endpoints, storage.SourceFetchEndpoint{
+			ID:       fmt.Sprintf("fetch-%d", i+1),
+			Platform: platform,
+			URL:      targetURL,
+			Enabled:  true,
+		})
+	}
+	return endpoints
+}
+
 func (t *createSourceTool) Execute(ctx context.Context, tctx CLIContext, args json.RawMessage) CLIResult {
 	store, unavailableResult := toolStore(t.server)
 	if store == nil {
 		return unavailableResult
 	}
 	var params struct {
-		Name            string   `json:"name"`
-		BaseURL         string   `json:"baseUrl"`
-		Platform        string   `json:"platform"`
-		APIKey          string   `json:"apiKey"`
-		AutoFetchModels *bool    `json:"autoFetchModels"`
-		ManualModels    []string `json:"manualModels"`
-		FetchBaseURL    string   `json:"fetchBaseUrl"`
+		Name             string                        `json:"name"`
+		BaseURL          string                        `json:"baseUrl"`
+		Platform         string                        `json:"platform"`
+		Protocols        json.RawMessage               `json:"protocols"`
+		ProtocolStrategy string                        `json:"protocolStrategy"`
+		APIKey           string                        `json:"apiKey"`
+		APIKeys          []storage.SourceAPIKey        `json:"apiKeys"`
+		AutoFetchModels  *bool                         `json:"autoFetchModels"`
+		ManualModels     []string                      `json:"manualModels"`
+		FetchBaseURL     string                        `json:"fetchBaseUrl"`
+		FetchURLs        []string                      `json:"fetchUrls"`
+		FetchEndpoints   []storage.SourceFetchEndpoint `json:"fetchEndpoints"`
 	}
 	if badRequest, ok := decodeCLIArgs(args, &params); !ok {
 		return badRequest
@@ -780,17 +839,22 @@ func (t *createSourceTool) Execute(ctx context.Context, tctx CLIContext, args js
 	if strings.TrimSpace(params.Name) == "" || strings.TrimSpace(params.BaseURL) == "" {
 		return CLIError("name 与 baseUrl 必填", "missing_fields")
 	}
+	protocols, err := parseAgentSourceProtocols(params.Protocols)
+	if err != nil {
+		return CLIError(err.Error(), "invalid_protocols")
+	}
 	platform := strings.TrimSpace(params.Platform)
-	if platform == "" {
+	if len(protocols) == 0 && platform == "" {
 		platform = "custom:" + protocol.PresetChatCompletionsID
 	}
 	item := storage.ModelSource{
 		ID: slugID(params.Name), Name: strings.TrimSpace(params.Name),
 		BaseURL: strings.TrimSpace(params.BaseURL), APIKey: params.APIKey,
-		Platform: platform, Enabled: true,
+		APIKeys: params.APIKeys, Platform: platform, Protocols: protocols,
+		ProtocolStrategy: storage.SourceProtocolStrategy(strings.TrimSpace(params.ProtocolStrategy)),
+		FetchEndpoints:   params.FetchEndpoints,
+		Enabled:          true,
 	}
-	// slugID 撞 id 即静默覆盖既有源（UpsertSource 是纯 upsert，连 API key 一起
-	// 换掉）——「创建」审批卡实际产生破坏性修改。重名直接拒绝，改走 update。
 	if existing, found, err := findCLISource(ctx, store, item.ID); err != nil {
 		return CLIError(err.Error(), "read_failed")
 	} else if found {
@@ -803,6 +867,10 @@ func (t *createSourceTool) Execute(ctx context.Context, tctx CLIContext, args js
 	}
 	if strings.TrimSpace(params.FetchBaseURL) != "" {
 		item.FetchBaseURL = strings.TrimSpace(params.FetchBaseURL)
+	}
+	if len(item.FetchEndpoints) == 0 && len(params.FetchURLs) > 0 {
+		item.Normalize()
+		item.FetchEndpoints = parseAgentFetchURLs(params.FetchURLs, item.Platform)
 	}
 	if err := t.server.validateAgentSource(ctx, &item, nil); err != nil {
 		return CLIError("校验失败: "+err.Error(), "validation_failed")
@@ -842,8 +910,8 @@ func (t *updateSourceTool) Name() string      { return agentToolUpdateSource }
 func (t *updateSourceTool) CLIEffect() string { return CLIEffectWrite }
 
 func (t *updateSourceTool) Description() string {
-	return "修改已有模型源（受服务端权限与业务策略控制）：启停、改名、换 baseUrl/平台、更换 API key（留空=保留原 key）、" +
-		"调整自动拉取或手动模型列表。source 用源 id 或名称指定。"
+	return "修改已有模型源（受服务端权限与业务策略控制）：启停、改名、换 baseUrl/多协议/路由策略、更换 API key（留空=保留原 key）、" +
+		"调整自动拉取、多拉取地址或手动模型列表。source 用源 id 或名称指定。"
 }
 
 func (t *updateSourceTool) Execute(ctx context.Context, tctx CLIContext, args json.RawMessage) CLIResult {
@@ -852,14 +920,19 @@ func (t *updateSourceTool) Execute(ctx context.Context, tctx CLIContext, args js
 		return unavailableResult
 	}
 	var params struct {
-		Source          string   `json:"source"`
-		Enabled         *bool    `json:"enabled"`
-		Name            string   `json:"name"`
-		BaseURL         string   `json:"baseUrl"`
-		Platform        string   `json:"platform"`
-		APIKey          string   `json:"apiKey"`
-		AutoFetchModels *bool    `json:"autoFetchModels"`
-		ManualModels    []string `json:"manualModels"`
+		Source           string                         `json:"source"`
+		Enabled          *bool                          `json:"enabled"`
+		Name             string                         `json:"name"`
+		BaseURL          string                         `json:"baseUrl"`
+		Platform         string                         `json:"platform"`
+		Protocols        json.RawMessage                `json:"protocols"`
+		ProtocolStrategy string                         `json:"protocolStrategy"`
+		APIKey           string                         `json:"apiKey"`
+		APIKeys          []storage.SourceAPIKey         `json:"apiKeys"`
+		AutoFetchModels  *bool                          `json:"autoFetchModels"`
+		ManualModels     []string                       `json:"manualModels"`
+		FetchURLs        []string                       `json:"fetchUrls"`
+		FetchEndpoints   *[]storage.SourceFetchEndpoint `json:"fetchEndpoints"`
 	}
 	if badRequest, ok := decodeCLIArgs(args, &params); !ok {
 		return badRequest
@@ -878,14 +951,34 @@ func (t *updateSourceTool) Execute(ctx context.Context, tctx CLIContext, args js
 	if strings.TrimSpace(params.BaseURL) != "" {
 		item.BaseURL = strings.TrimSpace(params.BaseURL)
 	}
-	if strings.TrimSpace(params.Platform) != "" {
+	if len(params.Protocols) > 0 && string(params.Protocols) != "null" {
+		protocols, err := parseAgentSourceProtocols(params.Protocols)
+		if err != nil {
+			return CLIError(err.Error(), "invalid_protocols")
+		}
+		item.Protocols = protocols
+		item.Platform = ""
+	} else if strings.TrimSpace(params.Platform) != "" {
 		item.Platform = strings.TrimSpace(params.Platform)
+		item.Protocols = []storage.SourceProtocol{{Platform: item.Platform}}
+	}
+	if strings.TrimSpace(params.ProtocolStrategy) != "" {
+		item.ProtocolStrategy = storage.SourceProtocolStrategy(strings.TrimSpace(params.ProtocolStrategy))
+	}
+	if len(params.APIKeys) > 0 {
+		item.APIKeys = params.APIKeys
 	}
 	if strings.TrimSpace(params.APIKey) != "" {
 		item.APIKey = params.APIKey
 	}
 	if params.AutoFetchModels != nil {
 		item.AutoFetchModels = *params.AutoFetchModels
+	}
+	if params.FetchEndpoints != nil {
+		item.FetchEndpoints = *params.FetchEndpoints
+	} else if params.FetchURLs != nil {
+		item.Normalize()
+		item.FetchEndpoints = parseAgentFetchURLs(params.FetchURLs, item.Platform)
 	}
 	if err := t.server.validateAgentSource(ctx, &item, &existing); err != nil {
 		return CLIError("校验失败: "+err.Error(), "validation_failed")
@@ -970,7 +1063,11 @@ func (t *refreshSourceTool) Execute(ctx context.Context, tctx CLIContext, args j
 	if err != nil {
 		return CLIResult{OK: false, Summary: "拉取失败: " + err.Error(), Data: map[string]any{"error": err.Error(), "summary": summary}}
 	}
-	return CLIResult{OK: true, Summary: fmt.Sprintf("拉取完成，共 %d 个模型", summary.Count), Data: summary}
+	msg := fmt.Sprintf("拉取完成，共 %d 个模型", summary.Count)
+	if len(summary.Warnings) > 0 {
+		msg = fmt.Sprintf("拉取部分完成，共 %d 个模型（告警：%s）", summary.Count, strings.Join(summary.Warnings, "；"))
+	}
+	return CLIResult{OK: true, Summary: msg, Data: summary}
 }
 
 // ---- delete_model_source（门控 delete）----
