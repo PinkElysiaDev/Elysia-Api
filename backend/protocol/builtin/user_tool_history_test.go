@@ -1,91 +1,163 @@
 package builtin_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 
 	p "github.com/elysia-api/backend/protocol"
 )
 
-func convertRequestForTest(t *testing.T, ingress, upstream *p.Compiled, raw []byte, mode string, disableRuleID string) ([]byte, []p.ConversionIssue, error) {
+const (
+	testModeCompatible = "compatible"
+	opGenerate         = "generate"
+	opCountTokens      = "count_tokens"
+
+	ruleToolResults = "tool-results"
+
+	testProviderGoogle = "google"
+	testAccountID      = "test-account"
+	testModelGemini25  = "gemini-2.5-pro"
+
+	testOperationID = "user-tool-history-test"
+	testStartedAt   = 1
+)
+
+type requestConversionTestOptions struct {
+	mode          string
+	disableRuleID string
+	scope         p.Scope
+	model         string
+	operationName string
+}
+
+func compactJSONForTest(t *testing.T, payloadJSON []byte) string {
+	t.Helper()
+	var compacted bytes.Buffer
+	if err := json.Compact(&compacted, payloadJSON); err != nil {
+		t.Fatalf("compact JSON %q: %v", string(payloadJSON), err)
+	}
+	return compacted.String()
+}
+
+func convertRequestForTest(t *testing.T, ingress, upstream *p.Compiled, requestJSON []byte, mode string, disableRuleID string) ([]byte, []p.ConversionIssue, error) {
+	t.Helper()
+	return convertRequestWithOptionsForTest(t, ingress, upstream, requestJSON, requestConversionTestOptions{
+		mode:          mode,
+		disableRuleID: disableRuleID,
+	})
+}
+
+func convertRequestWithOptionsForTest(t *testing.T, ingress, upstream *p.Compiled, requestJSON []byte, opts requestConversionTestOptions) ([]byte, []p.ConversionIssue, error) {
 	t.Helper()
 	ctx := t.Context()
-	policy := p.DefaultConversionPolicy(ingress, upstream)
-	policy.Mode = mode
-	if disableRuleID != "" {
-		found := false
+	operationName := opts.operationName
+	if operationName == "" {
+		operationName = opGenerate
+	}
+	target := upstream
+	if operationName == opCountTokens {
+		countTarget, ok := upstream.TokenCountRequestProtocol(opCountTokens)
+		if !ok || countTarget == nil {
+			t.Fatalf("%s has no %s request codec", upstream.Identity().DefinitionID, opCountTokens)
+		}
+		target = countTarget
+	}
+	policy := p.DefaultConversionPolicy(ingress, target)
+	if opts.mode != "" {
+		policy.Mode = opts.mode
+	}
+	if opts.disableRuleID != "" {
+		isFound := false
 		for i := range policy.Rules {
-			if policy.Rules[i].ID == disableRuleID && policy.Rules[i].Phase == p.ConversionRequest {
+			if policy.Rules[i].ID == opts.disableRuleID && policy.Rules[i].Phase == p.ConversionRequest {
 				policy.Rules[i].Enabled = false
-				found = true
+				isFound = true
 			}
 		}
-		if !found {
-			t.Fatalf("default policy did not contain request rule %q", disableRuleID)
+		if !isFound {
+			t.Fatalf("default policy did not contain request rule %q", opts.disableRuleID)
 		}
 	}
-	conv, err := p.ResolveConversionForPair(ingress, upstream, policy)
+	conv, err := p.ResolveConversionForPair(ingress, target, policy)
 	if err != nil {
-		t.Fatalf("ResolveConversionForPair: %v", err)
+		t.Fatalf("ResolveConversionForPair(%s): %v", operationName, err)
 	}
-	options, err := (p.EvaluationContext{}).WithOperation("user-tool-history-test", 1)
+	scope := opts.scope
+	if opts.model != "" && scope.Model == "" {
+		scope.Model = opts.model
+	}
+	evalOptions, err := (p.EvaluationContext{Scope: scope}).WithOperation(testOperationID, testStartedAt)
 	if err != nil {
 		t.Fatalf("WithOperation: %v", err)
 	}
-	decoded, err := ingress.DecodeRequest(ctx, raw, options)
+	decoded, err := ingress.DecodeRequest(ctx, requestJSON, evalOptions)
 	if err != nil {
 		t.Fatalf("DecodeRequest: %v", err)
+	}
+	if opts.model != "" {
+		decoded.Model = p.StringValue(opts.model)
 	}
 	sink := &p.DiagnosticSink{}
 	route := (p.ConversionContext{
 		Source:    ingress.Identity(),
-		Target:    upstream.Identity(),
-		Operation: "generate",
+		Target:    target.Identity(),
+		Model:     opts.model,
+		Operation: operationName,
 		Transport: p.HTTPJSON,
-	}).WithOperation(options)
+	}).WithOperation(evalOptions)
 	converted, err := conv.Request(ctx, decoded, route, sink)
 	if err != nil {
 		return nil, sink.Issues(), err
 	}
-	encoded, err := upstream.EncodeRequest(ctx, converted, options)
+	encoded, err := target.EncodeRequest(ctx, converted, evalOptions)
 	if err != nil {
 		return nil, sink.Issues(), err
 	}
 	return encoded, sink.Issues(), nil
 }
 
-func convertTokenCountRequestForTest(t *testing.T, ingress, upstream *p.Compiled, raw []byte) ([]byte, error) {
+func convertTokenCountRequestForTest(t *testing.T, ingress, upstream *p.Compiled, requestJSON []byte) ([]byte, error) {
 	t.Helper()
-	ctx := t.Context()
-	countTarget, ok := upstream.TokenCountRequestProtocol("count_tokens")
-	if !ok || countTarget == nil {
-		t.Fatalf("%s has no count_tokens request codec", upstream.Identity().DefinitionID)
+	encoded, _, err := convertRequestWithOptionsForTest(t, ingress, upstream, requestJSON, requestConversionTestOptions{
+		operationName: opCountTokens,
+	})
+	return encoded, err
+}
+
+func buildGeminiFunctionResponseRequest(responseJSON string) []byte {
+	return []byte(`{
+		"contents": [
+			{"role": "user", "parts": [{"text": "call"}]},
+			{"role": "model", "parts": [{"functionCall": {"id": "c1", "name": "f", "args": {}}}]},
+			{"role": "user", "parts": [{"functionResponse": {"id": "c1", "name": "f", "response": ` + responseJSON + `}}]}
+		],
+		"tools": [{"functionDeclarations": [{"name": "f", "parameters": {"type": "object", "properties": {}}}]}]
+	}`)
+}
+
+func decodeGeminiFunctionResponseJSON(t *testing.T, encodedJSON []byte, contentIndex, partIndex int) json.RawMessage {
+	t.Helper()
+	var wire struct {
+		Contents []struct {
+			Parts []struct {
+				FunctionResponse *struct {
+					Response json.RawMessage `json:"response"`
+				} `json:"functionResponse"`
+			} `json:"parts"`
+		} `json:"contents"`
 	}
-	policy := p.DefaultConversionPolicy(ingress, countTarget)
-	conv, err := p.ResolveConversionForPair(ingress, countTarget, policy)
-	if err != nil {
-		t.Fatalf("ResolveConversionForPair(count): %v", err)
+	if err := json.Unmarshal(encodedJSON, &wire); err != nil {
+		t.Fatalf("unmarshal gemini wire: %v", err)
 	}
-	options, err := (p.EvaluationContext{}).WithOperation("user-tool-history-count-test", 1)
-	if err != nil {
-		t.Fatalf("WithOperation: %v", err)
+	if contentIndex < 0 || contentIndex >= len(wire.Contents) {
+		t.Fatalf("gemini contents index %d out of bounds (len=%d): %s", contentIndex, len(wire.Contents), string(encodedJSON))
 	}
-	decoded, err := ingress.DecodeRequest(ctx, raw, options)
-	if err != nil {
-		t.Fatalf("DecodeRequest: %v", err)
+	parts := wire.Contents[contentIndex].Parts
+	if partIndex < 0 || partIndex >= len(parts) || parts[partIndex].FunctionResponse == nil {
+		t.Fatalf("gemini functionResponse missing at contents[%d].parts[%d]: %s", contentIndex, partIndex, string(encodedJSON))
 	}
-	sink := &p.DiagnosticSink{}
-	route := (p.ConversionContext{
-		Source:    ingress.Identity(),
-		Target:    countTarget.Identity(),
-		Operation: "count_tokens",
-		Transport: p.HTTPJSON,
-	}).WithOperation(options)
-	converted, err := conv.Request(ctx, decoded, route, sink)
-	if err != nil {
-		return nil, err
-	}
-	return countTarget.EncodeRequest(ctx, converted, options)
+	return parts[partIndex].FunctionResponse.Response
 }
 
 func TestUserAndToolResultHistoryGrouping(t *testing.T) {
@@ -408,6 +480,181 @@ func TestUserAndToolResultHistoryGrouping(t *testing.T) {
 		}
 		if len(gemWire.GenerateContentRequest.Contents) != 5 || len(gemWire.GenerateContentRequest.Contents[2].Parts) != 2 {
 			t.Fatalf("expected gemini count_tokens parallel tool_result turn to group into 5 contents with 2 parts, got %s", string(gemEncoded))
+		}
+	})
+}
+
+func TestGeminiToolResultPayloadsAndStatusPreservation(t *testing.T) {
+	gemini := compileBuiltinForTest(t, p.PresetGeminiID)
+	chat := compileBuiltinForTest(t, p.PresetChatCompletionsID)
+	anthropic := compileBuiltinForTest(t, p.PresetAnthropicID)
+
+	geminiScope := p.Scope{Provider: testProviderGoogle, Account: testAccountID, Model: testModelGemini25}
+	multiToolResultRequest := []byte(`{
+		"contents": [
+			{"role": "user", "parts": [{"text": "inspect workspace"}]},
+			{"role": "model", "parts": [
+				{"thoughtSignature": "sig-bash-1", "functionCall": {"id": "call_bash", "name": "bash", "args": {"command": "ls"}}},
+				{"thoughtSignature": "sig-read-2", "functionCall": {"id": "call_read", "name": "read", "args": {"path": "README.md"}}}
+			]},
+			{"role": "user", "parts": [
+				{"functionResponse": {"id": "call_bash", "name": "bash", "response": {"output": "README.md\n"}}},
+				{"functionResponse": {"id": "call_read", "name": "read", "response": {"output": "# Elysia"}}}
+			]}
+		],
+		"tools": [{
+			"functionDeclarations": [
+				{"name": "bash", "description": "run command", "parameters": {"type": "object", "properties": {"command": {"type": "string"}}}},
+				{"name": "read", "description": "read file", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}
+			]
+		}]
+	}`)
+
+	t.Run("multi_tool_output_preserved_gemini_to_gemini", func(t *testing.T) {
+		encoded, issues, err := convertRequestWithOptionsForTest(t, gemini, gemini, multiToolResultRequest, requestConversionTestOptions{
+			mode:  testModeCompatible,
+			scope: geminiScope,
+		})
+		if err != nil {
+			t.Fatalf("gemini -> gemini failed: %v", err)
+		}
+		if hasIssueRule(issues, ruleToolResults) {
+			t.Fatalf("unexpected %s degradation for native output envelope: %+v", ruleToolResults, issues)
+		}
+		var wire struct {
+			Contents []struct {
+				Parts []struct {
+					ThoughtSignature string `json:"thoughtSignature"`
+					FunctionResponse *struct {
+						ID       string         `json:"id"`
+						Response map[string]any `json:"response"`
+					} `json:"functionResponse"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatalf("unmarshal gemini wire: %v", err)
+		}
+		if len(wire.Contents) != 3 || len(wire.Contents[2].Parts) != 2 {
+			t.Fatalf("unexpected gemini contents: %s", string(encoded))
+		}
+		if wire.Contents[1].Parts[0].ThoughtSignature != "sig-bash-1" || wire.Contents[1].Parts[1].ThoughtSignature != "sig-read-2" {
+			t.Fatalf("thoughtSignature lost: %s", string(encoded))
+		}
+		first := wire.Contents[2].Parts[0].FunctionResponse
+		second := wire.Contents[2].Parts[1].FunctionResponse
+		if first == nil || first.Response["output"] != "README.md\n" || first.Response["result"] != nil {
+			t.Fatalf("first functionResponse mutated: %+v", first)
+		}
+		if second == nil || second.Response["output"] != "# Elysia" || second.Response["result"] != nil {
+			t.Fatalf("second functionResponse mutated: %+v", second)
+		}
+	})
+
+	t.Run("multi_tool_output_cross_protocol", func(t *testing.T) {
+		for _, targetCase := range []struct {
+			name   string
+			target *p.Compiled
+		}{
+			{name: "chat", target: chat},
+			{name: "anthropic", target: anthropic},
+		} {
+			t.Run(targetCase.name, func(t *testing.T) {
+				targetEncoded, _, err := convertRequestWithOptionsForTest(t, gemini, targetCase.target, multiToolResultRequest, requestConversionTestOptions{
+					mode:  testModeCompatible,
+					scope: geminiScope,
+				})
+				if err != nil {
+					t.Fatalf("gemini -> %s failed: %v", targetCase.name, err)
+				}
+				if !json.Valid(targetEncoded) {
+					t.Fatalf("invalid %s wire JSON: %s", targetCase.name, string(targetEncoded))
+				}
+			})
+		}
+	})
+
+	t.Run("scalar_and_array_output_encoded_without_pointer_error", func(t *testing.T) {
+		for _, scalarCase := range []struct {
+			name         string
+			responseJSON string
+		}{
+			{name: "number", responseJSON: `{"output":42}`},
+			{name: "bool", responseJSON: `{"output":true}`},
+			{name: "null", responseJSON: `{"output":null}`},
+			{name: "array", responseJSON: `{"output":[1,2]}`},
+		} {
+			t.Run(scalarCase.name, func(t *testing.T) {
+				requestJSON := buildGeminiFunctionResponseRequest(scalarCase.responseJSON)
+				encoded, issues, err := convertRequestForTest(t, gemini, gemini, requestJSON, testModeCompatible, "")
+				if err != nil {
+					t.Fatalf("gemini -> gemini (%s) failed: %v", scalarCase.name, err)
+				}
+				if hasIssueRule(issues, ruleToolResults) {
+					t.Fatalf("unexpected %s degradation for %s: %+v", ruleToolResults, scalarCase.name, issues)
+				}
+				got := compactJSONForTest(t, decodeGeminiFunctionResponseJSON(t, encoded, 2, 0))
+				if got != scalarCase.responseJSON {
+					t.Fatalf("response = %s, want %s", got, scalarCase.responseJSON)
+				}
+			})
+		}
+	})
+
+	t.Run("error_string_not_double_wrapped", func(t *testing.T) {
+		geminiEncoded, geminiIssues, err := convertRequestForTest(t, gemini, gemini, buildGeminiFunctionResponseRequest(`{"error":"boom"}`), testModeCompatible, "")
+		if err != nil {
+			t.Fatalf("gemini error -> gemini failed: %v", err)
+		}
+		if hasIssueRule(geminiIssues, ruleToolResults) {
+			t.Fatalf("unexpected %s degradation for gemini error: %+v", ruleToolResults, geminiIssues)
+		}
+		if got := compactJSONForTest(t, decodeGeminiFunctionResponseJSON(t, geminiEncoded, 2, 0)); got != `{"error":"boom"}` {
+			t.Fatalf("gemini error response = %s, want {\"error\":\"boom\"}", got)
+		}
+
+		anthropicErrorRequest := []byte(`{
+			"model": "claude-sonnet-4-5",
+			"max_tokens": 256,
+			"messages": [
+				{"role": "user", "content": "call"},
+				{"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "f", "input": {}}]},
+				{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "is_error": true, "content": "boom"}]}
+			],
+			"tools": [{"name": "f", "input_schema": {"type": "object", "properties": {}}}]
+		}`)
+		anthropicEncoded, anthropicIssues, err := convertRequestForTest(t, anthropic, gemini, anthropicErrorRequest, testModeCompatible, "")
+		if err != nil {
+			t.Fatalf("anthropic is_error -> gemini failed: %v", err)
+		}
+		if hasIssueRule(anthropicIssues, ruleToolResults) {
+			t.Fatalf("unexpected %s degradation for anthropic is_error: %+v", ruleToolResults, anthropicIssues)
+		}
+		if got := compactJSONForTest(t, decodeGeminiFunctionResponseJSON(t, anthropicEncoded, 2, 0)); got != `{"error":"boom"}` {
+			t.Fatalf("anthropic error response = %s, want {\"error\":\"boom\"}", got)
+		}
+	})
+
+	t.Run("plain_string_without_status_still_wraps_with_degradation", func(t *testing.T) {
+		chatPlainRequest := []byte(`{
+			"model": "m",
+			"max_completion_tokens": 256,
+			"messages": [
+				{"role": "user", "content": "call"},
+				{"role": "assistant", "content": null, "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
+				{"role": "tool", "tool_call_id": "c1", "content": "plain text"}
+			],
+			"tools": [{"type": "function", "function": {"name": "f", "parameters": {"type": "object", "properties": {}}}}]
+		}`)
+		encoded, issues, err := convertRequestForTest(t, chat, gemini, chatPlainRequest, testModeCompatible, "")
+		if err != nil {
+			t.Fatalf("chat plain string -> gemini failed: %v", err)
+		}
+		if !hasIssueRule(issues, ruleToolResults) {
+			t.Fatalf("expected %s degradation for plain string without status, got %+v", ruleToolResults, issues)
+		}
+		if got := compactJSONForTest(t, decodeGeminiFunctionResponseJSON(t, encoded, 2, 0)); got != `{"result":"plain text"}` {
+			t.Fatalf("plain string response = %s, want {\"result\":\"plain text\"}", got)
 		}
 	})
 }

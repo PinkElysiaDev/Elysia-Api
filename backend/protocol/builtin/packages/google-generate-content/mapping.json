@@ -1869,21 +1869,8 @@
                     },
                     {
                       "when": {
-                        "op": "equal",
-                        "items": [
-                          {
-                            "op": "type",
-                            "source": {
-                              "op": "read",
-                              "from": "input",
-                              "path": "/payload"
-                            }
-                          },
-                          {
-                            "op": "literal",
-                            "value": "string"
-                          }
-                        ]
+                        "op": "ref",
+                        "ref": "is-unwrapped-string-tool-result"
                       },
                       "set": {
                         "/payload": {
@@ -17507,6 +17494,84 @@
         }
       ]
     },
+    "is-unwrapped-string-tool-result": {
+      "op": "all",
+      "items": [
+        {
+          "op": "not",
+          "source": {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "input",
+              "path": "/status"
+            }
+          }
+        },
+        {
+          "op": "equal",
+          "items": [
+            {
+              "op": "type",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/payload"
+              }
+            },
+            {
+              "op": "literal",
+              "value": "string"
+            }
+          ]
+        }
+      ]
+    },
+    "should-wrap-tool-result-output": {
+      "op": "if",
+      "when": {
+        "op": "equal",
+        "items": [
+          {
+            "op": "type",
+            "source": {
+              "op": "read",
+              "from": "item",
+              "path": "/payload"
+            }
+          },
+          {
+            "op": "literal",
+            "value": "object"
+          }
+        ]
+      },
+      "then": {
+        "op": "any",
+        "items": [
+          {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "item",
+              "path": "/payload/error"
+            }
+          },
+          {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "item",
+              "path": "/payload/output"
+            }
+          }
+        ]
+      },
+      "otherwise": {
+        "op": "literal",
+        "value": true
+      }
+    },
     "encode-typed-part": {
       "op": "merge_deep",
       "items": [
@@ -17643,45 +17708,8 @@
                               "otherwise": {
                                 "op": "if",
                                 "when": {
-                                  "op": "any",
-                                  "items": [
-                                    {
-                                      "op": "exists",
-                                      "source": {
-                                        "op": "read",
-                                        "from": "item",
-                                        "path": "/payload/error"
-                                      }
-                                    },
-                                    {
-                                      "op": "exists",
-                                      "source": {
-                                        "op": "read",
-                                        "from": "item",
-                                        "path": "/payload/output"
-                                      }
-                                    },
-                                    {
-                                      "op": "not",
-                                      "source": {
-                                        "op": "equal",
-                                        "items": [
-                                          {
-                                            "op": "type",
-                                            "source": {
-                                              "op": "read",
-                                              "from": "item",
-                                              "path": "/payload"
-                                            }
-                                          },
-                                          {
-                                            "op": "literal",
-                                            "value": "object"
-                                          }
-                                        ]
-                                      }
-                                    }
-                                  ]
+                                  "op": "ref",
+                                  "ref": "should-wrap-tool-result-output"
                                 },
                                 "then": {
                                   "op": "object",
@@ -47506,21 +47534,8 @@
               },
               {
                 "when": {
-                  "op": "equal",
-                  "items": [
-                    {
-                      "op": "type",
-                      "source": {
-                        "op": "read",
-                        "from": "input",
-                        "path": "/payload"
-                      }
-                    },
-                    {
-                      "op": "literal",
-                      "value": "string"
-                    }
-                  ]
+                  "op": "ref",
+                  "ref": "is-unwrapped-string-tool-result"
                 },
                 "set": {
                   "/payload": {
