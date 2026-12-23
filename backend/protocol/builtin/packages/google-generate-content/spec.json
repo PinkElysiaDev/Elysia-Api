@@ -5190,11 +5190,47 @@
             "op": "all",
             "items": [
               {
-                "op": "present",
-                "source": {
-                  "op": "read",
-                  "from": "input",
-                  "path": "/generationConfig/thinkingConfig/thinkingLevel"
+                "op": "if",
+                "when": {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "type",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/generationConfig/thinkingConfig/thinkingLevel"
+                      }
+                    },
+                    {
+                      "op": "literal",
+                      "value": "string"
+                    }
+                  ]
+                },
+                "then": {
+                  "op": "not",
+                  "source": {
+                    "op": "equal",
+                    "items": [
+                      {
+                        "op": "lower",
+                        "source": {
+                          "op": "read",
+                          "from": "input",
+                          "path": "/generationConfig/thinkingConfig/thinkingLevel"
+                        }
+                      },
+                      {
+                        "op": "literal",
+                        "value": "thinking_level_unspecified"
+                      }
+                    ]
+                  }
+                },
+                "otherwise": {
+                  "op": "literal",
+                  "value": false
                 }
               },
               {
@@ -5256,7 +5292,13 @@
             "minimal",
             "low",
             "medium",
-            "high"
+            "high",
+            "MINIMAL",
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "THINKING_LEVEL_UNSPECIFIED",
+            "thinking_level_unspecified"
           ]
         },
         "code": "invalid_input",

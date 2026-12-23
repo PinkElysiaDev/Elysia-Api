@@ -3,6 +3,7 @@ package builtin_test
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	p "github.com/elysia-api/backend/protocol"
@@ -15,9 +16,13 @@ const (
 
 	ruleToolResults = "tool-results"
 
-	testProviderGoogle = "google"
-	testAccountID      = "test-account"
-	testModelGemini25  = "gemini-2.5-pro"
+	reasonInvalidThinkingLevel = "invalid thinking level"
+
+	testProviderGoogle   = "google"
+	testAccountID        = "test-account"
+	testModelGemini25    = "gemini-2.5-pro"
+	testModelGPT5        = "gpt-5"
+	testModelClaudeOpus4 = "claude-opus-4-6"
 
 	testOperationID = "user-tool-history-test"
 	testStartedAt   = 1
@@ -655,6 +660,148 @@ func TestGeminiToolResultPayloadsAndStatusPreservation(t *testing.T) {
 		}
 		if got := compactJSONForTest(t, decodeGeminiFunctionResponseJSON(t, encoded, 2, 0)); got != `{"result":"plain text"}` {
 			t.Fatalf("plain string response = %s, want {\"result\":\"plain text\"}", got)
+		}
+	})
+}
+
+func buildGeminiThinkingRequest(thinkingConfigJSON string) []byte {
+	return []byte(`{
+		"contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+		"generationConfig": {"thinkingConfig": ` + thinkingConfigJSON + `}
+	}`)
+}
+
+func TestGeminiThinkingLevelCaseAndUnspecified(t *testing.T) {
+	gemini := compileBuiltinForTest(t, p.PresetGeminiID)
+	chat := compileBuiltinForTest(t, p.PresetChatCompletionsID)
+	responses := compileBuiltinForTest(t, p.PresetResponsesID)
+	anthropic := compileBuiltinForTest(t, p.PresetAnthropicID)
+
+	t.Run("uppercase_levels_preserved_gemini_to_gemini", func(t *testing.T) {
+		for _, wireLevel := range []string{"MINIMAL", "LOW", "MEDIUM", "HIGH"} {
+			t.Run(wireLevel, func(t *testing.T) {
+				requestJSON := buildGeminiThinkingRequest(`{"thinkingLevel":"` + wireLevel + `"}`)
+				geminiEncoded, _, err := convertRequestForTest(t, gemini, gemini, requestJSON, testModeCompatible, "")
+				if err != nil {
+					t.Fatalf("gemini -> gemini (%s) failed: %v", wireLevel, err)
+				}
+				var wire struct {
+					GenerationConfig struct {
+						ThinkingConfig struct {
+							ThinkingLevel string `json:"thinkingLevel"`
+						} `json:"thinkingConfig"`
+					} `json:"generationConfig"`
+				}
+				if err := json.Unmarshal(geminiEncoded, &wire); err != nil {
+					t.Fatalf("unmarshal gemini wire: %v", err)
+				}
+				if wire.GenerationConfig.ThinkingConfig.ThinkingLevel != wireLevel {
+					t.Fatalf("gemini thinkingLevel = %q, want %q", wire.GenerationConfig.ThinkingConfig.ThinkingLevel, wireLevel)
+				}
+			})
+		}
+	})
+
+	t.Run("uppercase_high_maps_lowercase_cross_protocol", func(t *testing.T) {
+		requestJSON := buildGeminiThinkingRequest(`{"thinkingLevel":"HIGH"}`)
+
+		chatEncoded, chatIssues, err := convertRequestWithOptionsForTest(t, gemini, chat, requestJSON, requestConversionTestOptions{
+			mode:  testModeCompatible,
+			model: testModelGPT5,
+		})
+		if err != nil {
+			t.Fatalf("gemini -> chat failed: %v", err)
+		}
+		var chatWire struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+		}
+		if err := json.Unmarshal(chatEncoded, &chatWire); err != nil {
+			t.Fatalf("unmarshal chat wire: %v", err)
+		}
+		if chatWire.ReasoningEffort != "high" {
+			t.Fatalf("chat reasoning_effort = %q, want high (wire: %s, issues: %+v)", chatWire.ReasoningEffort, string(chatEncoded), chatIssues)
+		}
+
+		responsesEncoded, _, err := convertRequestWithOptionsForTest(t, gemini, responses, requestJSON, requestConversionTestOptions{
+			mode:  testModeCompatible,
+			model: testModelGPT5,
+		})
+		if err != nil {
+			t.Fatalf("gemini -> responses failed: %v", err)
+		}
+		var responsesWire struct {
+			Reasoning struct {
+				Effort string `json:"effort"`
+			} `json:"reasoning"`
+		}
+		if err := json.Unmarshal(responsesEncoded, &responsesWire); err != nil {
+			t.Fatalf("unmarshal responses wire: %v", err)
+		}
+		if responsesWire.Reasoning.Effort != "high" {
+			t.Fatalf("responses reasoning.effort = %q, want high (wire: %s)", responsesWire.Reasoning.Effort, string(responsesEncoded))
+		}
+
+		anthropicEncoded, _, err := convertRequestWithOptionsForTest(t, gemini, anthropic, requestJSON, requestConversionTestOptions{
+			mode:  testModeCompatible,
+			model: testModelClaudeOpus4,
+		})
+		if err != nil {
+			t.Fatalf("gemini -> anthropic failed: %v", err)
+		}
+		if !json.Valid(anthropicEncoded) {
+			t.Fatalf("invalid anthropic wire: %s", string(anthropicEncoded))
+		}
+	})
+
+	t.Run("unspecified_treated_as_unset_and_allows_thinkingBudget", func(t *testing.T) {
+		evalOptions, err := (p.EvaluationContext{}).WithOperation(testOperationID, testStartedAt)
+		if err != nil {
+			t.Fatalf("WithOperation: %v", err)
+		}
+		for _, levelCase := range []struct {
+			name              string
+			thinkingConfig    string
+			isReasoningNil    bool
+			hasExpectedBudget bool
+			expectedBudget    string
+		}{
+			{name: "alone", thinkingConfig: `{"thinkingLevel":"THINKING_LEVEL_UNSPECIFIED"}`, isReasoningNil: true},
+			{name: "lowercase_alone", thinkingConfig: `{"thinkingLevel":"thinking_level_unspecified"}`, isReasoningNil: true},
+			{name: "with_include_thoughts", thinkingConfig: `{"thinkingLevel":"THINKING_LEVEL_UNSPECIFIED","includeThoughts":true}`},
+			{name: "with_thinking_budget", thinkingConfig: `{"thinkingLevel":"THINKING_LEVEL_UNSPECIFIED","thinkingBudget":1024}`, hasExpectedBudget: true, expectedBudget: "1024"},
+		} {
+			t.Run(levelCase.name, func(t *testing.T) {
+				decoded, err := gemini.DecodeRequest(t.Context(), buildGeminiThinkingRequest(levelCase.thinkingConfig), evalOptions)
+				if err != nil {
+					t.Fatalf("DecodeRequest(%s) failed: %v", levelCase.thinkingConfig, err)
+				}
+				if levelCase.isReasoningNil {
+					if decoded.Reasoning != nil {
+						t.Fatalf("Reasoning = %+v, want nil", decoded.Reasoning)
+					}
+					return
+				}
+				if decoded.Reasoning == nil {
+					t.Fatalf("Reasoning = nil, want non-nil")
+				}
+				if decoded.Reasoning.Effort != (p.Value{}) {
+					t.Fatalf("Reasoning.Effort = %+v, want zero", decoded.Reasoning.Effort)
+				}
+				if levelCase.hasExpectedBudget && (decoded.Reasoning.Budget.IsZero() || decoded.Reasoning.Budget.JSONString() != levelCase.expectedBudget) {
+					t.Fatalf("Reasoning.Budget = %v, want %s", decoded.Reasoning.Budget, levelCase.expectedBudget)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid_level_still_rejected", func(t *testing.T) {
+		evalOptions, err := (p.EvaluationContext{}).WithOperation(testOperationID, testStartedAt)
+		if err != nil {
+			t.Fatalf("WithOperation: %v", err)
+		}
+		_, err = gemini.DecodeRequest(t.Context(), buildGeminiThinkingRequest(`{"thinkingLevel":"ULTRA"}`), evalOptions)
+		if err == nil || !strings.Contains(err.Error(), reasonInvalidThinkingLevel) {
+			t.Fatalf("DecodeRequest(ULTRA) err = %v, want containing %q", err, reasonInvalidThinkingLevel)
 		}
 	})
 }

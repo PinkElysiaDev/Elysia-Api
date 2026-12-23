@@ -8748,6 +8748,41 @@
         }
       }
     },
+    "has-specified-thinking-level": {
+      "op": "if",
+      "when": {
+        "op": "present",
+        "source": {
+          "op": "read",
+          "from": "input",
+          "path": "/generationConfig/thinkingConfig/thinkingLevel"
+        }
+      },
+      "then": {
+        "op": "not",
+        "source": {
+          "op": "equal",
+          "items": [
+            {
+              "op": "lower",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/generationConfig/thinkingConfig/thinkingLevel"
+              }
+            },
+            {
+              "op": "literal",
+              "value": "thinking_level_unspecified"
+            }
+          ]
+        }
+      },
+      "otherwise": {
+        "op": "literal",
+        "value": false
+      }
+    },
     "has-reasoning-controls": {
       "op": "if",
       "when": {
@@ -8771,12 +8806,8 @@
         "op": "any",
         "items": [
           {
-            "op": "exists",
-            "source": {
-              "op": "read",
-              "from": "input",
-              "path": "/generationConfig/thinkingConfig/thinkingLevel"
-            }
+            "op": "ref",
+            "ref": "has-specified-thinking-level"
           },
           {
             "op": "exists",
@@ -8869,12 +8900,8 @@
             "otherwise": {
               "op": "if",
               "when": {
-                "op": "present",
-                "source": {
-                  "op": "read",
-                  "from": "input",
-                  "path": "/generationConfig/thinkingConfig/thinkingLevel"
-                }
+                "op": "ref",
+                "ref": "has-specified-thinking-level"
               },
               "then": {
                 "op": "literal",
@@ -8883,19 +8910,25 @@
             }
           },
           "effort": {
-            "op": "read",
-            "from": "input",
-            "path": "/generationConfig/thinkingConfig/thinkingLevel"
-          },
-          "effortScope": {
             "op": "if",
             "when": {
-              "op": "present",
+              "op": "ref",
+              "ref": "has-specified-thinking-level"
+            },
+            "then": {
+              "op": "lower",
               "source": {
                 "op": "read",
                 "from": "input",
                 "path": "/generationConfig/thinkingConfig/thinkingLevel"
               }
+            }
+          },
+          "effortScope": {
+            "op": "if",
+            "when": {
+              "op": "ref",
+              "ref": "has-specified-thinking-level"
             },
             "then": {
               "op": "literal",
