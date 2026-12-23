@@ -5912,9 +5912,25 @@
                     "path": "/description"
                   },
                   "inputSchema": {
-                    "op": "read",
-                    "from": "item",
-                    "path": "/parameters"
+                    "op": "if",
+                    "when": {
+                      "op": "exists",
+                      "source": {
+                        "op": "read",
+                        "from": "item",
+                        "path": "/parameters"
+                      }
+                    },
+                    "then": {
+                      "op": "read",
+                      "from": "item",
+                      "path": "/parameters"
+                    },
+                    "otherwise": {
+                      "op": "read",
+                      "from": "item",
+                      "path": "/parametersJsonSchema"
+                    }
                   },
                   "options": {
                     "op": "merge",
@@ -5936,7 +5952,8 @@
                             "keys": [
                               "name",
                               "description",
-                              "parameters"
+                              "parameters",
+                              "parametersJsonSchema"
                             ],
                             "policy": "exclude"
                           },
@@ -6714,6 +6731,203 @@
         ]
       }
     },
+    "normalize-function-calling-mode": {
+      "op": "if",
+      "when": {
+        "op": "present",
+        "source": {
+          "op": "read",
+          "from": "input",
+          "path": "/toolConfig/functionCallingConfig/mode"
+        }
+      },
+      "then": {
+        "op": "lower",
+        "source": {
+          "op": "read",
+          "from": "input",
+          "path": "/toolConfig/functionCallingConfig/mode"
+        }
+      },
+      "otherwise": {
+        "op": "literal",
+        "value": ""
+      }
+    },
+    "decode-function-calling-choice": {
+      "op": "let",
+      "name": "mode",
+      "source": {
+        "op": "ref",
+        "ref": "normalize-function-calling-mode"
+      },
+      "body": {
+        "op": "let",
+        "name": "allowed-names",
+        "source": {
+          "op": "read",
+          "from": "input",
+          "path": "/toolConfig/functionCallingConfig/allowedFunctionNames"
+        },
+        "body": {
+          "op": "if",
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "read",
+                "from": "binding",
+                "name": "mode"
+              },
+              {
+                "op": "literal",
+                "value": "any"
+              }
+            ]
+          },
+          "then": {
+            "op": "if",
+            "when": {
+              "op": "if",
+              "when": {
+                "op": "present",
+                "source": {
+                  "op": "read",
+                  "from": "binding",
+                  "name": "allowed-names"
+                }
+              },
+              "then": {
+                "op": "equal",
+                "items": [
+                  {
+                    "op": "length",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "allowed-names"
+                    }
+                  },
+                  {
+                    "op": "literal",
+                    "value": 1
+                  }
+                ]
+              },
+              "otherwise": {
+                "op": "literal",
+                "value": false
+              }
+            },
+            "then": {
+              "op": "object",
+              "fields": {
+                "mode": {
+                  "op": "literal",
+                  "value": "function"
+                },
+                "name": {
+                  "op": "read",
+                  "from": "binding",
+                  "name": "allowed-names",
+                  "path": "/0"
+                }
+              }
+            },
+            "otherwise": {
+              "op": "object",
+              "fields": {
+                "mode": {
+                  "op": "literal",
+                  "value": "required"
+                },
+                "names": {
+                  "op": "read",
+                  "from": "binding",
+                  "name": "allowed-names"
+                }
+              }
+            }
+          },
+          "otherwise": {
+            "op": "if",
+            "when": {
+              "op": "any",
+              "items": [
+                {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "mode"
+                    },
+                    {
+                      "op": "literal",
+                      "value": ""
+                    }
+                  ]
+                },
+                {
+                  "op": "equal",
+                  "items": [
+                    {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "mode"
+                    },
+                    {
+                      "op": "literal",
+                      "value": "mode_unspecified"
+                    }
+                  ]
+                }
+              ]
+            },
+            "then": {
+              "op": "if",
+              "when": {
+                "op": "present",
+                "source": {
+                  "op": "read",
+                  "from": "binding",
+                  "name": "allowed-names"
+                }
+              },
+              "then": {
+                "op": "object",
+                "fields": {
+                  "mode": {
+                    "op": "literal",
+                    "value": "auto"
+                  },
+                  "names": {
+                    "op": "read",
+                    "from": "binding",
+                    "name": "allowed-names"
+                  }
+                }
+              }
+            },
+            "otherwise": {
+              "op": "object",
+              "fields": {
+                "mode": {
+                  "op": "read",
+                  "from": "binding",
+                  "name": "mode"
+                },
+                "names": {
+                  "op": "read",
+                  "from": "binding",
+                  "name": "allowed-names"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "decode-tool-choice": {
       "op": "if",
       "when": {
@@ -6747,101 +6961,16 @@
         "otherwise": {
           "op": "if",
           "when": {
-            "op": "all",
-            "items": [
-              {
-                "op": "equal",
-                "items": [
-                  {
-                    "op": "read",
-                    "from": "input",
-                    "path": "/toolConfig/functionCallingConfig/mode"
-                  },
-                  {
-                    "op": "literal",
-                    "value": "ANY"
-                  }
-                ]
-              },
-              {
-                "op": "if",
-                "when": {
-                  "op": "present",
-                  "source": {
-                    "op": "read",
-                    "from": "input",
-                    "path": "/toolConfig/functionCallingConfig/allowedFunctionNames"
-                  }
-                },
-                "then": {
-                  "op": "equal",
-                  "items": [
-                    {
-                      "op": "length",
-                      "source": {
-                        "op": "read",
-                        "from": "input",
-                        "path": "/toolConfig/functionCallingConfig/allowedFunctionNames"
-                      }
-                    },
-                    {
-                      "op": "literal",
-                      "value": 1
-                    }
-                  ]
-                },
-                "otherwise": {
-                  "op": "literal",
-                  "value": false
-                }
-              }
-            ]
+            "op": "present",
+            "source": {
+              "op": "read",
+              "from": "input",
+              "path": "/toolConfig/functionCallingConfig"
+            }
           },
           "then": {
-            "op": "object",
-            "fields": {
-              "mode": {
-                "op": "literal",
-                "value": "function"
-              },
-              "name": {
-                "op": "read",
-                "from": "input",
-                "path": "/toolConfig/functionCallingConfig/allowedFunctionNames/0"
-              }
-            }
-          },
-          "otherwise": {
-            "op": "object",
-            "fields": {
-              "mode": {
-                "op": "choose",
-                "source": {
-                  "op": "read",
-                  "from": "input",
-                  "path": "/toolConfig/functionCallingConfig/mode"
-                },
-                "cases": {
-                  "AUTO": {
-                    "op": "literal",
-                    "value": "auto"
-                  },
-                  "NONE": {
-                    "op": "literal",
-                    "value": "none"
-                  },
-                  "ANY": {
-                    "op": "literal",
-                    "value": "required"
-                  }
-                }
-              },
-              "names": {
-                "op": "read",
-                "from": "input",
-                "path": "/toolConfig/functionCallingConfig/allowedFunctionNames"
-              }
-            }
+            "op": "ref",
+            "ref": "decode-function-calling-choice"
           }
         }
       }
@@ -7181,6 +7310,400 @@
         }
       }
     },
+    "has-json-schema-only-keyword": {
+      "op": "any",
+      "items": [
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/additionalProperties"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/$schema"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/$defs"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/definitions"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/$ref"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/const"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/not"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/oneOf"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/allOf"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/prefixItems"
+          }
+        },
+        {
+          "op": "exists",
+          "source": {
+            "op": "read",
+            "from": "binding",
+            "name": "tool-schema",
+            "path": "/anyOf"
+          }
+        },
+        {
+          "op": "if",
+          "when": {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "binding",
+              "name": "tool-schema",
+              "path": "/type"
+            }
+          },
+          "then": {
+            "op": "not",
+            "source": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "binding",
+                    "name": "tool-schema",
+                    "path": "/type"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "string"
+                }
+              ]
+            }
+          },
+          "otherwise": {
+            "op": "literal",
+            "value": false
+          }
+        },
+        {
+          "op": "if",
+          "when": {
+            "op": "exists",
+            "source": {
+              "op": "read",
+              "from": "binding",
+              "name": "tool-schema",
+              "path": "/items"
+            }
+          },
+          "then": {
+            "op": "not",
+            "source": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "binding",
+                    "name": "tool-schema",
+                    "path": "/items"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            }
+          },
+          "otherwise": {
+            "op": "literal",
+            "value": false
+          }
+        }
+      ]
+    },
+    "should-use-parameters-json-schema": {
+      "op": "let",
+      "name": "schema-hits",
+      "source": {
+        "region": "schema",
+        "op": "walk",
+        "source": {
+          "op": "array",
+          "items": [
+            {
+              "op": "object",
+              "fields": {
+                "schema": {
+                  "op": "read",
+                  "from": "item",
+                  "path": "/inputSchema"
+                },
+                "path": {
+                  "op": "literal",
+                  "value": ""
+                }
+              }
+            }
+          ]
+        },
+        "body": {
+          "op": "let",
+          "name": "tool-schema",
+          "source": {
+            "op": "read",
+            "from": "item",
+            "path": "/schema"
+          },
+          "body": {
+            "op": "if",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "binding",
+                    "name": "tool-schema"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            },
+            "then": {
+              "op": "if",
+              "when": {
+                "op": "ref",
+                "ref": "has-json-schema-only-keyword"
+              },
+              "then": {
+                "op": "literal",
+                "value": true
+              },
+              "otherwise": {
+                "op": "let",
+                "name": "property-hits",
+                "source": {
+                  "region": "schema",
+                  "op": "recur",
+                  "source": {
+                    "op": "if",
+                    "when": {
+                      "op": "equal",
+                      "items": [
+                        {
+                          "op": "type",
+                          "source": {
+                            "op": "read",
+                            "from": "item",
+                            "path": "/schema/properties"
+                          }
+                        },
+                        {
+                          "op": "literal",
+                          "value": "object"
+                        }
+                      ]
+                    },
+                    "then": {
+                      "op": "map",
+                      "source": {
+                        "op": "entries",
+                        "source": {
+                          "op": "read",
+                          "from": "item",
+                          "path": "/schema/properties"
+                        }
+                      },
+                      "body": {
+                        "op": "object",
+                        "fields": {
+                          "schema": {
+                            "op": "read",
+                            "from": "item",
+                            "path": "/value"
+                          },
+                          "path": {
+                            "op": "literal",
+                            "value": ""
+                          }
+                        }
+                      }
+                    },
+                    "otherwise": {
+                      "op": "array",
+                      "items": []
+                    }
+                  }
+                },
+                "body": {
+                  "op": "if",
+                  "when": {
+                    "op": "exists",
+                    "source": {
+                      "op": "read",
+                      "from": "binding",
+                      "name": "property-hits",
+                      "path": "/0"
+                    }
+                  },
+                  "then": {
+                    "op": "literal",
+                    "value": true
+                  },
+                  "otherwise": {
+                    "op": "let",
+                    "name": "item-hits",
+                    "source": {
+                      "region": "schema",
+                      "op": "recur",
+                      "source": {
+                        "op": "if",
+                        "when": {
+                          "op": "equal",
+                          "items": [
+                            {
+                              "op": "type",
+                              "source": {
+                                "op": "read",
+                                "from": "item",
+                                "path": "/schema/items"
+                              }
+                            },
+                            {
+                              "op": "literal",
+                              "value": "object"
+                            }
+                          ]
+                        },
+                        "then": {
+                          "op": "array",
+                          "items": [
+                            {
+                              "op": "object",
+                              "fields": {
+                                "schema": {
+                                  "op": "read",
+                                  "from": "item",
+                                  "path": "/schema/items"
+                                },
+                                "path": {
+                                  "op": "literal",
+                                  "value": ""
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        "otherwise": {
+                          "op": "array",
+                          "items": []
+                        }
+                      }
+                    },
+                    "body": {
+                      "op": "if",
+                      "when": {
+                        "op": "exists",
+                        "source": {
+                          "op": "read",
+                          "from": "binding",
+                          "name": "item-hits",
+                          "path": "/0"
+                        }
+                      },
+                      "then": {
+                        "op": "literal",
+                        "value": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "body": {
+        "op": "exists",
+        "source": {
+          "op": "read",
+          "from": "binding",
+          "name": "schema-hits",
+          "path": "/0"
+        }
+      }
+    },
     "encode-tools": {
       "op": "if",
       "when": {
@@ -7302,11 +7825,33 @@
                                   "op": "read",
                                   "from": "item",
                                   "path": "/description"
-                                },
-                                "parameters": {
-                                  "op": "read",
-                                  "from": "item",
-                                  "path": "/inputSchema"
+                                }
+                              }
+                            },
+                            {
+                              "op": "if",
+                              "when": {
+                                "op": "ref",
+                                "ref": "should-use-parameters-json-schema"
+                              },
+                              "then": {
+                                "op": "object",
+                                "fields": {
+                                  "parametersJsonSchema": {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/inputSchema"
+                                  }
+                                }
+                              },
+                              "otherwise": {
+                                "op": "object",
+                                "fields": {
+                                  "parameters": {
+                                    "op": "read",
+                                    "from": "item",
+                                    "path": "/inputSchema"
+                                  }
                                 }
                               }
                             },
@@ -7485,6 +8030,10 @@
                     "function": {
                       "op": "literal",
                       "value": "ANY"
+                    },
+                    "validated": {
+                      "op": "literal",
+                      "value": "VALIDATED"
                     }
                   }
                 },

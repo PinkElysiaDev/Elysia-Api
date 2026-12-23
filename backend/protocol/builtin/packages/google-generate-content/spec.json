@@ -5449,6 +5449,302 @@
           "nullable": true
         },
         "reason": "The ignored system instruction role must still have a valid wire type."
+      },
+      {
+        "path": "/toolConfig",
+        "schema": {
+          "type": "object",
+          "allowUnknown": true
+        },
+        "code": "invalid_input",
+        "reason": "toolConfig must be an object",
+        "when": {
+          "op": "present",
+          "source": {
+            "op": "read",
+            "from": "input",
+            "path": "/toolConfig"
+          }
+        }
+      },
+      {
+        "path": "/toolConfig/functionCallingConfig",
+        "schema": {
+          "type": "object",
+          "allowUnknown": true
+        },
+        "code": "invalid_input",
+        "reason": "functionCallingConfig must be an object",
+        "when": {
+          "op": "if",
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "type",
+                "source": {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/toolConfig"
+                }
+              },
+              {
+                "op": "literal",
+                "value": "object"
+              }
+            ]
+          },
+          "then": {
+            "op": "present",
+            "source": {
+              "op": "read",
+              "from": "input",
+              "path": "/toolConfig/functionCallingConfig"
+            }
+          },
+          "otherwise": {
+            "op": "literal",
+            "value": false
+          }
+        }
+      },
+      {
+        "path": "/toolConfig/functionCallingConfig/allowedFunctionNames",
+        "schema": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "code": "invalid_input",
+        "reason": "allowedFunctionNames must be an array of strings",
+        "when": {
+          "op": "if",
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "type",
+                "source": {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/toolConfig"
+                }
+              },
+              {
+                "op": "literal",
+                "value": "object"
+              }
+            ]
+          },
+          "then": {
+            "op": "if",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/toolConfig/functionCallingConfig"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            },
+            "then": {
+              "op": "present",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/toolConfig/functionCallingConfig/allowedFunctionNames"
+              }
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "otherwise": {
+            "op": "literal",
+            "value": false
+          }
+        }
+      },
+      {
+        "path": "/toolConfig/functionCallingConfig/mode",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "AUTO",
+            "ANY",
+            "NONE",
+            "VALIDATED",
+            "MODE_UNSPECIFIED",
+            "auto",
+            "any",
+            "none",
+            "validated",
+            "mode_unspecified"
+          ]
+        },
+        "code": "invalid_input",
+        "reason": "invalid function calling mode",
+        "when": {
+          "op": "if",
+          "when": {
+            "op": "equal",
+            "items": [
+              {
+                "op": "type",
+                "source": {
+                  "op": "read",
+                  "from": "input",
+                  "path": "/toolConfig"
+                }
+              },
+              {
+                "op": "literal",
+                "value": "object"
+              }
+            ]
+          },
+          "then": {
+            "op": "if",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/toolConfig/functionCallingConfig"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            },
+            "then": {
+              "op": "present",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/toolConfig/functionCallingConfig/mode"
+              }
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "otherwise": {
+            "op": "literal",
+            "value": false
+          }
+        }
+      },
+      {
+        "path": "/tools",
+        "schema": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "allowUnknown": true
+          }
+        },
+        "code": "invalid_input",
+        "reason": "tools must be an array of objects",
+        "when": {
+          "op": "equal",
+          "items": [
+            {
+              "op": "type",
+              "source": {
+                "op": "read",
+                "from": "input",
+                "path": "/tools"
+              }
+            },
+            {
+              "op": "literal",
+              "value": "array"
+            }
+          ]
+        },
+        "each": [
+          {
+            "path": "/functionDeclarations",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "allowUnknown": true
+              }
+            },
+            "code": "invalid_input",
+            "reason": "functionDeclarations must be an array of objects",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "from": "input",
+                    "path": "/functionDeclarations"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "array"
+                }
+              ]
+            },
+            "each": [
+              {
+                "path": "",
+                "schema": {
+                  "type": "any"
+                },
+                "code": "invalid_input",
+                "reason": "parameters and parametersJsonSchema cannot coexist",
+                "when": {
+                  "op": "all",
+                  "items": [
+                    {
+                      "op": "exists",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/parameters"
+                      }
+                    },
+                    {
+                      "op": "exists",
+                      "source": {
+                        "op": "read",
+                        "from": "input",
+                        "path": "/parametersJsonSchema"
+                      }
+                    }
+                  ]
+                },
+                "check": {
+                  "op": "literal",
+                  "value": false
+                }
+              }
+            ]
+          }
+        ]
       }
     ],
     "part-content": [

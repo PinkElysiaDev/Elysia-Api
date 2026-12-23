@@ -50115,6 +50115,81 @@
       "use": "request_projection"
     },
     {
+      "id": "tool-choice-validated",
+      "order": 135,
+      "enabled": true,
+      "phase": "request",
+      "steps": [
+        {
+          "when": {
+            "op": "if",
+            "when": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "type",
+                  "source": {
+                    "op": "read",
+                    "path": "/toolChoice"
+                  }
+                },
+                {
+                  "op": "literal",
+                  "value": "object"
+                }
+              ]
+            },
+            "then": {
+              "op": "equal",
+              "items": [
+                {
+                  "op": "read",
+                  "path": "/toolChoice/mode"
+                },
+                {
+                  "op": "literal",
+                  "value": "validated"
+                }
+              ]
+            },
+            "otherwise": {
+              "op": "literal",
+              "value": false
+            }
+          },
+          "set": {
+            "/toolChoice": {
+              "op": "merge",
+              "policy": "last",
+              "items": [
+                {
+                  "op": "read",
+                  "path": "/toolChoice"
+                },
+                {
+                  "op": "object",
+                  "fields": {
+                    "mode": {
+                      "op": "literal",
+                      "value": "auto"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "diagnostic": {
+            "kind": "degrade",
+            "path": "/toolChoice/mode",
+            "reason": {
+              "op": "literal",
+              "value": "target has no request-wide validated tool-calling mode; degraded to auto"
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": "reasoning-controls",
       "order": 175,
       "enabled": true,

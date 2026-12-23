@@ -8,7 +8,7 @@ import (
 
 func init() {
 	p.RegisterNativeCodec(&p.NativeProtocolCodec{
-		PackageHash:        "a018c6b2e09538a9f2af02e816108ebb57022404727ea8ffbbe76b0f9458be2c",
+		PackageHash:        "269fada871a1cf42a0c71e21415506aa64ed77af053899521243a0e6d978cb2a",
 		ProtocolID:         "google-generate-content",
 		ContinuationMarker: "thoughtSignature",
 	})

@@ -1514,6 +1514,34 @@
             "use": "request_projection"
           },
           {
+            "id": "tool-choice-validated",
+            "order": 135,
+            "enabled": true,
+            "phase": "request",
+            "steps": [
+              {
+                "when": {
+                  "op": "ref",
+                  "ref": "is-validated-tool-choice"
+                },
+                "set": {
+                  "/toolChoice": {
+                    "op": "ref",
+                    "ref": "degrade-validated-tool-choice"
+                  }
+                },
+                "diagnostic": {
+                  "kind": "degrade",
+                  "path": "/toolChoice/mode",
+                  "reason": {
+                    "op": "literal",
+                    "value": "target has no request-wide validated tool-calling mode; degraded to auto"
+                  }
+                }
+              }
+            ]
+          },
+          {
             "id": "system-instruction-hoist",
             "order": 140,
             "enabled": true,
@@ -7796,6 +7824,61 @@
         "path": "/parameters/wire:claude/thinking"
       }
     },
+    "is-validated-tool-choice": {
+      "op": "if",
+      "when": {
+        "op": "equal",
+        "items": [
+          {
+            "op": "type",
+            "source": {
+              "op": "read",
+              "path": "/toolChoice"
+            }
+          },
+          {
+            "op": "literal",
+            "value": "object"
+          }
+        ]
+      },
+      "then": {
+        "op": "equal",
+        "items": [
+          {
+            "op": "read",
+            "path": "/toolChoice/mode"
+          },
+          {
+            "op": "literal",
+            "value": "validated"
+          }
+        ]
+      },
+      "otherwise": {
+        "op": "literal",
+        "value": false
+      }
+    },
+    "degrade-validated-tool-choice": {
+      "op": "merge",
+      "policy": "last",
+      "items": [
+        {
+          "op": "read",
+          "path": "/toolChoice"
+        },
+        {
+          "op": "object",
+          "fields": {
+            "mode": {
+              "op": "literal",
+              "value": "auto"
+            }
+          }
+        }
+      ]
+    },
     "encode-tool-choice": {
       "op": "if",
       "when": {
@@ -7868,6 +7951,14 @@
                   "path": "/toolChoice/mode"
                 },
                 "cases": {
+                  "auto": {
+                    "op": "literal",
+                    "value": "auto"
+                  },
+                  "none": {
+                    "op": "literal",
+                    "value": "none"
+                  },
                   "required": {
                     "op": "literal",
                     "value": "any"
@@ -7876,11 +7967,6 @@
                     "op": "literal",
                     "value": "tool"
                   }
-                },
-                "otherwise": {
-                  "op": "read",
-                  "from": "input",
-                  "path": "/toolChoice/mode"
                 }
               },
               "name": {
@@ -48862,6 +48948,34 @@
       "enabled": true,
       "phase": "request",
       "use": "request_projection"
+    },
+    {
+      "id": "tool-choice-validated",
+      "order": 135,
+      "enabled": true,
+      "phase": "request",
+      "steps": [
+        {
+          "when": {
+            "op": "ref",
+            "ref": "is-validated-tool-choice"
+          },
+          "set": {
+            "/toolChoice": {
+              "op": "ref",
+              "ref": "degrade-validated-tool-choice"
+            }
+          },
+          "diagnostic": {
+            "kind": "degrade",
+            "path": "/toolChoice/mode",
+            "reason": {
+              "op": "literal",
+              "value": "target has no request-wide validated tool-calling mode; degraded to auto"
+            }
+          }
+        }
+      ]
     },
     {
       "id": "response-error-details",

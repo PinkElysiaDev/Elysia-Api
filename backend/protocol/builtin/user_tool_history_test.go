@@ -11,12 +11,19 @@ import (
 
 const (
 	testModeCompatible = "compatible"
+	testModeStrict     = "strict"
 	opGenerate         = "generate"
 	opCountTokens      = "count_tokens"
 
-	ruleToolResults = "tool-results"
+	ruleToolResults         = "tool-results"
+	ruleToolChoiceValidated = "tool-choice-validated"
 
-	reasonInvalidThinkingLevel = "invalid thinking level"
+	reasonInvalidThinkingLevel      = "invalid thinking level"
+	reasonInvalidToolConfig         = "toolConfig must be an object"
+	reasonInvalidFunctionConfig     = "functionCallingConfig must be an object"
+	reasonInvalidAllowedNames       = "allowedFunctionNames must be an array of strings"
+	reasonInvalidFunctionCalling    = "invalid function calling mode"
+	reasonConflictingParameterForms = "parameters and parametersJsonSchema cannot coexist"
 
 	testProviderGoogle   = "google"
 	testAccountID        = "test-account"
@@ -802,6 +809,401 @@ func TestGeminiThinkingLevelCaseAndUnspecified(t *testing.T) {
 		_, err = gemini.DecodeRequest(t.Context(), buildGeminiThinkingRequest(`{"thinkingLevel":"ULTRA"}`), evalOptions)
 		if err == nil || !strings.Contains(err.Error(), reasonInvalidThinkingLevel) {
 			t.Fatalf("DecodeRequest(ULTRA) err = %v, want containing %q", err, reasonInvalidThinkingLevel)
+		}
+	})
+}
+
+func decodeFirstGeminiFunctionDeclaration(t *testing.T, encodedJSON []byte) map[string]json.RawMessage {
+	t.Helper()
+	var wire struct {
+		Tools []struct {
+			FunctionDeclarations []map[string]json.RawMessage `json:"functionDeclarations"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(encodedJSON, &wire); err != nil {
+		t.Fatalf("unmarshal gemini tools: %v", err)
+	}
+	if len(wire.Tools) == 0 || len(wire.Tools[0].FunctionDeclarations) == 0 {
+		t.Fatalf("gemini tools missing functionDeclarations[0]: %s", string(encodedJSON))
+	}
+	return wire.Tools[0].FunctionDeclarations[0]
+}
+
+func TestGeminiValidatedToolConfigAndParametersJsonSchema(t *testing.T) {
+	gemini := compileBuiltinForTest(t, p.PresetGeminiID)
+	chat := compileBuiltinForTest(t, p.PresetChatCompletionsID)
+	responses := compileBuiltinForTest(t, p.PresetResponsesID)
+	anthropic := compileBuiltinForTest(t, p.PresetAnthropicID)
+
+	validatedToolConfigRequest := []byte(`{
+		"contents": [{"role": "user", "parts": [{"text": "run check"}]}],
+		"generationConfig": {"thinkingConfig": {"thinkingLevel": "HIGH"}},
+		"toolConfig": {"functionCallingConfig": {"mode": "VALIDATED"}},
+		"tools": [{
+			"functionDeclarations": [{
+				"name": "bash",
+				"description": "Execute shell command",
+				"parametersJsonSchema": {
+					"type": "object",
+					"additionalProperties": false,
+					"properties": {
+						"command": {"type": "string"},
+						"timeout": {"anyOf": [{"type": "number"}, {"type": "null"}]}
+					},
+					"required": ["command"]
+				}
+			}]
+		}]
+	}`)
+
+	t.Run("gemini_to_gemini_preserves_high_validated_and_json_schema", func(t *testing.T) {
+		geminiEncoded, issues, err := convertRequestForTest(t, gemini, gemini, validatedToolConfigRequest, testModeCompatible, "")
+		if err != nil {
+			t.Fatalf("gemini -> gemini failed: %v", err)
+		}
+		if hasIssueRule(issues, ruleToolChoiceValidated) {
+			t.Fatalf("unexpected %s issue on native gemini -> gemini: %+v", ruleToolChoiceValidated, issues)
+		}
+		var wire struct {
+			GenerationConfig struct {
+				ThinkingConfig struct {
+					ThinkingLevel string `json:"thinkingLevel"`
+				} `json:"thinkingConfig"`
+			} `json:"generationConfig"`
+			ToolConfig struct {
+				FunctionCallingConfig struct {
+					Mode string `json:"mode"`
+				} `json:"functionCallingConfig"`
+			} `json:"toolConfig"`
+		}
+		if err := json.Unmarshal(geminiEncoded, &wire); err != nil {
+			t.Fatalf("unmarshal gemini wire: %v", err)
+		}
+		if wire.GenerationConfig.ThinkingConfig.ThinkingLevel != "HIGH" {
+			t.Fatalf("thinkingLevel = %q, want HIGH", wire.GenerationConfig.ThinkingConfig.ThinkingLevel)
+		}
+		if wire.ToolConfig.FunctionCallingConfig.Mode != "VALIDATED" {
+			t.Fatalf("toolConfig mode = %q, want VALIDATED", wire.ToolConfig.FunctionCallingConfig.Mode)
+		}
+		decl := decodeFirstGeminiFunctionDeclaration(t, geminiEncoded)
+		if _, hasLegacyParameters := decl["parameters"]; hasLegacyParameters {
+			t.Fatalf("expected parameters omitted when parametersJsonSchema is set: %s", string(geminiEncoded))
+		}
+		if _, hasParametersJSONSchema := decl["parametersJsonSchema"]; !hasParametersJSONSchema {
+			t.Fatalf("expected parametersJsonSchema preserved: %s", string(geminiEncoded))
+		}
+	})
+
+	t.Run("cross_protocol_compatible_degrades_and_strict_rejects", func(t *testing.T) {
+		for _, targetCase := range []struct {
+			name     string
+			target   *p.Compiled
+			model    string
+			verifyFn func(t *testing.T, encodedJSON []byte)
+		}{
+			{
+				name:   "openai_chat",
+				target: chat,
+				model:  testModelGPT5,
+				verifyFn: func(t *testing.T, encodedJSON []byte) {
+					var wire struct {
+						ReasoningEffort string `json:"reasoning_effort"`
+						ToolChoice      string `json:"tool_choice"`
+						Tools           []struct {
+							Function struct {
+								Parameters json.RawMessage `json:"parameters"`
+							} `json:"function"`
+						} `json:"tools"`
+					}
+					if err := json.Unmarshal(encodedJSON, &wire); err != nil {
+						t.Fatalf("unmarshal chat wire: %v", err)
+					}
+					if wire.ReasoningEffort != "high" || wire.ToolChoice != "auto" || len(wire.Tools) != 1 || len(wire.Tools[0].Function.Parameters) == 0 {
+						t.Fatalf("unexpected chat wire: %s", string(encodedJSON))
+					}
+				},
+			},
+			{
+				name:   "openai_responses",
+				target: responses,
+				model:  testModelGPT5,
+				verifyFn: func(t *testing.T, encodedJSON []byte) {
+					var wire struct {
+						Reasoning struct {
+							Effort string `json:"effort"`
+						} `json:"reasoning"`
+						ToolChoice string `json:"tool_choice"`
+						Tools      []struct {
+							Parameters json.RawMessage `json:"parameters"`
+						} `json:"tools"`
+					}
+					if err := json.Unmarshal(encodedJSON, &wire); err != nil {
+						t.Fatalf("unmarshal responses wire: %v", err)
+					}
+					if wire.Reasoning.Effort != "high" || wire.ToolChoice != "auto" || len(wire.Tools) != 1 || len(wire.Tools[0].Parameters) == 0 {
+						t.Fatalf("unexpected responses wire: %s", string(encodedJSON))
+					}
+				},
+			},
+			{
+				name:   "anthropic",
+				target: anthropic,
+				model:  testModelClaudeOpus4,
+				verifyFn: func(t *testing.T, encodedJSON []byte) {
+					var wire struct {
+						ToolChoice struct {
+							Type string `json:"type"`
+						} `json:"tool_choice"`
+						Tools []struct {
+							InputSchema json.RawMessage `json:"input_schema"`
+						} `json:"tools"`
+					}
+					if err := json.Unmarshal(encodedJSON, &wire); err != nil {
+						t.Fatalf("unmarshal anthropic wire: %v", err)
+					}
+					if wire.ToolChoice.Type != "auto" || len(wire.Tools) != 1 || len(wire.Tools[0].InputSchema) == 0 {
+						t.Fatalf("unexpected anthropic wire: %s", string(encodedJSON))
+					}
+				},
+			},
+		} {
+			t.Run(targetCase.name, func(t *testing.T) {
+				encoded, issues, err := convertRequestWithOptionsForTest(t, gemini, targetCase.target, validatedToolConfigRequest, requestConversionTestOptions{
+					mode:  testModeCompatible,
+					model: targetCase.model,
+				})
+				if err != nil {
+					t.Fatalf("gemini -> %s (compatible) failed: %v", targetCase.name, err)
+				}
+				if !hasIssueRule(issues, ruleToolChoiceValidated) {
+					t.Fatalf("expected %s degradation for gemini -> %s, got %+v", ruleToolChoiceValidated, targetCase.name, issues)
+				}
+				targetCase.verifyFn(t, encoded)
+
+				if _, _, err := convertRequestWithOptionsForTest(t, gemini, targetCase.target, validatedToolConfigRequest, requestConversionTestOptions{
+					mode:  testModeStrict,
+					model: targetCase.model,
+				}); err == nil {
+					t.Fatalf("expected strict mode to reject VALIDATED degradation for %s", targetCase.name)
+				}
+			})
+		}
+	})
+
+	t.Run("anthropic_encode_tool_choice_fails_closed_when_rule_disabled", func(t *testing.T) {
+		if _, _, err := convertRequestWithOptionsForTest(t, gemini, anthropic, validatedToolConfigRequest, requestConversionTestOptions{
+			mode:          testModeCompatible,
+			model:         testModelClaudeOpus4,
+			disableRuleID: ruleToolChoiceValidated,
+		}); err == nil {
+			t.Fatalf("expected anthropic encode-tool-choice to fail closed when %s is disabled", ruleToolChoiceValidated)
+		}
+	})
+
+	t.Run("partial_tool_config_omitted_and_unspecified_modes", func(t *testing.T) {
+		evalOptions, err := (p.EvaluationContext{}).WithOperation(testOperationID, testStartedAt)
+		if err != nil {
+			t.Fatalf("WithOperation: %v", err)
+		}
+		for _, emptyCase := range []struct {
+			name        string
+			requestJSON string
+		}{
+			{name: "empty_tool_config", requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{}}`},
+			{name: "empty_function_calling_config", requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{}}}`},
+			{name: "null_mode", requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"mode":null}}}`},
+			{name: "mode_unspecified", requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"mode":"MODE_UNSPECIFIED"}}}`},
+		} {
+			t.Run(emptyCase.name, func(t *testing.T) {
+				decoded, err := gemini.DecodeRequest(t.Context(), []byte(emptyCase.requestJSON), evalOptions)
+				if err != nil || !decoded.ToolChoice.IsZero() {
+					t.Fatalf("%s: choice=%+v err=%v, want zero choice and nil err", emptyCase.name, decoded.ToolChoice, err)
+				}
+			})
+		}
+
+		for _, autoNamesCase := range []struct {
+			name        string
+			requestJSON string
+		}{
+			{name: "omitted_mode_with_allowed_names", requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"allowedFunctionNames":["read"]}}}`},
+			{name: "mode_unspecified_with_allowed_names", requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"mode":"MODE_UNSPECIFIED","allowedFunctionNames":["read"]}}}`},
+		} {
+			t.Run(autoNamesCase.name, func(t *testing.T) {
+				decoded, err := gemini.DecodeRequest(t.Context(), []byte(autoNamesCase.requestJSON), evalOptions)
+				if err != nil {
+					t.Fatalf("%s DecodeRequest err=%v", autoNamesCase.name, err)
+				}
+				var decodedChoice struct {
+					Mode  string   `json:"mode"`
+					Names []string `json:"names"`
+				}
+				if err := decoded.ToolChoice.Decode(&decodedChoice); err != nil {
+					t.Fatalf("%s decode choice err=%v (raw=%s)", autoNamesCase.name, err, decoded.ToolChoice.JSONString())
+				}
+				if decodedChoice.Mode != "auto" || len(decodedChoice.Names) != 1 || decodedChoice.Names[0] != "read" {
+					t.Fatalf("%s: choice=%+v, want auto with [read]", autoNamesCase.name, decodedChoice)
+				}
+			})
+		}
+	})
+
+	t.Run("malformed_tool_config_and_conflicting_schemas_rejected", func(t *testing.T) {
+		evalOptions, err := (p.EvaluationContext{}).WithOperation(testOperationID, testStartedAt)
+		if err != nil {
+			t.Fatalf("WithOperation: %v", err)
+		}
+		for _, invalidCase := range []struct {
+			name        string
+			requestJSON string
+			wantReason  string
+		}{
+			{
+				name:        "non_object_tool_config",
+				requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":"bad"}`,
+				wantReason:  reasonInvalidToolConfig,
+			},
+			{
+				name:        "non_object_function_calling_config",
+				requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":"bad"}}`,
+				wantReason:  reasonInvalidFunctionConfig,
+			},
+			{
+				name:        "non_array_allowed_function_names",
+				requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"allowedFunctionNames":"read"}}}`,
+				wantReason:  reasonInvalidAllowedNames,
+			},
+			{
+				name:        "invalid_mode",
+				requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"toolConfig":{"functionCallingConfig":{"mode":"BOGUS"}}}`,
+				wantReason:  reasonInvalidFunctionCalling,
+			},
+			{
+				name:        "both_parameters_and_parameters_json_schema",
+				requestJSON: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"object"},"parametersJsonSchema":{"type":"object"}}]}]}`,
+				wantReason:  reasonConflictingParameterForms,
+			},
+		} {
+			t.Run(invalidCase.name, func(t *testing.T) {
+				if _, err := gemini.DecodeRequest(t.Context(), []byte(invalidCase.requestJSON), evalOptions); err == nil || !strings.Contains(err.Error(), invalidCase.wantReason) {
+					t.Fatalf("%s err = %v, want containing %q", invalidCase.name, err, invalidCase.wantReason)
+				}
+			})
+		}
+	})
+
+	t.Run("parameter_schema_dialect_selection", func(t *testing.T) {
+		simpleJSONSchemaRequest := []byte(`{
+			"contents":[{"role":"user","parts":[{"text":"hi"}]}],
+			"tools":[{"functionDeclarations":[{"name":"f","parametersJsonSchema":{"type":"object","properties":{"a":{"type":"string"}}}}]}]
+		}`)
+		geminiEncoded, _, err := convertRequestForTest(t, gemini, gemini, simpleJSONSchemaRequest, testModeCompatible, "")
+		if err != nil {
+			t.Fatalf("simple parametersJsonSchema gemini -> gemini failed: %v", err)
+		}
+		if _, hasParametersJSONSchema := decodeFirstGeminiFunctionDeclaration(t, geminiEncoded)["parametersJsonSchema"]; !hasParametersJSONSchema {
+			t.Fatalf("expected simple parametersJsonSchema preserved on gemini -> gemini: %s", string(geminiEncoded))
+		}
+
+		for _, dialectCase := range []struct {
+			name                    string
+			ingress                 *p.Compiled
+			requestJSON             string
+			shouldUseJSONSchemaName bool
+		}{
+			{
+				name:                    "chat_additional_properties_and_anyof",
+				ingress:                 chat,
+				requestJSON:             `{"model":"m","max_completion_tokens":256,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","additionalProperties":false,"properties":{"x":{"anyOf":[{"type":"number"},{"type":"null"}]}}}}}]}`,
+				shouldUseJSONSchemaName: true,
+			},
+			{
+				name:                    "chat_typeless_properties_with_anyof",
+				ingress:                 chat,
+				requestJSON:             `{"model":"m","max_completion_tokens":256,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"properties":{"x":{"anyOf":[{"type":"string"},{"type":"null"}]}}}}}]}`,
+				shouldUseJSONSchemaName: true,
+			},
+			{
+				name:                    "chat_tuple_items_array",
+				ingress:                 chat,
+				requestJSON:             `{"model":"m","max_completion_tokens":256,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"array","items":[{"type":"string"}]}}}]}`,
+				shouldUseJSONSchemaName: true,
+			},
+			{
+				name:                    "anthropic_type_union_and_additional_properties",
+				ingress:                 anthropic,
+				requestJSON:             `{"model":"claude-opus-4-6","max_tokens":256,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{"type":"object","additionalProperties":false,"properties":{"x":{"type":["number","null"]}}}}]}`,
+				shouldUseJSONSchemaName: true,
+			},
+			{
+				name:                    "chat_simple_openapi_subset",
+				ingress:                 chat,
+				requestJSON:             `{"model":"m","max_completion_tokens":256,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"x":{"type":"string"}}}}}]}`,
+				shouldUseJSONSchemaName: false,
+			},
+		} {
+			t.Run(dialectCase.name, func(t *testing.T) {
+				encoded, _, err := convertRequestForTest(t, dialectCase.ingress, gemini, []byte(dialectCase.requestJSON), testModeCompatible, "")
+				if err != nil {
+					t.Fatalf("%s failed: %v", dialectCase.name, err)
+				}
+				decl := decodeFirstGeminiFunctionDeclaration(t, encoded)
+				_, hasParametersJSONSchema := decl["parametersJsonSchema"]
+				_, hasLegacyParameters := decl["parameters"]
+				if dialectCase.shouldUseJSONSchemaName && (!hasParametersJSONSchema || hasLegacyParameters) {
+					t.Fatalf("%s: expected parametersJsonSchema only, got %s", dialectCase.name, string(encoded))
+				}
+				if !dialectCase.shouldUseJSONSchemaName && (!hasLegacyParameters || hasParametersJSONSchema) {
+					t.Fatalf("%s: expected legacy parameters only, got %s", dialectCase.name, string(encoded))
+				}
+			})
+		}
+	})
+
+	t.Run("gemini_count_tokens_accepts_high_validated_and_parameters_json_schema", func(t *testing.T) {
+		countProtocol, ok := gemini.TokenCountRequestProtocol(opCountTokens)
+		if !ok || countProtocol == nil {
+			t.Fatalf("%s has no %s request codec", gemini.Identity().DefinitionID, opCountTokens)
+		}
+		countBody := bytes.Replace(validatedToolConfigRequest, []byte(`{`), []byte(`{"model":"models/`+testModelGemini25+`",`), 1)
+		countRequestJSON := append(append([]byte(`{"generateContentRequest":`), countBody...), '}')
+		countEncoded, _, err := convertRequestWithOptionsForTest(t, countProtocol, gemini, countRequestJSON, requestConversionTestOptions{
+			mode:          testModeCompatible,
+			model:         testModelGemini25,
+			operationName: opCountTokens,
+		})
+		if err != nil {
+			t.Fatalf("gemini count_tokens failed: %v", err)
+		}
+		var wire struct {
+			GenerateContentRequest struct {
+				GenerationConfig struct {
+					ThinkingConfig struct {
+						ThinkingLevel string `json:"thinkingLevel"`
+					} `json:"thinkingConfig"`
+				} `json:"generationConfig"`
+				ToolConfig struct {
+					FunctionCallingConfig struct {
+						Mode string `json:"mode"`
+					} `json:"functionCallingConfig"`
+				} `json:"toolConfig"`
+				Tools []struct {
+					FunctionDeclarations []map[string]json.RawMessage `json:"functionDeclarations"`
+				} `json:"tools"`
+			} `json:"generateContentRequest"`
+		}
+		if err := json.Unmarshal(countEncoded, &wire); err != nil {
+			t.Fatalf("unmarshal gemini count_tokens wire: %v", err)
+		}
+		req := wire.GenerateContentRequest
+		if req.GenerationConfig.ThinkingConfig.ThinkingLevel != "HIGH" || req.ToolConfig.FunctionCallingConfig.Mode != "VALIDATED" {
+			t.Fatalf("unexpected count_tokens wire: %s", string(countEncoded))
+		}
+		if len(req.Tools) == 0 || len(req.Tools[0].FunctionDeclarations) == 0 {
+			t.Fatalf("missing count_tokens tools: %s", string(countEncoded))
+		}
+		if _, hasParametersJSONSchema := req.Tools[0].FunctionDeclarations[0]["parametersJsonSchema"]; !hasParametersJSONSchema {
+			t.Fatalf("expected parametersJsonSchema in count_tokens: %s", string(countEncoded))
 		}
 	})
 }
